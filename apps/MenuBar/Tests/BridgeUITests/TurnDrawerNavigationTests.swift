@@ -27,6 +27,34 @@ final class TurnDrawerNavigationTests: XCTestCase {
         XCTAssertEqual(TurnInspectionSelection(overview: snapshot(), sessionID: "lead", turnID: "missing").turnID, "missing")
     }
 
+    /// Regression: live links used to pass "codex:<saved id>" and the drawer
+    /// reported "This turn isn't in the current snapshot". The selection now
+    /// settles on the saved turn's own spelling.
+    func testSelectionNormalisesAProviderPrefixedTurnIDToTheSavedTurn() {
+        var overview = snapshot()
+        overview.sessions[0].turns[0].id = "codex:turn:abc"
+        XCTAssertEqual(TurnInspectionSelection(overview: overview, sessionID: "lead", turnID: "codex:turn:abc").turnID, "codex:turn:abc")
+        XCTAssertEqual(TurnInspectionSelection(overview: overview, sessionID: "lead", turnID: "codex:codex:turn:abc").turnID, "codex:turn:abc")
+    }
+
+    func testAFocusedOperationSurvivesARefreshAndIsPartOfTheSelection() throws {
+        let selection = TurnInspectionSelection(overview: snapshot(), sessionID: "lead", turnID: "t1", focusItemID: "call_1")
+        XCTAssertEqual(selection.focusItemID, "call_1")
+        XCTAssertNotEqual(selection, TurnInspectionSelection(overview: snapshot(), sessionID: "lead", turnID: "t1", focusItemID: "call_2", id: selection.id))
+        let newer = try XCTUnwrap(selection.rebased(on: snapshot(at: now.addingTimeInterval(30))))
+        XCTAssertEqual(newer.focusItemID, "call_1", "a refresh keeps the operation the mark named")
+    }
+
+    @MainActor func testSteppingToAnotherTurnDropsTheFocusedOperation() throws {
+        let (controller, cleanup) = try controller()
+        defer { cleanup() }
+        controller.inspectTurn(overview: snapshot(), sessionID: "lead", turnID: "t1", focusItemID: "call_1")
+        XCTAssertEqual(controller.turnInspection?.focusItemID, "call_1")
+        controller.focusTurn("t2")
+        XCTAssertEqual(controller.turnInspection?.turnID, "t2")
+        XCTAssertNil(controller.turnInspection?.focusItemID)
+    }
+
     func testRebasingKeepsTheSameDrawerAndTurnOnANewerSnapshotOnly() throws {
         let selection = TurnInspectionSelection(overview: snapshot(), sessionID: "lead", turnID: "t1")
         let newer = try XCTUnwrap(selection.rebased(on: snapshot(at: now.addingTimeInterval(30), extraTurn: true)))

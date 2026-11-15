@@ -71,6 +71,7 @@ private actor ClaudeActivityCache {
         candidates.sort { $0.modified == $1.modified ? $0.url.path < $1.url.path : $0.modified > $1.modified }
         let selected = Array(candidates.prefix(fileLimit))
         var sessions: [String: ActivitySession] = [:]
+        var paths: [String: String] = [:]
         var nextFiles: [String: CachedFile] = [:]
         var failed = 0
         for candidate in selected {
@@ -90,6 +91,7 @@ private actor ClaudeActivityCache {
                 // Copied transcripts sometimes retain native identity. Keep one view.
                 if sessions[session.id].map({ $0.updatedAt <= session.updatedAt }) ?? true {
                     sessions[session.id] = session
+                    paths[session.id] = candidate.url.path
                 }
             }
         }
@@ -104,7 +106,7 @@ private actor ClaudeActivityCache {
         return save(ActivityCollection(sessions: sorted, health: ActivitySourceHealth(
             id: "claude.activity", status: sorted.isEmpty ? "unavailable" : "partial",
             checkedAt: now, lastSuccessAt: sorted.isEmpty ? previous?.health.lastSuccessAt : now,
-            message: coverage)))
+            message: coverage), sourceFiles: paths))
     }
 
     private func save(_ collection: ActivityCollection) -> ActivityCollection {
@@ -113,7 +115,7 @@ private actor ClaudeActivityCache {
     }
 }
 
-private struct ClaudeActivityParser {
+struct ClaudeActivityParser {
     private struct Request {
         var turn: ActivityTurn
         var tools: [String: (category: String, artifact: ActivityArtifact?)] = [:]
@@ -371,7 +373,7 @@ private struct ClaudeActivityParser {
         return ActivitySkillUse(id: id, name: skill, trigger: .edit, path: TraceRedactor.redact(file, maximumCharacters: 1_024), timestamp: timestamp)
     }
 
-    private static func isPrompt(root: [String: Any], message: [String: Any]) -> Bool {
+    static func isPrompt(root: [String: Any], message: [String: Any]) -> Bool {
         guard root["isMeta"] as? Bool != true, root["toolUseResult"] == nil,
               root["sourceToolAssistantUUID"] == nil else { return false }
         if let content = message["content"] as? String { return !content.isEmpty }
@@ -407,7 +409,7 @@ private struct ClaudeActivityParser {
         return usage
     }
 
-    private static func category(_ name: String) -> String {
+    static func category(_ name: String) -> String {
         switch name.lowercased() {
         case "read", "glob", "grep", "ls": return "inspection"
         case "write", "edit", "multiedit", "notebookedit": return "implementation"

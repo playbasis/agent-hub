@@ -11,6 +11,9 @@ public actor ActivityReportingService {
     private var connectionMonitor: ActivityPathMonitor?
     private var connectionRecovery = ActivityConnectionRecoveryPolicy()
     private var lastConfiguration: AgentConfiguration?
+    /// Session ID → provider file, rebuilt from each collection pass. In memory
+    /// only, and limited to sessions still in the overview.
+    private var sourceFiles: [String: String] = [:]
 
     /// Explicit desktop lifecycle only. CLI reads and diagnostic previews do
     /// not start observers or write production connection history.
@@ -84,7 +87,22 @@ public actor ActivityReportingService {
         // ActivityOverview resolves it against the latest observed active goal.
         let result = try database.overview()
         lastRefresh = completedAt
+        let current = Set(result.sessions.map(\.id))
+        // A pass that did not hydrate a session leaves its earlier path alone.
+        for collection in collections { sourceFiles.merge(collection.sourceFiles) { _, new in new } }
+        sourceFiles = sourceFiles.filter { current.contains($0.key) }
         return result
+    }
+
+    /// Files to follow for the given sessions (newest first, as given). Only
+    /// sessions whose provider file is known are returned.
+    public func liveSources(sessionIDs: [String]) -> [LiveTailSource] {
+        sessionIDs.compactMap { id in
+            guard let path = sourceFiles[id] else { return nil }
+            let provider: AgentName = id.hasPrefix("claude:") ? .claude : id.hasPrefix("codex:") ? .codex : .none
+            guard provider != .none else { return nil }
+            return LiveTailSource(sessionID: id, provider: provider, url: URL(fileURLWithPath: path))
+        }
     }
 
     public func pin(sessionID: String?) throws -> ActivityOverview {

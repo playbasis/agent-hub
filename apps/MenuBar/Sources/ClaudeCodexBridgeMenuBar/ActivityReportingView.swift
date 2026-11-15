@@ -791,10 +791,10 @@ final class ActivityReportsController: NSObject, ObservableObject, NSWindowDeleg
     }
     /// Opens the drawer on one recorded turn; nil picks the session's latest.
     /// The snapshot is frozen here so a refresh can't move what is being read.
-    func inspectTurn(overview: ActivityOverview, sessionID: String, turnID: String? = nil, snapshotRevision: UInt64? = nil) {
+    func inspectTurn(overview: ActivityOverview, sessionID: String, turnID: String? = nil, focusItemID: String? = nil, snapshotRevision: UInt64? = nil) {
         guard replaySelection == nil, overview.sessions.contains(where: { $0.id == sessionID }) else { return }
         navigation.selectSession(nil)
-        turnInspection = TurnInspectionSelection(overview: overview, sessionID: sessionID, turnID: turnID,
+        turnInspection = TurnInspectionSelection(overview: overview, sessionID: sessionID, turnID: turnID, focusItemID: focusItemID,
                                                 snapshotRevision: snapshotRevision ?? model?.activityRevision ?? 0)
     }
     /// Moves the open drawer to another turn of the same session.
@@ -802,6 +802,7 @@ final class ActivityReportsController: NSObject, ObservableObject, NSWindowDeleg
         guard var current = turnInspection, current.turnID != turnID,
               current.overview.sessions.contains(where: { $0.id == current.sessionID && $0.turns.contains(where: { $0.id == turnID }) }) else { return }
         current.turnID = turnID
+        current.focusItemID = nil
         turnInspection = current
     }
     func closeTurnInspection() { turnInspection = nil }
@@ -944,6 +945,27 @@ final class ActivityReportsController: NSObject, ObservableObject, NSWindowDeleg
                     if overview.generatedAt != .distantPast {
                         let id = target == "goal" ? overview.sessions.first(where: { $0.goal != nil })?.id : target
                         if let id { self.inspectTurn(overview: overview, sessionID: id) }
+                        return
+                    }
+                    try? await Task.sleep(nanoseconds: 250_000_000)
+                }
+            }
+        }
+        // Preview only: open Goal Replay on a goal's (or a session's) record.
+        if let target = ProcessInfo.processInfo.environment["BRIDGE_REPORTS_REPLAY"], !target.isEmpty {
+            Task { @MainActor [weak self, weak model] in
+                for _ in 0 ..< 240 {
+                    guard let self, let model else { return }
+                    let overview = model.activityOverview
+                    if overview.generatedAt != .distantPast {
+                        let id = target == "goal"
+                            ? overview.sessions.filter { $0.goal != nil }.max { left, right in
+                                // The goal whose tree has the most sessions, so the recording shows several lanes.
+                                let l = overview.sessions.filter { $0.parentSessionID == left.id }.count
+                                let r = overview.sessions.filter { $0.parentSessionID == right.id }.count
+                                return (l, left.turns.count) < (r, right.turns.count)
+                            }?.id : target
+                        if let id { self.openReplay(overview: overview, sessionID: id) }
                         return
                     }
                     try? await Task.sleep(nanoseconds: 250_000_000)

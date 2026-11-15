@@ -11,15 +11,22 @@ struct TurnInspectionSelection: Identifiable, Equatable {
     let overview: ActivityOverview
     let sessionID: String
     var turnID: String?
+    /// The provider's own ID of one tool call or item in this turn, to scroll
+    /// to and open. Cleared when the drawer moves to another turn.
+    var focusItemID: String?
     let snapshotRevision: UInt64
 
-    init(overview: ActivityOverview, sessionID: String, turnID: String?, id: UUID = UUID(), snapshotRevision: UInt64 = 0) {
-        self.id = id; self.overview = overview; self.sessionID = sessionID
+    init(overview: ActivityOverview, sessionID: String, turnID: String?, focusItemID: String? = nil, id: UUID = UUID(), snapshotRevision: UInt64 = 0) {
+        self.id = id; self.overview = overview; self.sessionID = sessionID; self.focusItemID = focusItemID
         self.snapshotRevision = snapshotRevision
         let now = overview.generatedAt
         // Resolve "latest" once, so highlights and the drawer agree.
-        if let turnID { self.turnID = turnID }
-        else {
+        if let turnID {
+            // Keep the saved turn's own spelling so highlights and stepping match it.
+            let records = TurnInspectionRecords(overview.sessions)
+            let saved = records.byID[sessionID].flatMap { TurnSequence.resolve(turnID, provider: $0.provider, among: records.turns(in: sessionID)) }
+            self.turnID = saved?.id ?? turnID
+        } else {
             let records = TurnInspectionRecords(overview.sessions)
             var session = records.byID[sessionID]
             session?.turns = records.turns(in: sessionID)
@@ -35,11 +42,11 @@ struct TurnInspectionSelection: Identifiable, Equatable {
         let records = TurnInspectionRecords(newer.sessions)
         guard let session = records.byID[sessionID],
               turnID.map({ id in session.turns.contains { $0.id == id } }) ?? true else { return nil }
-        return TurnInspectionSelection(overview: newer, sessionID: sessionID, turnID: turnID, id: id, snapshotRevision: revision)
+        return TurnInspectionSelection(overview: newer, sessionID: sessionID, turnID: turnID, focusItemID: focusItemID, id: id, snapshotRevision: revision)
     }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.id == rhs.id && lhs.turnID == rhs.turnID && lhs.overview.generatedAt == rhs.overview.generatedAt && lhs.snapshotRevision == rhs.snapshotRevision
+        lhs.id == rhs.id && lhs.turnID == rhs.turnID && lhs.focusItemID == rhs.focusItemID && lhs.overview.generatedAt == rhs.overview.generatedAt && lhs.snapshotRevision == rhs.snapshotRevision
     }
 }
 
@@ -49,9 +56,19 @@ struct InspectedTurn: Equatable {
     var turnID: String?
 }
 
+/// Opens the drawer on one turn and scrolls to the exact operation inside it:
+/// (session, turn, provider item ID). Absent where no drawer is hosted.
+typealias InspectItem = (String, String?, String) -> Void
+
+private struct InspectItemKey: EnvironmentKey { static let defaultValue: InspectItem? = nil }
+
 private struct InspectedTurnKey: EnvironmentKey { static let defaultValue: InspectedTurn? = nil }
 
 extension EnvironmentValues {
+    var inspectItem: InspectItem? {
+        get { self[InspectItemKey.self] }
+        set { self[InspectItemKey.self] = newValue }
+    }
     var inspectedTurn: InspectedTurn? {
         get { self[InspectedTurnKey.self] }
         set { self[InspectedTurnKey.self] = newValue }
@@ -158,7 +175,7 @@ extension EnvironmentValues {
         let turns = TurnSequence.ordered(session, now: now)
         let index: Int?
         if let requested = selection.turnID {
-            index = turns.firstIndex { $0.id == requested }
+            index = TurnSequence.resolve(requested, provider: session.provider, among: turns).flatMap { found in turns.firstIndex { $0.id == found.id } }
         } else { index = turns.isEmpty ? nil : turns.count - 1 }
         let owner = index.flatMap { records.owner(of: turns[$0].id, in: session.id) }
         let copiedFrom = owner.flatMap { $0.id == session.id ? nil : $0 }
@@ -280,6 +297,10 @@ struct TurnDrawer: View {
     @State private var includeText = false
     @State private var expanded: Set<String> = []
     @State private var review: WorkEvidenceSelection?
+    /// The operation a trace mark pointed at: outlined once found.
+    @State private var highlightedEntryID: String?
+    @State private var focusNote: String?
+    @State private var handledFocus: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -294,6 +315,10 @@ struct TurnDrawer: View {
                     footer(context, turn: turn)
                 } else {
                     message(selection.turnID == nil ? "No recorded turns in this session yet." : "This turn isn't in the current snapshot.", icon: "tray")
+                    if selection.turnID != nil, let latest = context.turns.last {
+                        Button("Show this session's latest recorded turn") { focus(latest.id) }
+                            .buttonStyle(BridgeSecondaryButtonStyle(compact: true)).padding(.horizontal, 20)
+                    }
                 }
             } else {
                 HStack { Spacer(); closeButton }.padding(12)
@@ -308,7 +333,7 @@ struct TurnDrawer: View {
         .onAppear { model.resolve(selection); model.load(includeText: includeText) }
         .onChange(of: selection) { value in
             // A newer snapshot of the same turn keeps open rows open.
-            if model.context?.turn?.id != value.turnID || model.context?.session.id != value.sessionID { expanded = [] }
+            if model.context?.turn?.id != value.turnID || model.context?.session.id != value.sessionID { expanded = []; highlightedEntryID = nil; focusNote = nil; handledFocus = nil }
             model.resolve(value); model.load(includeText: includeText)
         }
         .onChange(of: includeText) { value in
@@ -482,19 +507,27 @@ struct TurnDrawer: View {
     private func timeline(_ context: TurnDrawerModel.Context, turn: ActivityTurn) -> some View {
         let entries = model.entries
         let items = model.displayItems
-        return ScrollView {
+        return ScrollViewReader { reader in
+        ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
+                if let focusNote {
+                    Label(focusNote, systemImage: "scope").font(BridgeFont.caption).foregroundStyle(BridgeTheme.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 16).padding(.vertical, 8)
+                }
                 ForEach(Array(items.enumerated()), id: \.element.id) { offset, item in
                     let isLast = offset == items.count - 1 && !model.reading
                     switch item {
                     case let .entry(entry):
                         TurnTimelineRow(entry: entry, turnModel: turn.model, includeText: includeText, now: context.now,
-                                        isFirst: offset == 0, isLast: isLast, expanded: binding(entry.id))
+                                        isFirst: offset == 0, isLast: isLast, expanded: binding(entry.id),
+                                        highlighted: highlightedEntryID == entry.id)
                     case let .repeats(run):
                         TurnRepeatRow(run: run, isFirst: offset == 0, isLast: isLast, expanded: binding(run.id)) {
                             ForEach(Array(run.entries.enumerated()), id: \.element.id) { index, entry in
                                 TurnTimelineRow(entry: entry, turnModel: turn.model, includeText: includeText, now: context.now,
-                                                isFirst: false, isLast: isLast && index == run.entries.count - 1, expanded: binding(entry.id))
+                                                isFirst: false, isLast: isLast && index == run.entries.count - 1, expanded: binding(entry.id),
+                                                highlighted: highlightedEntryID == entry.id)
                             }
                         }
                     }
@@ -536,6 +569,35 @@ struct TurnDrawer: View {
             .padding(.vertical, 8)
         }
         .frame(maxHeight: .infinity)
+        .task(id: FocusKey(selection: selection.id, item: selection.focusItemID, entries: model.entries.count, reading: model.reading)) {
+            applyFocus(reader: reader)
+        }
+        }
+    }
+
+    private struct FocusKey: Equatable { var selection: UUID; var item: String?; var entries: Int; var reading: Bool }
+
+    /// Scrolls to and opens the operation a trace mark named, once the turn's
+    /// tool page has loaded. If the page doesn't contain it, says so instead of
+    /// guessing at a nearby row.
+    private func applyFocus(reader: ScrollViewProxy) {
+        guard let item = selection.focusItemID else { highlightedEntryID = nil; focusNote = nil; return }
+        let token = "\(selection.id.uuidString)|\(item)|\(model.entries.count)"
+        guard handledFocus != token, !model.reading else { return }
+        if let place = TurnTimeline.locate(nativeItemID: item, in: model.displayItems) {
+            handledFocus = token
+            focusNote = nil
+            highlightedEntryID = place.entryID
+            expanded.insert(place.entryID)
+            if let run = place.runID { expanded.insert(run) }
+            DispatchQueue.main.async {
+                withAnimation(BridgeTheme.reduceMotion ? nil : .easeOut(duration: 0.2)) { reader.scrollTo(place.rowID, anchor: .center) }
+            }
+        } else if model.batch != nil || model.error != nil {
+            handledFocus = token
+            highlightedEntryID = nil
+            focusNote = "That operation isn't in the page of results read for this turn. Open the full replay for earlier events."
+        }
     }
 
     private func binding(_ id: String) -> Binding<Bool> {
@@ -705,6 +767,7 @@ private struct TurnTimelineRow: View {
     var isFirst: Bool
     var isLast: Bool
     @Binding var expanded: Bool
+    var highlighted = false
 
     private static let stepLimit = 200
 
@@ -731,8 +794,9 @@ private struct TurnTimelineRow: View {
             .buttonStyle(.plain)
             .disabled(!expandable)
             .background(failed ? BridgeTheme.danger.opacity(0.07) : Color.clear)
+            .overlay { if highlighted { RoundedRectangle(cornerRadius: 4).stroke(BridgeTheme.brand, lineWidth: 1).padding(.horizontal, 4) } }
             .accessibilityElement(children: .combine)
-            .accessibilityValue(expandable ? (expanded ? "Expanded" : "Collapsed") : "")
+            .accessibilityValue(highlighted ? "Selected from the trace. " + (expandable ? (expanded ? "Expanded" : "Collapsed") : "") : (expandable ? (expanded ? "Expanded" : "Collapsed") : ""))
             if expanded, expandable {
                 detail
                     .padding(.leading, 38).padding(.trailing, 14).padding(.bottom, 8)

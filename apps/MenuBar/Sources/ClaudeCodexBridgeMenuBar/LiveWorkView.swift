@@ -1,8 +1,8 @@
 import BridgeCore
 import SwiftUI
 
-private struct LiveContentVisibilityKey: EnvironmentKey { static let defaultValue = false }
-private extension EnvironmentValues {
+struct LiveContentVisibilityKey: EnvironmentKey { static let defaultValue = false }
+extension EnvironmentValues {
     /// Combines page coverage, attachment, and actual AppKit window visibility.
     var liveContentVisible: Bool {
         get { self[LiveContentVisibilityKey.self] }
@@ -10,11 +10,20 @@ private extension EnvironmentValues {
     }
 }
 
+enum LiveTraceFallback {
+    static func shouldExplain(mode: LiveTraceController.Mode, lane: LiveTailLane?, isEligible: Bool = true) -> Bool {
+        guard isEligible, mode == .live else { return false }
+        guard let lane else { return true }
+        return lane.status != .watching && lane.moments.isEmpty
+    }
+}
+
 /// The top of the Sessions page: who is working right now and on what.
 /// One headline, then a card per job (a top-level session with the
 /// sub-agents working under it), then work that finished in the last hour.
-/// Times are measured against the snapshot, so the page agrees with itself.
+/// Recent-work classifications are shown only while their snapshot is fresh.
 struct LiveWorkView: View {
+    @Environment(\.inspectItem) private var inspectItem
     var summary: LiveWork.Summary
     var assignments: [String: AgentPersonaCatalog.Assignment]
     var now: Date
@@ -25,7 +34,16 @@ struct LiveWorkView: View {
     var feed: [LiveFeed.Event] = []
     /// Opens the turn drawer; a nil turn means the session's latest.
     var inspect: (String, String?) -> Void = { _, _ in }
+    /// Finished-turn durations, for "usually done" ranges.
+    var history: TurnHistory = .empty
+    /// Follows the working sessions' own files while this view is on screen.
+    @ObservedObject var trace: LiveTraceController
 
+    @State private var traceWindow = TraceWindow.tenMinutes
+    /// Agent-written plan step names are shown only when asked for.
+    @State private var showStepNames = false
+    /// How earlier ranges held up, read from the local estimate record.
+    @State private var estimateRecord: [EstimateForecast] = EstimateStore.shared.all()
     @State private var width: CGFloat = 0
     @State private var appeared = false
     @State private var windowVisible = false
@@ -34,15 +52,36 @@ struct LiveWorkView: View {
     private static let sideBySideWidth: CGFloat = 780
 
     var body: some View {
+        TimelineView(.periodic(from: .now, by: 30)) { context in
+            if LiveWork.snapshotIsFresh(now, now: context.date) {
+                liveBody
+            } else {
+                HStack(spacing: 10) {
+                    Image(systemName: "clock.badge.exclamationmark").foregroundStyle(BridgeTheme.textTertiary)
+                    Text("Live activity is unavailable. The saved snapshot is not current; refresh to check for recent work.")
+                        .font(BridgeFont.secondary).foregroundStyle(BridgeTheme.textSecondary)
+                }
+                .padding(14).frame(maxWidth: .infinity, alignment: .leading)
+                .background(BridgeTheme.surface, in: RoundedRectangle(cornerRadius: BridgeTheme.radiusCard, style: .continuous))
+                .accessibilityIdentifier("bridge.sessions.stale")
+            }
+        }
+    }
+
+    private var liveBody: some View {
         VStack(alignment: .leading, spacing: 12) {
             header
             if width >= Self.sideBySideWidth {
                 HStack(alignment: .top, spacing: 14) {
                     jobs.frame(maxWidth: .infinity, alignment: .topLeading)
-                    LiveFeedView(events: feed, assignments: assignments, inspect: inspect).frame(width: 290)
+                    VStack(alignment: .leading, spacing: 12) {
+                        keyMoments
+                        LiveFeedView(events: feed, assignments: assignments, inspect: inspect)
+                    }.frame(width: 290)
                 }
             } else {
                 jobs
+                keyMoments
                 LiveFeedView(events: feed, assignments: assignments, inspect: inspect)
             }
         }
@@ -54,7 +93,14 @@ struct LiveWorkView: View {
         .background(HydrationWindowVisibility { windowVisible = $0 }.allowsHitTesting(false))
         .environment(\.liveContentVisible, appeared && contentVisible && windowVisible)
         .onAppear { appeared = true }
-        .onDisappear { appeared = false }
+        .onDisappear { appeared = false; trace.stop() }
+        .onChange(of: followKey) { trace.update(sessionIDs: $0.ids, visible: $0.visible, reduceMotion: $0.reduceMotion) }
+        .onReceive(trace.$snapshot) { snapshot in
+            // Only a followed, visible lane is observed; nothing here calls a model or a provider.
+            guard trace.mode == .live, !snapshot.lanes.isEmpty else { return }
+            let paths = Dictionary(summary.active.flatMap(\.agents).map { ($0.id, $0.projectPath) }, uniquingKeysWith: { first, _ in first })
+            estimateRecord = EstimateStore.shared.observe(lanes: snapshot.lanes, projectPath: { paths[$0] ?? nil }, history: history)
+        }
         .transaction { transaction in
             if reduceMotion || !appeared || !contentVisible || !windowVisible {
                 transaction.animation = nil
@@ -65,11 +111,39 @@ struct LiveWorkView: View {
         .accessibilityIdentifier("bridge.sessions.live")
     }
 
+    private struct FollowKey: Equatable { var ids: [String]; var visible: Bool; var reduceMotion: Bool }
+
+    /// Working and quiet sessions, lead first, newest jobs first.
+    private var followKey: FollowKey {
+        FollowKey(ids: summary.active.prefix(6).flatMap { $0.agents.filter { $0.state != .finished }.map(\.id) },
+                  visible: appeared && contentVisible && windowVisible, reduceMotion: reduceMotion)
+    }
+
+    /// Key moments from the live trace; empty until files are being followed.
+    @ViewBuilder private var keyMoments: some View {
+        if trace.mode == .live, !trace.snapshot.lanes.isEmpty {
+            let agents = Dictionary(summary.active.flatMap(\.agents).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            let titles = agents.mapValues { ActivityFormat.headline(ActivityTitles.display($0.title, provider: $0.provider, projectPath: $0.projectPath), limit: 40) }
+            KeyMomentsView(lanes: trace.snapshot.lanes, titles: titles) { moment in
+                guard let agent = agents[moment.sessionID] else { return }
+                let turn = moment.matchingTurnID(in: agent.nativeTurnIDs) ?? agent.nativeTurnIDs.last
+                let item = trace.snapshot.lanes.first { $0.sessionID == moment.sessionID }?.moments.first { $0.id == moment.momentID }?.nativeItemID
+                if let item, let inspectItem { inspectItem(agent.id, turn, item) } else { inspect(agent.id, turn) }
+            }
+        }
+    }
+
+    private var lanes: [String: LiveTailLane] {
+        trace.mode == .live ? Dictionary(trace.snapshot.lanes.map { ($0.sessionID, $0) }, uniquingKeysWith: { first, _ in first }) : [:]
+    }
+
     private var jobs: some View {
         VStack(alignment: .leading, spacing: 12) {
             ForEach(summary.active.prefix(6)) { job in
                 JobCard(job: job, assignments: assignments, now: now, projectName: projectName,
-                        selectedID: selectedID, select: select, inspect: inspect, goals: goals)
+                        selectedID: selectedID, select: select, inspect: inspect, goals: goals,
+                        lanes: lanes, traceMode: trace.mode, window: traceWindow, checkedAt: { trace.checkedAt[$0] },
+                        showStepNames: showStepNames, history: history)
                     .transition(reduceMotion ? .identity : .asymmetric(insertion: .move(edge: .top).combined(with: .opacity), removal: .opacity))
             }
             if summary.active.isEmpty {
@@ -81,6 +155,7 @@ struct LiveWorkView: View {
                 .padding(14).frame(maxWidth: .infinity, alignment: .leading)
                 .background(BridgeTheme.surface, in: RoundedRectangle(cornerRadius: BridgeTheme.radiusCard, style: .continuous))
             }
+            EstimateRecordLine(forecasts: estimateRecord)
             if summary.active.count > 6 {
                 Text("\(summary.active.count - 6) more active below")
                     .font(BridgeFont.caption).foregroundStyle(BridgeTheme.textTertiary)
@@ -101,9 +176,24 @@ struct LiveWorkView: View {
             Text(headline).font(.system(size: 17, weight: .semibold)).foregroundStyle(BridgeTheme.textPrimary)
             if let detail { Text(detail).font(BridgeFont.secondary).foregroundStyle(BridgeTheme.textSecondary).lineLimit(1) }
             Spacer(minLength: 8)
-            InfoButton(title: "How this is measured", text: "Active means recent recorded model-step or turn evidence, not a verified running process. Quiet means an open record has no recent evidence; it may be waiting or its finish may be missing. Focus labels summarize recorded tool categories, not continuous execution. Goal links require explicit native relationships.")
+            if trace.mode == .live, trace.snapshot.lanes.contains(where: { $0.plan != nil }) {
+                Toggle("Step names", isOn: $showStepNames).toggleStyle(.checkbox).controlSize(.small).font(BridgeFont.caption)
+                    .help("Show the agent's own wording for each planned step. It is the agent's text, redacted and never stored.")
+            }
+            if trace.mode == .live, !trace.snapshot.lanes.isEmpty {
+                Picker("Trace window", selection: $traceWindow) {
+                    ForEach(TraceWindow.allCases) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented).labelsHidden().controlSize(.small).frame(width: 170)
+                .accessibilityLabel("Trace time window")
+                .accessibilityIdentifier("bridge.sessions.trace-window")
+                .help("How much recent time each lane shows")
+            } else if trace.mode == .snapshotOnly, !summary.active.isEmpty {
+                Text("Updates each minute").font(BridgeFont.caption).foregroundStyle(BridgeTheme.textTertiary)
+                    .help("The session files can't be followed live from here, so this view uses the once-a-minute snapshot.")
+            }
+            InfoButton(title: "How this is measured", text: "The lane under an agent places each recorded event where its own session file says it happened, refreshed about every two seconds while this page is open. A hollow bar has no recorded result yet: it may be running or waiting for approval. A dashed line means nothing new has been written since; the reading says when the file was last checked. The row of dots shows which kinds of telemetry this session has produced (filled), which its tool writes but none appeared (hollow), and which its tool doesn't write at all (dashed). \(TelemetryCoverage.explanation) Order is not proof that one event fixed another. Active means recent recorded model-step or turn evidence, not a verified running process. Quiet means an open record has no recent evidence; it may be waiting or its finish may be missing. Focus labels summarize recorded tool categories, not continuous execution. Goal links require explicit native relationships.")
         }
-        .accessibilityElement(children: .combine)
     }
 
     private var headline: String {
@@ -172,6 +262,7 @@ struct LiveWorkView: View {
 // MARK: - Job card
 
 private struct JobCard: View {
+    @Environment(\.inspectItem) private var inspectItem
     var job: LiveWork.Job
     var assignments: [String: AgentPersonaCatalog.Assignment]
     var now: Date
@@ -180,8 +271,37 @@ private struct JobCard: View {
     var select: (String) -> Void
     var inspect: (String, String?) -> Void
     var goals: [ActivityGoal]
+    var lanes: [String: LiveTailLane] = [:]
+    var traceMode: LiveTraceController.Mode = .idle
+    var window: TraceWindow = .tenMinutes
+    var checkedAt: (String) -> Date? = { _ in nil }
+    var showStepNames = false
+    var history: TurnHistory = .empty
 
     private static let helperLimit = 4
+
+    static func shows(_ lane: LiveTailLane?) -> Bool {
+        guard let lane else { return false }
+        return lane.status == .watching || !lane.moments.isEmpty
+    }
+
+    /// Helpers whose lanes can join the lead's on one shared axis.
+    static func tracedHelpers(_ job: LiveWork.Job, lanes: [String: LiveTailLane]) -> [(lane: LiveTailLane, title: String, agent: LiveWork.Agent)] {
+        job.helpers.prefix(helperLimit).compactMap { helper in
+            guard let lane = lanes[helper.id], shows(lane) else { return nil }
+            let title = ActivityTitles.isPlaceholder(helper.title) ? ActivityTitles.providerName(helper.provider) + " helper"
+                : ActivityFormat.headline(ActivityTitles.display(helper.title, provider: helper.provider, projectPath: helper.projectPath), limit: 24)
+            return (lane, title, helper)
+        }
+    }
+
+    private func open(_ agent: LiveWork.Agent, _ moment: LiveMoment) {
+        if let turn = moment.matchingTurnID(in: agent.nativeTurnIDs) {
+            if let item = moment.nativeItemID, let inspectItem { inspectItem(agent.id, turn, item) } else { inspect(agent.id, turn) }
+        } else {
+            select(agent.id)
+        }
+    }
     private var stepCount: Int { job.agents.reduce(0) { $0 + $1.modelStepIDs.count } }
 
     var body: some View {
@@ -211,9 +331,32 @@ private struct JobCard: View {
                     }
                 }
             }
+            let leadLane = Self.shows(lanes[lead.id]) ? lanes[lead.id] : nil
             if lead.focus != nil || lead.pulse != nil, lead.state != .finished || job.helpers.isEmpty {
-                ActivityLine(agent: lead, now: now, compact: false)
+                ActivityLine(agent: lead, now: now, compact: false, showsPulse: leadLane == nil)
                     .padding(.leading, 48)
+            }
+            if let leadLane {
+                RouteStripView(lane: leadLane, goal: lead.goalAssociation?.goalID.flatMap { id in goals.first { $0.id == id } },
+                               showStepNames: showStepNames, history: history, projectPath: lead.projectPath,
+                               inspectLatest: { inspect(lead.id, lead.nativeTurnIDs.last) })
+                    .padding(.leading, 48)
+                let helperEntries = Self.tracedHelpers(job, lanes: lanes)
+                if helperEntries.isEmpty {
+                    TraceLaneView(lane: leadLane, checkedAt: { checkedAt(lead.id) }, style: .full, window: window,
+                                  inspect: { open(lead, $0) }, fallback: { inspect(lead.id, lead.nativeTurnIDs.last) })
+                        .padding(.leading, 48)
+                } else {
+                    JobTraceView(entries: [.init(lane: leadLane, title: lead.title, agent: lead)] + helperEntries.map { .init(lane: $0.lane, title: $0.title, agent: $0.agent) },
+                                 checkedAt: checkedAt, window: window, open: { agent, moment in open(agent, moment) },
+                                 fallback: { inspect(lead.id, lead.nativeTurnIDs.last) })
+                        .padding(.leading, 48)
+                }
+                SignalChipsView(lane: leadLane).padding(.leading, 48)
+                FinishChecklistView(lane: leadLane, now: now, open: { open(lead, $0) }).padding(.leading, 48)
+            } else if LiveTraceFallback.shouldExplain(mode: traceMode, lane: lanes[lead.id], isEligible: lead.state != .finished) {
+                Text("Live detail isn't available for this session; recent activity uses saved snapshots.")
+                    .font(BridgeFont.caption).foregroundStyle(BridgeTheme.textTertiary).padding(.leading, 48)
             }
             if let link = lead.goalAssociation {
                 if link.state == .matched, let id = link.goalID,
@@ -232,7 +375,11 @@ private struct JobCard: View {
                         .padding(.bottom, 2)
                     ForEach(job.helpers.prefix(Self.helperLimit)) { helper in
                         HelperRow(agent: helper, assignment: assignments[helper.id], now: now,
-                                  selected: selectedID == helper.id, select: select, inspect: inspect)
+                                  selected: selectedID == helper.id, select: select, inspect: inspect,
+                                  lane: (leadLane != nil) && Self.shows(lanes[helper.id]) ? nil : (Self.shows(lanes[helper.id]) ? lanes[helper.id] : nil),
+                                  inJobTrace: (leadLane != nil) && Self.shows(lanes[helper.id]),
+                                  missingLiveDetail: LiveTraceFallback.shouldExplain(mode: traceMode, lane: lanes[helper.id], isEligible: helper.state != .finished), window: window,
+                                  checkedAt: { checkedAt(helper.id) })
                     }
                     if job.helpers.count > Self.helperLimit {
                         Text("+\(job.helpers.count - Self.helperLimit) more").font(BridgeFont.caption).foregroundStyle(BridgeTheme.textTertiary)
@@ -289,12 +436,19 @@ private struct JobCard: View {
 }
 
 private struct HelperRow: View {
+    @Environment(\.inspectItem) private var inspectItem
     var agent: LiveWork.Agent
     var assignment: AgentPersonaCatalog.Assignment?
     var now: Date
     var selected: Bool
     var select: (String) -> Void
     var inspect: (String, String?) -> Void
+    var lane: LiveTailLane? = nil
+    /// Its lane is drawn in the job's shared trace instead of on this row.
+    var inJobTrace = false
+    var missingLiveDetail = false
+    var window: TraceWindow = .tenMinutes
+    var checkedAt: () -> Date? = { nil }
 
     private var title: String {
         ActivityTitles.isPlaceholder(agent.title) ? ActivityTitles.providerName(agent.provider) + " sub-agent"
@@ -315,7 +469,24 @@ private struct HelperRow: View {
                     Text(persona.firstName).font(BridgeFont.caption).foregroundStyle(BridgeTheme.textTertiary).lineLimit(1)
                 }
                 Spacer(minLength: 8)
-                ActivityLine(agent: agent, now: now, compact: true)
+                ActivityLine(agent: agent, now: now, compact: true, showsPulse: lane == nil && !inJobTrace)
+                if let lane {
+                    TraceLaneView(lane: lane, checkedAt: checkedAt, style: .compact, window: window,
+                                  inspect: { moment in
+                                      if let turn = moment.matchingTurnID(in: agent.nativeTurnIDs) {
+                                          if let item = moment.nativeItemID, let inspectItem { inspectItem(agent.id, turn, item) } else { inspect(agent.id, turn) }
+                                      } else {
+                                          select(agent.id)
+                                      }
+                                  },
+                                  fallback: { inspect(agent.id, agent.nativeTurnIDs.last) })
+                        .frame(width: 150, height: 18)
+                } else if missingLiveDetail {
+                    Image(systemName: "exclamationmark.circle")
+                        .foregroundStyle(BridgeTheme.textTertiary)
+                        .help("Live detail isn't available for this agent; recent activity uses saved snapshots.")
+                        .accessibilityLabel("Live detail unavailable; recent activity uses saved snapshots")
+                }
                 Group {
                     if agent.state == .working { LiveAgo(date: agent.lastActivity) }
                     else { Text("quiet \(ActivityFormat.duration(now.timeIntervalSince(agent.lastActivity)))") }
@@ -342,6 +513,8 @@ private struct ActivityLine: View {
     var agent: LiveWork.Agent
     var now: Date
     var compact: Bool
+    /// False when a recorded-event lane replaces the per-minute step bars.
+    var showsPulse = true
 
     var body: some View {
         HStack(spacing: compact ? 6 : 8) {
@@ -365,7 +538,7 @@ private struct ActivityLine: View {
                 }
                 Spacer(minLength: 8)
             }
-            if let pulse = agent.pulse {
+            if showsPulse, let pulse = agent.pulse {
                 MiniBars(values: pulse.map(Double.init), tint: agent.state == .working ? BridgeTheme.success : BridgeTheme.textTertiary,
                          emphasis: pulse.count - 1, height: compact ? 12 : 18)
                     .frame(width: compact ? 54 : 110)
@@ -733,6 +906,28 @@ struct SessionStatsLine: View {
                 .fixedSize()
                 .help(item.help ?? item.label)
             }
+        }
+    }
+}
+
+/// One quiet sentence per kind of arrival range once enough have been compared
+/// with what happened. Silent until then, and counts what it set aside.
+private struct EstimateRecordLine: View {
+    var forecasts: [EstimateForecast]
+
+    var body: some View {
+        let lines = [EstimateForecast.Basis.planPace, .history].compactMap { EstimateAccuracy.summarize(forecasts, basis: $0)?.sentence }
+        if !lines.isEmpty {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Image(systemName: "scope").font(.system(size: 9)).foregroundStyle(BridgeTheme.textTertiary)
+                Text(lines.joined(separator: " · ")).font(BridgeFont.caption).foregroundStyle(BridgeTheme.textTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+                InfoButton(title: "How the ranges have held up",
+                           text: "Each range is saved the first time it is shown and never revised. When the work later ends, the time it ended is compared with that range. Plan-pace ranges are compared with the moment the last planned step was marked done; usual-duration ranges with the moment the turn finished. Ranges whose plan changed afterwards, or whose turn failed or was interrupted, are set aside. Only work watched on this page is compared, so this is a record of what you saw, not of all work. It stays on this Mac.")
+                Spacer(minLength: 0)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(lines.joined(separator: ". "))
         }
     }
 }

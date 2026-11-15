@@ -349,6 +349,18 @@ public enum GoalTurnList {
 
 /// Chronological neighbours of one turn inside its own session.
 public enum TurnSequence {
+    /// The saved turn a requested ID refers to. An exact match wins. Otherwise
+    /// one provider prefix is removed from the request ("codex:codex:turn:x"
+    /// names the observation of "codex:turn:x"), because accounting keys
+    /// observations that way. Anything else is not guessed: nil.
+    public static func resolve(_ requested: String, provider: AgentName, among turns: [ActivityTurn]) -> ActivityTurn? {
+        if let exact = turns.first(where: { $0.id == requested }) { return exact }
+        let prefix = provider.rawValue + ":"
+        guard requested.hasPrefix(prefix) else { return nil }
+        let stripped = String(requested.dropFirst(prefix.count))
+        return turns.first { $0.id == stripped }
+    }
+
     /// Dated turns oldest first, then undated turns in source order.
     public static func ordered(_ session: ActivitySession, now: Date) -> [ActivityTurn] {
         let indexed = session.turns.enumerated().map { (offset: $0.offset, turn: $0.element, date: RecordedTime.valid($0.element.startedAt, now: now)) }

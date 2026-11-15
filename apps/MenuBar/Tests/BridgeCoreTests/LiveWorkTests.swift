@@ -4,6 +4,14 @@ import XCTest
 final class LiveWorkTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
 
+    func testLiveSnapshotFreshnessRejectsStaleAndFutureEvidence() {
+        XCTAssertTrue(LiveWork.snapshotIsFresh(now.addingTimeInterval(-300), now: now))
+        XCTAssertFalse(LiveWork.snapshotIsFresh(now.addingTimeInterval(-301), now: now))
+        XCTAssertTrue(LiveWork.snapshotIsFresh(now.addingTimeInterval(60), now: now))
+        XCTAssertFalse(LiveWork.snapshotIsFresh(now.addingTimeInterval(61), now: now))
+        XCTAssertFalse(LiveWork.snapshotIsFresh(.distantPast, now: now))
+    }
+
     private func session(_ id: String, provider: AgentName = .codex, parent: String? = nil, updated: TimeInterval,
                          turns: [ActivityTurn]) -> ActivitySession {
         ActivitySession(id: id, provider: provider, nativeID: id, title: "Job \(id)", projectPath: "/work/app",
@@ -16,6 +24,50 @@ final class LiveWorkTests: XCTestCase {
         ActivityTurn(id: id, startedAt: now.addingTimeInterval(start), completedAt: end.map { now.addingTimeInterval($0) },
                      status: status, toolCount: tools, model: "gpt-6.1-sol", categories: categories,
                      modelSteps: steps.enumerated().map { ActivityModelStep(id: "\(id):\($0.offset)", timestamp: now.addingTimeInterval($0.element), model: "gpt-6.1-sol") })
+    }
+
+    /// Regression: "This turn isn't in the current snapshot". Native observations
+    /// are keyed "<provider>:<turn id>", and that spelling used to be handed to
+    /// the turn drawer, which looks turns up by their own ID. Every live link
+    /// to a turn therefore missed, and `.last` of an alphabetically sorted set
+    /// was not the newest turn either.
+    func testLiveTurnIDsAreTheSavedTurnIDsOldestFirstSoTheNewestIsLast() throws {
+        let saved = [turn("codex:turn:zz-oldest", start: -3_000, end: -2_900, status: "completed"),
+                     turn("codex:turn:aa-newest", start: -600, steps: [-500, -40]),
+                     turn("codex:turn:mm-middle", start: -2_000, end: -1_900, status: "completed")]
+        let sessionValue = session("s", updated: -40, turns: saved)
+        let agent = try XCTUnwrap(LiveWork.agent(sessionValue, now: now))
+        XCTAssertEqual(agent.nativeTurnIDs.last, "codex:turn:aa-newest")
+        XCTAssertEqual(Set(agent.nativeTurnIDs), Set(saved.map(\.id)), "no provider prefix is added")
+        let records = TurnInspectionRecords([sessionValue])
+        let ordered = TurnSequence.ordered(try XCTUnwrap(records.byID["s"]), now: now)
+        for id in agent.nativeTurnIDs {
+            XCTAssertNotNil(TurnSequence.resolve(id, provider: .codex, among: ordered), "\(id) must open a saved turn")
+        }
+    }
+
+    func testClaudeLiveTurnIDsOpenSavedRequests() throws {
+        let saved = [turn("claude-request:req-1", start: -900, end: -800, status: "completed"),
+                     turn("claude-request:req-2", start: -300, steps: [-100, -30])]
+        let agent = try XCTUnwrap(LiveWork.agent(session("c", provider: .claude, updated: -30, turns: saved), now: now))
+        XCTAssertEqual(agent.nativeTurnIDs, ["claude-request:req-1", "claude-request:req-2"])
+        let live = LiveMoment(id: "m", provider: .claude, sessionID: "c", turnID: "req-2", kind: .tool, startedAt: now)
+        XCTAssertEqual(live.matchingTurnID(in: agent.nativeTurnIDs), "claude-request:req-2")
+    }
+
+    func testCodexMomentMatchesItsSavedTurn() throws {
+        let agent = try XCTUnwrap(LiveWork.agent(session("s", updated: -40, turns: [turn("codex:turn:abc", start: -600, steps: [-40])]), now: now))
+        let moment = LiveMoment(id: "m", provider: .codex, sessionID: "s", turnID: "abc", kind: .tool, startedAt: now)
+        XCTAssertEqual(moment.matchingTurnID(in: agent.nativeTurnIDs), "codex:turn:abc")
+    }
+
+    func testResolverAcceptsOneProviderPrefixAndNothingElse() {
+        let turns = [ActivityTurn(id: "codex:turn:x"), ActivityTurn(id: "other")]
+        XCTAssertEqual(TurnSequence.resolve("codex:turn:x", provider: .codex, among: turns)?.id, "codex:turn:x")
+        XCTAssertEqual(TurnSequence.resolve("codex:codex:turn:x", provider: .codex, among: turns)?.id, "codex:turn:x")
+        XCTAssertNil(TurnSequence.resolve("claude:codex:turn:x", provider: .codex, among: turns))
+        XCTAssertNil(TurnSequence.resolve("turn:x", provider: .codex, among: turns))
+        XCTAssertNil(TurnSequence.resolve("codex:other", provider: .claude, among: turns))
     }
 
     func testRecentOpenTurnIsWorkingEvenWhenRuntimeSaysNotLoaded() throws {

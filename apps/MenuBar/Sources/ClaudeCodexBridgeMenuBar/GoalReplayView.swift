@@ -44,6 +44,8 @@ private actor GoalReplayBuildAccess {
         var overview: ActivityOverview
         var index: GoalReplayIndex
         var evidenceIdentity: String
+        /// The same turns laid out on one time axis, built with the index.
+        var recording: ReplayRecording = .empty
     }
     /// A single publication keeps the visible events and the source-page
     /// timestamps from the same projection, even during a refresh.
@@ -99,7 +101,7 @@ private actor GoalReplayBuildAccess {
                         [row.id, row.status, String(row.modelStepCount ?? -1), String(row.toolCount ?? -1),
                          String(row.timestamp?.timeIntervalSince1970 ?? -1), row.models.joined(separator: ","), row.efforts.joined(separator: ",")].joined(separator: "|")
                     }.joined(separator: "\n")
-                    return (index, TraceCrypto.digest(metadata))
+                    return (index, TraceCrypto.digest(metadata), ReplayRecording.build(index: index, now: input.generatedAt))
                 }.value
                 guard self.active else { break }
                 let index = built.0
@@ -110,7 +112,7 @@ private actor GoalReplayBuildAccess {
                 }
                 let firstPublication = self.prepared == nil
                 if let previous = self.prepared, previous.evidenceIdentity != built.1 { self.evidencePublication += 1 }
-                self.prepared = Prepared(overview: input, index: index, evidenceIdentity: built.1)
+                self.prepared = Prepared(overview: input, index: index, evidenceIdentity: built.1, recording: built.2)
                 self.publication += 1
                 if self.selectedRowID.flatMap({ id in index.rows.first { $0.id == id } }) == nil {
                     let wanted = Set(self.selection.focusTurnIDs)
@@ -296,6 +298,18 @@ struct GoalReplayView: View {
             if let prepared = replay.prepared {
                 summary(prepared.index)
                 Divider()
+                if !prepared.recording.isEmpty {
+                    ReplayRecordingView(recording: prepared.recording, titles: laneTitles(prepared),
+                                        selectedRowID: replay.selectedRowID, busy: replay.reading) { rowID in
+                        guard let row = prepared.index.rows.first(where: { $0.id == rowID }),
+                              let request = GoalReplaySignalNavigation.make(rowID: rowID, index: prepared.index) else { return }
+                        showOnlyErrors = request.showOnlyErrors
+                        replay.offset = request.offset
+                        replay.select(row)
+                        signalScrollRequest = request
+                    }
+                    Divider()
+                }
                 HSplitView {
                     chronology(prepared)
                     detail
@@ -405,6 +419,18 @@ struct GoalReplayView: View {
                 }.font(BridgeFont.caption).foregroundStyle(BridgeTheme.textSecondary).padding(.top, 4)
             }.font(BridgeFont.caption).foregroundStyle(index.summary.isPartial ? BridgeTheme.warning : BridgeTheme.textTertiary)
         }.padding(.horizontal, 20).padding(.vertical, 12)
+    }
+
+    /// Short lane names for helpers; the lead is always "Lead".
+    private func laneTitles(_ prepared: GoalReplayModel.Prepared) -> [String: String] {
+        var result: [String: String] = [:]
+        for lane in prepared.recording.lanes where !lane.isRoot {
+            guard let session = prepared.overview.sessions.first(where: { $0.id == lane.sessionID }) else { continue }
+            result[lane.sessionID] = ActivityTitles.isPlaceholder(session.title)
+                ? ActivityTitles.providerName(session.provider) + " helper"
+                : ActivityFormat.headline(ActivityTitles.display(session.title, provider: session.provider, projectPath: session.projectPath), limit: 24)
+        }
+        return result
     }
 
     private func metric(_ label: String, value: String) -> some View {

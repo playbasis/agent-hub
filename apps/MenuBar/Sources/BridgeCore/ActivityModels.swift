@@ -202,8 +202,12 @@ public struct ActivityCollection: Sendable {
     public var sessions: [ActivitySession]
     public var health: ActivitySourceHealth
     public var accountUsage: ActivityAccountUsage?
-    public init(sessions: [ActivitySession], health: ActivitySourceHealth, accountUsage: ActivityAccountUsage? = nil) {
-        self.sessions = sessions; self.health = health; self.accountUsage = accountUsage
+    /// Session ID → the provider's own session file, known during this pass.
+    /// Held in memory for the live tail only: never stored, encoded or sent.
+    public var sourceFiles: [String: String]
+    public init(sessions: [ActivitySession], health: ActivitySourceHealth, accountUsage: ActivityAccountUsage? = nil,
+                sourceFiles: [String: String] = [:]) {
+        self.sessions = sessions; self.health = health; self.accountUsage = accountUsage; self.sourceFiles = sourceFiles
     }
 }
 

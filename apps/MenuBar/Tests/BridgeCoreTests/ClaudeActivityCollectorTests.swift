@@ -210,3 +210,15 @@ final class ClaudeActivityCollectorTests: XCTestCase {
         XCTAssertTrue(largeCollection.health.message.contains("lower bounds"))
     }
 }
+
+extension ClaudeActivityCollectorTests {
+    func testCollectionNamesEachSessionFileInMemoryOnly() async throws {
+        try write([assistant("r1")], name: "proj/one.jsonl")
+        let collection = await ClaudeActivityCollector(root: root).collect(now: now)
+        let session = try XCTUnwrap(collection.sessions.first)
+        XCTAssertEqual(collection.sourceFiles[session.id].map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path },
+                       root.appendingPathComponent("proj/one.jsonl").resolvingSymlinksInPath().path)
+        let encoded = String(decoding: try JSONEncoder().encode(session), as: UTF8.self)
+        XCTAssertFalse(encoded.contains("one.jsonl"), "The file path must not enter the stored session")
+    }
+}

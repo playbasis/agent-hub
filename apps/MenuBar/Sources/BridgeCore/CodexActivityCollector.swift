@@ -325,7 +325,9 @@ public struct CodexActivityCollector {
         return ActivityCollection(sessions: sessions, health: ActivitySourceHealth(
             id: "codex-activity", status: succeeded ? "partial" : "unavailable", checkedAt: now,
             lastSuccessAt: succeeded ? now : nil, message: Array(Set(messages)).sorted().joined(separator: " ")
-        ), accountUsage: accountUsage)
+        ), accountUsage: accountUsage, sourceFiles: Dictionary(sessions.compactMap { session in
+            transcriptPaths[session.nativeID].map { (session.id, $0) }
+        }, uniquingKeysWith: { first, _ in first }))
     }
 
     private enum ReadDeadline: String, LocalizedError {

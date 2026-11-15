@@ -69,3 +69,32 @@ extension TurnTimeline {
         return result
     }
 }
+
+
+extension TurnTimeline {
+    /// Where a provider's own item ID sits in the drawer: the entry to scroll
+    /// to and, when it is folded into a run of repeats, that run's row too.
+    public struct Location: Equatable, Sendable {
+        public let entryID: String
+        public let runID: String?
+        /// The row to scroll to (the run when the entry is folded inside one).
+        public var rowID: String { runID ?? entryID }
+    }
+
+    /// Matches only an exact native ID on one of an operation's records; a
+    /// moment with no ID, or an ID outside the loaded page, finds nothing.
+    public static func locate(nativeItemID: String?, in items: [DisplayItem]) -> Location? {
+        guard let nativeItemID, !nativeItemID.isEmpty else { return nil }
+        func holds(_ entry: Entry) -> Bool {
+            guard case let .operation(operation) = entry else { return false }
+            return operation.records.contains { $0.nativeID == nativeItemID }
+        }
+        for item in items {
+            switch item {
+            case let .entry(entry): if holds(entry) { return Location(entryID: entry.id, runID: nil) }
+            case let .repeats(run): if let hit = run.entries.first(where: holds) { return Location(entryID: hit.id, runID: run.id) }
+            }
+        }
+        return nil
+    }
+}

@@ -7,7 +7,7 @@
 # session title or the installed app's data cannot end up in an image. If the
 # sandbox can't be proven to work, nothing is rendered.
 #
-# usage: scripts/screenshots.sh [name ...]     names: overview activity agents projects models goals
+# usage: scripts/screenshots.sh [name ...]     names: overview activity agents projects models goals live live-quiet live-finished replay
 set -eu
 
 unset CDPATH
@@ -51,6 +51,13 @@ if sandbox-exec -f "$PROFILE" /bin/ls "$HOME/Library" >/dev/null 2>&1; then
 fi
 sandbox-exec -f "$PROFILE" /bin/ls "$ROOT" >/dev/null 2>&1 || fail "the sandbox cannot read this repository."
 
+selected() {
+  [ -z "${SELECTION:-}" ] && return 0
+  case " $SELECTION " in *" $1 "*) return 0 ;; esac
+  return 1
+}
+SELECTION="$*"
+
 # --- Build, then write the invented activity. ---
 swift build --package-path "$PACKAGE" >/dev/null
 BIN="$(swift build --package-path "$PACKAGE" --show-bin-path)/ClaudeCodexBridgeMenuBar"
@@ -60,14 +67,27 @@ BRIDGE_DEMO_NOW="$NOW" BRIDGE_DEMO_FIXTURE_OUT="$WORK/demo.json" \
   swift test --package-path "$PACKAGE" --filter DemoFixtureTests/testWriteDemoFixture >/dev/null 2>&1
 [ -s "$WORK/demo.json" ] || fail "the demo activity was not written."
 
+# The live Sessions renders also need invented provider session files (a plan,
+# goal usage, hand-offs) written next to a copy of the demo overview in which
+# two sessions are working. Opt-in: only built when a live shot is requested.
+for scenario in active quiet finished; do
+  if { [ "$scenario" = active ] && selected live; } || { [ "$scenario" = quiet ] && selected live-quiet; } || { [ "$scenario" = finished ] && selected live-finished; }; then
+    BRIDGE_DEMO_NOW="$NOW" BRIDGE_TRACE_FIXTURE_OUT="$WORK/trace-$scenario" BRIDGE_TRACE_SCENARIO="$scenario" \
+      swift test --package-path "$PACKAGE" --filter LiveTraceFixtureTests/testWriteTraceFixture >/dev/null 2>&1
+    [ -s "$WORK/trace-$scenario/overview.json" ] || fail "the live fixture ($scenario) was not written."
+  fi
+done
+
 swiftc -O "$SCRIPT_DIR/crop-screenshot.swift" -o "$WORK/crop" || fail "the crop tool did not build."
 mkdir -p "$OUT_DIR"
 
-# shot NAME SECTION SCROLL_POINTS [SIZE]
+# shot NAME SECTION SCROLL_POINTS [SIZE]   (TRACE=active|quiet|finished adds the live fixture)
 shot() {
   name=$1; section=$2; scroll=$3; size=${4:-1400x1000}
   raw="$WORK/$name.png"
-  env TZ=UTC BRIDGE_UI_PREVIEW=1 BRIDGE_GOAL_REPLAY_PREVIEW=1 BRIDGE_REFRESH_FIXTURE="$WORK/demo.json" \
+  fixture="$WORK/demo.json"; trace=
+  if [ -n "${TRACE:-}" ]; then fixture="$WORK/trace-$TRACE/overview.json"; trace="$WORK/trace-$TRACE"; fi
+  env TZ=UTC ${CHECKLIST:+BRIDGE_CHECKLIST_OPEN=1} ${REPLAY:+BRIDGE_REPORTS_REPLAY=$REPLAY} BRIDGE_UI_PREVIEW=1 BRIDGE_GOAL_REPLAY_PREVIEW=1 BRIDGE_REFRESH_FIXTURE="$fixture" ${trace:+BRIDGE_LIVE_TRACE_FIXTURE="$trace"} \
     BRIDGE_REPORTS_PREVIEW=1 BRIDGE_REPORTS_SECTION="$section" BRIDGE_REPORTS_PERIOD="7 days" \
     BRIDGE_REPORTS_SIZE="$size" BRIDGE_REPORTS_SCROLL="$scroll" BRIDGE_REPORTS_SNAPSHOT="$raw" \
     BRIDGE_UI_SNAPSHOT_DELAY="$DELAY" \
@@ -78,12 +98,6 @@ shot() {
   printf '  %s.png\n' "$name"
 }
 
-selected() {
-  [ -z "${SELECTION:-}" ] && return 0
-  case " $SELECTION " in *" $1 "*) return 0 ;; esac
-  return 1
-}
-SELECTION="$*"
 
 printf 'Rendering from invented data in a sandbox:\n'
 selected overview && shot overview Overview 0
@@ -92,4 +106,8 @@ selected agents && shot agents Team 0
 selected projects && shot projects Projects 0
 selected models && shot models Models 0
 selected goals && shot goals Goals 0
+selected live && TRACE=active shot live Sessions 0 1400x900
+selected live-quiet && TRACE=quiet shot live-quiet Sessions 0 1400x900
+selected live-finished && CHECKLIST=1 TRACE=finished shot live-finished Sessions 0 1400x900
+selected replay && REPLAY=goal shot replay Goals 0 1400x900
 printf 'Done: %s\n' "$OUT_DIR"

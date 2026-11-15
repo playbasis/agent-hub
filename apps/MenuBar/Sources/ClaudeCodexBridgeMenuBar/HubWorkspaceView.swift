@@ -385,13 +385,17 @@ struct ActivityReportsView: View {
         case .now:
             // From the prepared view only: never computed in the sidebar body.
             if let working = prepared?.liveWork.workingAgents, working > 0 {
-                HStack(spacing: 4) {
-                    Circle().fill(BridgeTheme.success).frame(width: 6, height: 6)
-                    Text("\(working)").font(BridgeFont.captionMedium.monospacedDigit())
-                        .foregroundStyle(selected ? BridgeTheme.textSecondary : BridgeTheme.textTertiary)
+                TimelineView(.periodic(from: .now, by: 30)) { context in
+                    if LiveWork.snapshotIsFresh(reportNow, now: context.date) {
+                        HStack(spacing: 4) {
+                            Circle().fill(BridgeTheme.success).frame(width: 6, height: 6)
+                            Text("\(working)").font(BridgeFont.captionMedium.monospacedDigit())
+                                .foregroundStyle(selected ? BridgeTheme.textSecondary : BridgeTheme.textTertiary)
+                        }
+                        .help("\(working) \(working == 1 ? "agent" : "agents") recently active")
+                        .accessibilityLabel("\(working) recently active")
+                    }
                 }
-                .help("\(working) \(working == 1 ? "agent" : "agents") recently active")
-                .accessibilityLabel("\(working) recently active")
             }
         case .accounts:
             if model.accounts.hasLoaded && model.accounts.linkedCount < LinkedProvider.allCases.count {
@@ -1471,7 +1475,7 @@ struct ActivityReportsView: View {
     private struct SessionRowStats {
         var requests: Int
         var seconds: Double?
-        var recent: Bool
+        var latestModelStepAt: Date? = nil
         var lastModel: String? = nil
         var lastEvidence: Date? = nil
         var countsArePartial = false
@@ -1493,7 +1497,7 @@ struct ActivityReportsView: View {
                 let latest = report.receipts.filter { $0.includedInTotals && $0.kind == .modelStep }.max { ($0.timestamp ?? .distantPast) < ($1.timestamp ?? .distantPast) }
                 return (session.id, SessionRowStats(requests: report.totals.observedModelSteps,
                     seconds: report.totals.activeSeconds,
-                    recent: ActivityPresentationPolicy.isRecent(latest?.timestamp, now: reportNow), lastModel: latest?.model,
+                    latestModelStepAt: latest?.timestamp, lastModel: latest?.model,
                     lastEvidence: ActivityReportPresentation.lastActivity(report),
                     countsArePartial: report.totals.modelStepsArePartial, unmeasured: report.summary.unmeasuredTurns > 0))
             })
@@ -1512,7 +1516,13 @@ struct ActivityReportsView: View {
             LiveWorkView(summary: live, assignments: assignments, now: reportNow, projectName: projectName,
                          selectedID: navigation.selectedSessionID, select: { navigation.selectedSessionID = $0 }, goals: overview.goals,
                          feed: readyReport.liveFeed,
-                         inspect: { session, turn in navigation.inspectTurn(overview: overview, sessionID: session, turnID: turn, snapshotRevision: readyReport.key.scope.snapshotRevision) })
+                         inspect: { session, turn in navigation.inspectTurn(overview: overview, sessionID: session, turnID: turn, snapshotRevision: readyReport.key.scope.snapshotRevision) },
+                         history: memo("live.turnHistory") { TurnHistory.build(sessions: overview.sessions, now: overview.generatedAt) },
+                         trace: model.liveTrace)
+                .environment(\.inspectItem) { session, turn, item in
+                    navigation.inspectTurn(overview: overview, sessionID: session, turnID: turn, focusItemID: item,
+                                           snapshotRevision: readyReport.key.scope.snapshotRevision)
+                }
                 .padding(.bottom, 6)
             SessionStatsLine(items: [
                 .init(value: tree.roots.count.formatted(), label: tree.roots.count == 1 ? "session" : "sessions", icon: "rectangle.stack", help: "Top-level saved sessions in this view, excluding sub-agents; not a model-step or participating-work-session count"),
@@ -1527,22 +1537,24 @@ struct ActivityReportsView: View {
                               actionTitle: isFiltered || provider != "all" ? "Clear filters" : nil,
                               action: { query = ""; provider = "all"; project = "all" })
             } else {
-                LazyVStack(alignment: .leading, spacing: 4) {
-                    ForEach(sessionGroups(shownRoots, children: tree.children, live: live), id: \.title) { group in
+                TimelineView(.periodic(from: .now, by: 30)) { context in
+                  LazyVStack(alignment: .leading, spacing: 4) {
+                    ForEach(sessionGroups(shownRoots, children: tree.children, live: live, now: context.date), id: \.title) { group in
                         Text(group.title.uppercased()).font(.system(size: 9.5, weight: .bold)).tracking(0.7)
                             .foregroundStyle(group.live ? BridgeTheme.brand : BridgeTheme.textTertiary)
                             .padding(.leading, 4).padding(.top, 10).padding(.bottom, 2)
                             .accessibilityAddTraits(.isHeader)
                         ForEach(group.sessions) { session in
                             let kids = tree.children[session.id] ?? []
-                            sessionRow(session, assignment: assignments[session.id], childCount: kids.count, peakSteps: peakSteps)
+                            sessionRow(session, assignment: assignments[session.id], childCount: kids.count, peakSteps: peakSteps, now: context.date)
                             if !kids.isEmpty, expandedParents.contains(session.id) {
                                 ForEach(kids) { child in
-                                    sessionRow(child, assignment: assignments[child.id], nested: true, parentTitle: session.title, peakSteps: peakSteps)
+                                    sessionRow(child, assignment: assignments[child.id], nested: true, parentTitle: session.title, peakSteps: peakSteps, now: context.date)
                                 }
                             }
                         }
                     }
+                  }
                 }
                 if tree.roots.count > shownRoots.count {
                     Text("Showing the newest \(shownRoots.count) of \(tree.roots.count). Search or pick a project to find older sessions.")
@@ -1553,9 +1565,10 @@ struct ActivityReportsView: View {
     }
 
     /// Active now, then by day, so the list reads as a recent history.
-    private func sessionGroups(_ roots: [ActivitySession], children: [String: [ActivitySession]], live: LiveWork.Summary)
+    private func sessionGroups(_ roots: [ActivitySession], children: [String: [ActivitySession]], live: LiveWork.Summary, now: Date)
         -> [(title: String, live: Bool, sessions: [ActivitySession])] {
-        let active = Set(live.active.flatMap { job in job.agents.filter { $0.state != .finished }.map(\.id) })
+        let active = LiveWork.snapshotIsFresh(reportNow, now: now)
+            ? Set(live.active.flatMap { job in job.agents.filter { $0.state != .finished }.map(\.id) }) : []
         let clocks = sessionRowStats
         func lastEvidence(_ root: ActivitySession) -> Date? {
             var stack = [root], visited = Set<String>(), dates: [Date] = []
@@ -1566,7 +1579,6 @@ struct ActivityReportsView: View {
             }
             return dates.max()
         }
-        let now = Date()
         let order = SessionActivityGrouping.Group.allCases.map(\.rawValue)
         var buckets: [String: [ActivitySession]] = [:]
         for root in roots {
@@ -1578,8 +1590,9 @@ struct ActivityReportsView: View {
     }
 
     private func sessionRow(_ session: ActivitySession, assignment: AgentPersonaCatalog.Assignment?, childCount: Int = 0, nested: Bool = false,
-                            parentTitle: String? = nil, peakSteps: Int? = nil) -> some View {
-        let stats = sessionRowStats[session.id] ?? SessionRowStats(requests: 0, seconds: nil, recent: false)
+                            parentTitle: String? = nil, peakSteps: Int? = nil, now: Date = Date()) -> some View {
+        let stats = sessionRowStats[session.id] ?? SessionRowStats(requests: 0, seconds: nil)
+        let recent = ActivityPresentationPolicy.isRecent(stats.latestModelStepAt, now: now)
         let selected = navigation.selectedSessionID == session.id
         let pinned = overview.pinnedSessionID == session.id
         let expanded = expandedParents.contains(session.id)
@@ -1588,7 +1601,7 @@ struct ActivityReportsView: View {
                 Image(systemName: "arrow.turn.down.right").font(.system(size: 9, weight: .semibold))
                     .foregroundStyle(BridgeTheme.textTertiary).frame(width: 16)
             }
-            AgentPortrait(persona: assignment?.persona, provider: session.provider, size: nested ? 24 : 30, recent: stats.recent)
+            AgentPortrait(persona: assignment?.persona, provider: session.provider, size: nested ? 24 : 30, recent: recent)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     if pinned {
@@ -1642,9 +1655,9 @@ struct ActivityReportsView: View {
                 .accessibilityValue(expanded ? "Shown" : "Hidden")
             }
             VStack(alignment: .trailing, spacing: 3) {
-                Text(ActivityFormat.relative(stats.lastEvidence, now: Date()))
+                Text(ActivityFormat.relative(stats.lastEvidence, now: now))
                     .help("Latest recorded work evidence, not a metadata refresh")
-                    .font(BridgeFont.captionMedium.monospacedDigit()).foregroundStyle(stats.recent ? BridgeTheme.success : BridgeTheme.textSecondary)
+                    .font(BridgeFont.captionMedium.monospacedDigit()).foregroundStyle(recent ? BridgeTheme.success : BridgeTheme.textSecondary)
                 Text(stats.requests == 0 ? (stats.unmeasured ? "Steps unmeasured" : "No observed model steps") : "\(stats.countsArePartial ? "≥" : "")\(stats.requests) model \(stats.requests == 1 ? "step" : "steps")\(stats.seconds.map { " · " + ActivityFormat.duration($0) } ?? "")")
                     .font(BridgeFont.micro.monospacedDigit()).foregroundStyle(BridgeTheme.textTertiary)
                     .help("Canonical model-step count and recorded time for this session, excluding inherited parent work" + (session.historyComplete ? "" : ". Only part of this session's history was available, so its numbers are minimums."))

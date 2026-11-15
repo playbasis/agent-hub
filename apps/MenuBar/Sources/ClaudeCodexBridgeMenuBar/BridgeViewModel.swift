@@ -88,6 +88,13 @@ final class BridgeViewModel: ObservableObject {
     private var activityOperationTask: Task<Void, Never>?
     private var journalPublishTask: Task<Void, Never>?
     private var activityConsumers: Set<String> = []
+    /// Follows the files of working sessions while the Sessions page is shown.
+    /// The files are only reachable when this app hosts the runtime itself.
+    lazy var liveTrace = LiveTraceController { [weak self] ids in
+        if let fixture = LiveTraceController.fixtureDirectory { return LiveTraceController.fixtureSources(ids, in: fixture) }
+        guard let self, self.ownedRuntime != nil else { return nil }
+        return await ActivityReportingService.shared.liveSources(sessionIDs: ids)
+    }
     private var creditConsumers: Set<String> = []
     private var codexCreditRefreshTask: Task<Void, Never>?
     private var codexCreditRefreshGeneration: UUID?
@@ -877,6 +884,7 @@ final class BridgeViewModel: ObservableObject {
         guard !isShuttingDown else { return }
         isQuitRequested = true
         isShuttingDown = true
+        liveTrace.stop()
         connectionPhase = .shuttingDown
         await ActivityReportingService.shared.stopConnectionMonitoring()
         connectionMessage = "Pausing active work and closing the local runtime."

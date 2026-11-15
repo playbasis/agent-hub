@@ -3,6 +3,12 @@ import Foundation
 /// Recent recorded evidence, not a process monitor. No metadata update,
 /// unclosed record or tool aggregate proves that a model/tool runs right now.
 public enum LiveWork {
+    /// A historical report must not be presented as the current live state.
+    /// Permit a small amount of clock skew, but not a future-dated snapshot.
+    public static func snapshotIsFresh(_ snapshotAt: Date, now: Date) -> Bool {
+        let age = now.timeIntervalSince(snapshotAt)
+        return age.isFinite && age >= -60 && age <= 5 * 60
+    }
     /// Newest evidence within this window counts as working.
     public static let workingWindow: TimeInterval = 5 * 60
     /// An open turn without evidence for longer than `workingWindow` is quiet
@@ -113,6 +119,8 @@ public enum LiveWork {
         public var unallocatedToolCallCount: Int? = nil
         public var evidenceState: EvidenceState = .contextOnly
         public var evidenceDetails: [String] = []
+        /// The session's saved turn IDs exactly as `ActivityTurn.id` spells them
+        /// (so they open the turn drawer), oldest first, newest last.
         public var nativeTurnIDs: [String] = []
         public var modelStepIDs: [String] = []
         public var activityTimestamp: Date? = nil
@@ -259,7 +267,7 @@ public enum LiveWork {
         value.toolCallsArePartial = tools.overflow || categoryOverflow || qualified.contains { $0.toolCalls == nil } || !unplaced.isEmpty
         value.unallocatedToolCallCount = wholeTools.value
         value.evidenceState = evidenceState; value.evidenceDetails = details
-        value.nativeTurnIDs = Array(Set(native.map(\.id))).sorted()
+        value.nativeTurnIDs = savedTurnIDs(native, provider: session.provider, latestDate: latestDate)
         value.modelStepIDs = Array(Set(steps.map(\.id))).sorted()
         value.activityTimestamp = last
         if let latest, let turn = session.turns.first(where: { latest.id == session.provider.rawValue + ":" + $0.id }) {
@@ -326,6 +334,23 @@ public enum LiveWork {
         value.goalAssociation = association
         return value
     }
+    /// Native observations are keyed "<provider>:<turn id>" so two providers can
+    /// never collide. A viewer needs the saved turn's own ID, so the prefix is
+    /// removed, and the order is by recorded time (oldest first, ties by ID) so
+    /// `.last` is the newest turn rather than the alphabetically last one.
+    static func savedTurnIDs(_ native: [ActivityAccounting.NativeObservation], provider: AgentName,
+                             latestDate: (ActivityAccounting.NativeObservation) -> Date?) -> [String] {
+        let prefix = provider.rawValue + ":"
+        var seen = Set<String>()
+        return native.sorted {
+            let a = latestDate($0) ?? .distantPast, b = latestDate($1) ?? .distantPast
+            return a == b ? $0.id < $1.id : a < b
+        }.compactMap { item in
+            let id = item.id.hasPrefix(prefix) ? String(item.id.dropFirst(prefix.count)) : item.id
+            return seen.insert(id).inserted ? id : nil
+        }
+    }
+
     private static func valid(_ value: Date, at now: Date) -> Bool { value.timeIntervalSinceReferenceDate.isFinite && value <= now }
     private static func knownTotal(_ values: [Int?]) -> (value: Int?, overflow: Bool) {
         var total = 0, count = 0
