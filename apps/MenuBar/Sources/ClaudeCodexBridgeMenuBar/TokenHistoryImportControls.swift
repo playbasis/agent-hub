@@ -74,7 +74,10 @@ struct TokenHistoryImportControls: View {
     }
 
     private func remove() {
-        TokenHistoryImportStore.shared.remove()
+        do { try TokenHistoryImportStore.shared.remove() } catch {
+            message = Message(text: "The saved import could not be removed.", isError: true)
+            return
+        }
         current = nil
         message = Message(text: "Removed. Token History now shows only what was recorded on this Mac.", isError: false)
     }

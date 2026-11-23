@@ -188,10 +188,13 @@ public final class TokenHistoryImportStore: @unchecked Sendable {
         return value
     }
 
-    public func remove() {
+    public func remove() throws {
         lock.lock()
+        if let url, unlink(url.path) != 0 && errno != ENOENT {
+            lock.unlock()
+            throw CocoaError(.fileWriteUnknown)
+        }
         cached = nil; loaded = true
-        if let url { try? FileManager.default.removeItem(at: url) }
         lock.unlock()
         NotificationCenter.default.post(name: Self.didChange, object: nil)
     }
@@ -212,7 +215,7 @@ public final class TokenHistoryImportStore: @unchecked Sendable {
             let directory = url.deletingLastPathComponent()
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             let temporary = directory.appendingPathComponent(".token-import-" + UUID().uuidString)
-            defer { try? FileManager.default.removeItem(at: temporary) }
+            defer { _ = unlink(temporary.path) }
             try CreditHistoryExport.write(BridgeJSON.compactEncoder.encode(value), to: temporary)
             guard rename(temporary.path, url.path) == 0 else { throw CocoaError(.fileWriteUnknown) }
         }

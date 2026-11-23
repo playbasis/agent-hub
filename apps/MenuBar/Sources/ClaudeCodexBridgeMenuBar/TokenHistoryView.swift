@@ -196,7 +196,7 @@ struct TokenHistoryView: View {
             AxisMarks(position: .trailing, values: .automatic(desiredCount: 4)) { value in
                 AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5)).foregroundStyle(Color.white.opacity(0.06))
                 AxisValueLabel {
-                    if let tokens = value.as(Double.self), tokens > 0 { Text(TokenHistory.compact(Int(tokens))).font(BridgeFont.micro).foregroundStyle(BridgeTheme.textTertiary) }
+                    if let raw = value.as(Double.self), let tokens = Int(exactly: raw.rounded(.towardZero)), tokens > 0 { Text(TokenHistory.compact(tokens)).font(BridgeFont.micro).foregroundStyle(BridgeTheme.textTertiary) }
                 }
             }
         }
@@ -378,7 +378,7 @@ struct TokenHistoryView: View {
                 AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { value in
                     AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5)).foregroundStyle(Color.white.opacity(0.06))
                     AxisValueLabel {
-                        if let tokens = value.as(Double.self), tokens > 0 { Text(TokenHistory.compact(Int(tokens))).font(BridgeFont.micro).foregroundStyle(BridgeTheme.textTertiary) }
+                    if let raw = value.as(Double.self), let tokens = Int(exactly: raw.rounded(.towardZero)), tokens > 0 { Text(TokenHistory.compact(tokens)).font(BridgeFont.micro).foregroundStyle(BridgeTheme.textTertiary) }
                     }
                 }
             }

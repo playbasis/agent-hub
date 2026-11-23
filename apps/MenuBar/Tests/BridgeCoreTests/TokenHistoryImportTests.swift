@@ -81,7 +81,7 @@ final class TokenHistoryImportTests: XCTestCase {
         try FileManager.default.removeItem(at: source)
         XCTAssertEqual(TokenHistoryImportStore(url: stored).current()?.series.first?.label, "Azure OpenAI")
 
-        store.remove()
+        try store.remove()
         XCTAssertNil(store.current())
         XCTAssertFalse(FileManager.default.fileExists(atPath: stored.path))
     }
@@ -101,6 +101,8 @@ final class TokenHistoryImportTests: XCTestCase {
         XCTAssertThrowsError(try store.importFile(at: bad, now: now)) { XCTAssertEqual($0 as? TokenHistoryImport.Failure, .wrongSchema) }
         XCTAssertEqual(store.current()?.totalTokens, 120, "The earlier import is untouched by a refused one")
         XCTAssertThrowsError(try store.importFile(at: directory, now: now), "A folder is not an import")
+        XCTAssertThrowsError(try TokenHistoryImportStore(url: directory).remove())
+        XCTAssertTrue(FileManager.default.fileExists(atPath: good.path), "Removing an import must never recursively delete a directory")
     }
 }
 

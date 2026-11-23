@@ -45,6 +45,19 @@ final class TokenHistoryTests: XCTestCase {
         XCTAssertEqual(history.busiest?.total, 5_000)
     }
 
+    func testUnrepresentableCombinedHistoryIsUnavailable() {
+        let view = overview([session(.codex, model: "fixture", daysAgo: 1, tokens: 1, id: "a")])
+        let report = ActivityAccounting.build(overview: view, from: nil, to: now)
+        var series = report.series(granularity: .day, timeZone: utc)
+        guard let i = series.points.firstIndex(where: { $0.byProvider["codex"] != nil }) else {
+            return XCTFail("Missing fixture provider")
+        }
+        var maximum = series.points[i].usage
+        maximum.tokensKnown = .max
+        series.points[i].byProvider["claude"] = maximum
+        XCTAssertNil(TokenHistory.build(series: series, models: [], sourcesPartial: false, now: now, timeZone: utc))
+    }
+
     func testProvidersAreRankedWithSharesAndTheirTopModel() throws {
         let history = try XCTUnwrap(sample())
         XCTAssertEqual(history.providers.map(\.id), ["codex", "claude"])

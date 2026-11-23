@@ -118,6 +118,15 @@ public struct TokenHistory: Equatable, Sendable {
 
         // Recorded here, by day.
         var table: [Date: [String: Int]] = [:]
+        // All contributing counts are nonnegative. Bound their combined sum
+        // before forming any daily, cumulative or provider subtotal.
+        var admitted = 0
+        func admit(_ count: Int) -> Bool {
+            let next = admitted.addingReportingOverflow(count)
+            guard count >= 0, !next.overflow else { return false }
+            admitted = next.partialValue
+            return true
+        }
         for point in series.points {
             var byProvider: [String: Int] = [:]
             for (name, usage) in point.byProvider {
@@ -125,6 +134,7 @@ public struct TokenHistory: Equatable, Sendable {
                 if let tokens = usage.tokensKnown, tokens > 0 { byProvider[agent.rawValue] = tokens }
                 if usage.tokensArePartial || usage.tokenOverflow { partial = true }
             }
+            guard byProvider.values.allSatisfy(admit) else { return nil }
             let known = byProvider.values.reduce(0, +)
             // The day's canonical total, unless a provider's share of it is
             // unknown, in which case only what is attributed is shown.
@@ -152,8 +162,9 @@ public struct TokenHistory: Equatable, Sendable {
                 for (text, tokens) in entry.days {
                     guard let start = TokenHistoryImport.dayStart(text, timeZone: timeZone), start <= today else { continue }
                     let recorded = local ? (recordedTable[start]?[entry.id] ?? 0) : 0
+                    guard tokens > recorded else { continue }
                     let extra = tokens - recorded
-                    guard extra > 0 else { continue }
+                    guard admit(extra) else { return nil }
                     table[start, default: [:]][id, default: 0] += extra
                     importedByProvider[id, default: 0] += extra
                 }
@@ -182,7 +193,7 @@ public struct TokenHistory: Equatable, Sendable {
             let agent = isImported ? nil : AgentName(rawValue: id)
             let mine = isImported ? [] : models.filter { $0.provider.rawValue == id && ($0.tokens ?? 0) > 0 }
             let best = mine.max { ($0.tokens ?? 0) < ($1.tokens ?? 0) }
-            let modelTotal = mine.reduce(0) { $0 + ($1.tokens ?? 0) }
+            let modelTotal = mine.reduce(0.0) { $0 + Double($1.tokens ?? 0) }
             return ProviderTotal(id: id, name: isImported ? (names[id] ?? id) : displayName(forID: id), agent: agent, isImported: isImported,
                                  tokens: sums[id] ?? 0, importedTokens: importedByProvider[id] ?? 0, share: Double(sums[id] ?? 0) / Double(total),
                                  activeDays: days.filter { ($0.byProvider[id] ?? 0) > 0 }.count,
