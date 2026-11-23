@@ -10,6 +10,38 @@ public enum BridgeBrand {
     public static let company = "Playbasis"
 }
 
+public enum CodexModelPresets {
+    public static let astra62 = "gpt-6.2-astra"
+    public static let sol62 = "gpt-6.2-sol"
+    /// Suggestions, not an entitlement check or an allowlist for manual IDs.
+    public static let recommended = [sol62, astra62, "gpt-6.1-terra", "gpt-6-luna"]
+}
+
+/// Explicit native metadata only. Do not treat "auto" or an unrecognized tier
+/// as evidence of Standard, and do not look at reasoning effort.
+public enum CodexReportedSpeed: String, Codable, Sendable {
+    case standard, fast, ultrafast
+
+    public var title: String { rawValue.capitalized }
+
+    static func read(_ object: [String: JSONValue]) -> String? {
+        normalize(object["service_tier"]?.stringValue) ?? normalize(object["speed"]?.stringValue)
+    }
+
+    static func read(_ object: [String: Any]) -> String? {
+        normalize(object["service_tier"] as? String) ?? normalize(object["speed"] as? String)
+    }
+
+    private static func normalize(_ raw: String?) -> String? {
+        switch raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "standard", "default": return standard.rawValue
+        case "fast", "priority": return fast.rawValue
+        case "ultrafast": return ultrafast.rawValue
+        default: return nil
+        }
+    }
+}
+
 /// Plain-language names for provider model identifiers and effort levels.
 /// Raw identifiers stay available in tooltips and the inspector.
 public enum ModelNaming {

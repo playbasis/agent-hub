@@ -116,6 +116,111 @@ final class AgentRunnerTests: XCTestCase {
         XCTAssertEqual(result.output, "CODEX_ISOLATED")
     }
 
+    func testGPT62LaunchAndResumePreserveRequestedAndReportedTelemetry() async throws {
+        let directory = try makeExecutableDirectory()
+        let codex = directory.appendingPathComponent("codex")
+        for model in [CodexModelPresets.sol62, CodexModelPresets.astra62] {
+            try writeExecutable(
+                """
+                #!/bin/sh
+                if [ "$1" = app-server ]; then printf '%s\\n' '{"id":2,"result":{}}'; exit 0; fi
+                case "$*" in
+                  *'--model \(model)'*'model_reasoning_effort="xhigh"'*) ;;
+                  *) exit 64 ;;
+                esac
+                if [ "$2" = resume ]; then
+                  case "$*" in *'sandbox_mode="read-only"'*'fixture-thread -') ;; *) exit 65 ;; esac
+                  turn=second
+                else
+                  turn=first
+                  printf '%s\\n' '{"type":"thread.started","thread_id":"fixture-thread"}'
+                fi
+                printf '{"type":"turn.started","turn_id":"%s","model":"\(model)","effort":"xhigh"}\\n' "$turn"
+                printf '%s\\n' '{"type":"item.completed","item":{"type":"agent_message","text":"OK","model":"not-a-model","usage":{"total_tokens":999}}}'
+                printf '{"type":"turn.completed","service_tier":%s,"usage":{"input_tokens":20,"cached_input_tokens":5,"cache_write_input_tokens":2,"output_tokens":7,"reasoning_output_tokens":3,"total_tokens":27}}\\n' "$([ "$turn" = first ] && printf '"ultrafast"' || printf null)"
+                """, to: codex)
+            var config = AgentConfiguration()
+            config.codexCommand = codex.path
+            config.codexModel = model
+            config.codexReasoningEffort = "xhigh"
+            config.codexSandbox = "read-only"
+            let runner = CodexRunner(configuration: config)
+            let first = try await runner.run(project: directory, prompt: "fixture", nativeSessionID: nil, bridgeSessionID: "fixture")
+            let second = try await runner.run(project: directory, prompt: "fixture", nativeSessionID: first.sessionID, bridgeSessionID: "fixture")
+            for result in [first, second] {
+                XCTAssertTrue(result.success)
+                XCTAssertEqual(result.sessionID, "fixture-thread")
+                XCTAssertEqual(result.telemetry.identity.requestedModel, model)
+                XCTAssertEqual(result.telemetry.identity.resolvedModel, model)
+                XCTAssertEqual(result.telemetry.identity.requestedEffort, "xhigh")
+                XCTAssertEqual(result.telemetry.identity.resolvedEffort, "xhigh")
+                XCTAssertEqual(result.telemetry.usage.total, 27)
+                XCTAssertEqual(result.telemetry.usage.cachedInput, 5)
+                XCTAssertEqual(result.telemetry.usage.cacheWriteInput, 2)
+                XCTAssertEqual(result.telemetry.usage.reasoning, 3)
+            }
+            XCTAssertEqual(first.telemetry.nativeTurnID, "first")
+            XCTAssertEqual(first.telemetry.identity.serviceTier, "ultrafast")
+            XCTAssertEqual(second.telemetry.nativeTurnID, "second")
+            XCTAssertNil(second.telemetry.identity.serviceTier)
+        }
+    }
+
+    func testNativeGPT62LaunchAndResumeThroughHubAdapter() async throws {
+        guard ProcessInfo.processInfo.environment["HUB_VERIFY_CODEX_62"] == "1" else {
+            throw XCTSkip("Explicit opt-in only: creates two disposable Codex threads and performs four read-only turns.")
+        }
+        let directory = try makeExecutableDirectory()
+        for model in [CodexModelPresets.sol62, CodexModelPresets.astra62] {
+            var config = AgentConfiguration()
+            config.codexModel = model
+            config.codexReasoningEffort = "low"
+            config.codexSandbox = "read-only"
+            config.codexSkipGitRepositoryCheck = true
+            config.subprocessTimeoutSeconds = 45
+            let runner = CodexRunner(configuration: config)
+            let first = try await runner.run(project: directory, prompt: "Reply only with HUB_PROBE. Do not use tools.", nativeSessionID: nil, bridgeSessionID: "model-62-smoke")
+            XCTAssertTrue(first.success, "\(model) launch failed: \(first.error.map { String($0.prefix(350)) } ?? "Unknown")")
+            let session = try XCTUnwrap(first.sessionID)
+            let second = try await runner.run(project: directory, prompt: "Reply only with HUB_RESUME. Do not use tools.", nativeSessionID: session, bridgeSessionID: "model-62-smoke")
+            XCTAssertTrue(second.success, "\(model) resume failed: \(second.error.map { String($0.prefix(350)) } ?? "Unknown")")
+            XCTAssertEqual(second.sessionID, session)
+            let firstTurn = try XCTUnwrap(first.telemetry.nativeTurnID)
+            let resumedTurn = try XCTUnwrap(second.telemetry.nativeTurnID)
+            XCTAssertNotEqual(firstTurn, resumedTurn)
+            for (phase, result) in [("launch", first), ("resume", second)] {
+                let identity = result.telemetry.identity
+                XCTAssertEqual(identity.requestedModel, model)
+                XCTAssertEqual(identity.resolvedModel, model)
+                XCTAssertEqual(identity.requestedEffort, "low")
+                XCTAssertEqual(identity.resolvedEffort, "low")
+                XCTAssertGreaterThan(result.telemetry.usage.total ?? 0, 0)
+                print("HUB_CODEX_62 \(phase) \(model) effort=\(identity.resolvedEffort ?? "unreported") speed=\(identity.serviceTier ?? "unreported") tokens=\(result.telemetry.usage.total ?? 0)")
+            }
+        }
+    }
+
+    func testResumeTranscriptDoesNotBorrowPreviousSpeedEffortOrUsage() throws {
+        let fixture = """
+        {"type":"turn_context","timestamp":"2026-11-21T03:00:00Z","payload":{"turn_id":"old","model":"gpt-6.2-astra","effort":"max","service_tier":"ultrafast"}}
+        {"type":"event_msg","payload":{"type":"token_count","turn_id":"old","info":{"last_token_usage":{"total_tokens":10000}}}}
+        {"type":"turn_context","timestamp":"2026-11-21T04:00:00Z","payload":{"turn_id":"new","model":"gpt-6.2-sol","effort":"low"}}
+        {"type":"event_msg","payload":{"type":"token_count","turn_id":"new","info":{"last_token_usage":{"total_tokens":5},"total_token_usage":{"total_tokens":10005}}}}
+        {"type":"turn_context","timestamp":"2026-11-21T05:00:00Z","payload":{"turn_id":"other","model":"gpt-6.2-astra","effort":"max","speed":"fast"}}
+        """
+        let startedAt = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-11-21T03:59:00Z"))
+        let lines = Data(fixture.utf8).split(separator: 0x0a)[...]
+        let result = CodexTranscriptReader.telemetry(lines: lines, turnID: "new", startedAt: startedAt)
+        XCTAssertEqual(result.nativeTurnID, "new")
+        XCTAssertEqual(result.identity.resolvedModel, CodexModelPresets.sol62)
+        XCTAssertEqual(result.identity.resolvedEffort, "low")
+        XCTAssertNil(result.identity.serviceTier)
+        XCTAssertNil(result.usage.total, "Neither cumulative usage nor the last checkpoint is a turn total")
+        let noMatch = CodexTranscriptReader.telemetry(lines: lines, turnID: "old", startedAt: startedAt)
+        XCTAssertNil(noMatch.nativeTurnID)
+        XCTAssertNil(noMatch.identity.resolvedModel)
+    }
+
     func testCoordinationPreflightStopsBeforeCodexWhenClaudeAuthFails() async throws {
         let directory = try makeExecutableDirectory()
         let claude = directory.appendingPathComponent("claude")

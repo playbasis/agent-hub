@@ -7,12 +7,13 @@ public struct ActivityModelStep: Codable, Equatable, Identifiable, Sendable {
     public var timestamp: Date?
     public var model: String?
     public var effort: String?
+    public var speed: CodexReportedSpeed?
     public var usage: TokenUsage
     public var usageIsPartial: Bool?
     public var evidence: String
-    public init(id: String, timestamp: Date?, model: String?, effort: String? = nil,
+    public init(id: String, timestamp: Date?, model: String?, effort: String? = nil, speed: CodexReportedSpeed? = nil,
                 usage: TokenUsage = TokenUsage(), evidence: String = "codex-usage-advance/1", usageIsPartial: Bool? = nil) {
-        self.id = id; self.timestamp = timestamp; self.model = model; self.effort = effort
+        self.id = id; self.timestamp = timestamp; self.model = model; self.effort = effort; self.speed = speed
         self.usage = usage; self.evidence = evidence
         self.usageIsPartial = usageIsPartial
     }
@@ -26,6 +27,7 @@ public struct ActivityModelStep: Codable, Equatable, Identifiable, Sendable {
         value.timestamp = [timestamp, incoming.timestamp].compactMap { $0 }.min()
         value.model = incoming.model ?? model
         value.effort = incoming.effort ?? effort
+        value.speed = incoming.speed ?? (incoming.model == nil || incoming.model == model ? speed : nil)
         value.usageIsPartial = incoming.usageIsPartial ?? usageIsPartial
         if incoming.usage.hasAuthoritativeProvenance && !usage.hasAuthoritativeProvenance {
             // Do not fill missing reported components with estimated values.

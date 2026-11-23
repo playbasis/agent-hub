@@ -59,6 +59,7 @@ public struct ActivityAccountingReceipt: Codable, Equatable, Identifiable, Senda
     public var observedAt: Date
     public var model: String?
     public var effort: String?
+    public var speed: CodexReportedSpeed?
     public var usage: TokenUsage
     public var usageIsPartial: Bool?
     public var countIsPartial: Bool
@@ -70,19 +71,20 @@ public struct ActivityAccountingReceipt: Codable, Equatable, Identifiable, Senda
     public init(id: String, provider: AgentName, sessionID: String, nativeTurnID: String, projectPath: String? = nil,
                 kind: ActivityAccountingReceiptKind, timestamp: Date? = nil, intervalStart: Date? = nil,
                 intervalEnd: Date? = nil, observedAt: Date, model: String? = nil, effort: String? = nil,
+                speed: CodexReportedSpeed? = nil,
                 usage: TokenUsage = TokenUsage(), usageIsPartial: Bool? = nil, countIsPartial: Bool = false,
                 evidence: String, includedInTotals: Bool, timeBasis: ActivityAccountingTimeBasis) {
         self.id = id; self.provider = provider; self.sessionID = sessionID; self.nativeTurnID = nativeTurnID
         self.projectPath = projectPath; self.kind = kind; self.timestamp = timestamp
         self.intervalStart = intervalStart; self.intervalEnd = intervalEnd; self.observedAt = observedAt
-        self.model = model; self.effort = effort; self.usage = usage; self.usageIsPartial = usageIsPartial
+        self.model = model; self.effort = effort; self.speed = speed; self.usage = usage; self.usageIsPartial = usageIsPartial
         self.countIsPartial = countIsPartial; self.evidence = evidence; self.includedInTotals = includedInTotals
         self.timeBasis = timeBasis
     }
 
     enum CodingKeys: String, CodingKey {
         case id, provider, sessionID, nativeTurnID, projectPath, kind, timestamp, intervalStart, intervalEnd
-        case observedAt, model, effort, usage, usageIsPartial, countIsPartial, evidence, includedInTotals, timeBasis
+        case observedAt, model, effort, speed, usage, usageIsPartial, countIsPartial, evidence, includedInTotals, timeBasis
     }
     private enum UsageKeys: String, CodingKey {
         case input, output, reasoning, total, provenance
@@ -99,6 +101,7 @@ public struct ActivityAccountingReceipt: Codable, Equatable, Identifiable, Senda
         try c.encode(timestamp, forKey: .timestamp); try c.encode(intervalStart, forKey: .intervalStart)
         try c.encode(intervalEnd, forKey: .intervalEnd); try c.encode(observedAt, forKey: .observedAt)
         try c.encode(model, forKey: .model); try c.encode(effort, forKey: .effort)
+        try c.encodeIfPresent(speed, forKey: .speed)
         try c.encode(usageIsPartial, forKey: .usageIsPartial); try c.encode(countIsPartial, forKey: .countIsPartial)
         try c.encode(evidence, forKey: .evidence); try c.encode(includedInTotals, forKey: .includedInTotals)
         try c.encode(timeBasis, forKey: .timeBasis)

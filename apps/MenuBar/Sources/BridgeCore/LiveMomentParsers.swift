@@ -163,13 +163,33 @@ public struct CodexMomentParser: Sendable {
         case "enteredReviewMode":
             moment.category = "review"
         case "collabAgentToolCall":
-            moment.kind = .handoff
+            // Only spawning, messaging or resuming an agent hands it work. Every
+            // one of these records seen in real sessions is a `wait` (the lead
+            // waiting on a helper), and waiting is not a hand-off. Anything
+            // else, including a tool this build doesn't know, is a plain call.
+            let tool = (CodexActivityParser.string(raw["tool"]) ?? "").lowercased().replacingOccurrences(of: "_", with: "")
+            moment.kind = ["spawn", "send", "resume"].contains(where: tool.contains) ? .handoff : .tool
             moment.category = "coordination"
+            moment.toolName = tool.isEmpty ? nil : String(tool.prefix(40))
             moment.relatedSessionIDs = Self.threadIDs(raw).map { "codex:\($0)" }
         case "subAgentActivity":
-            moment.kind = .helperJoined
+            // Codex writes one of these for every step of a helper's life:
+            // started, interacted, completed, interrupted. Only "started" is a
+            // start; calling the rest one would repeat it dozens of times.
             moment.category = "coordination"
             moment.relatedSessionIDs = LiveMomentSupport.identifier(raw["agent_thread_id"]).map { ["codex:\($0)"] } ?? []
+            switch CodexActivityParser.string(raw["kind"])?.lowercased() {
+            case "started", "spawned":
+                moment.kind = .helperJoined
+            case "completed":
+                moment.kind = .helperUpdate; moment.toolName = "completed"; moment.outcome = .succeeded
+            case "interrupted":
+                moment.kind = .helperUpdate; moment.toolName = "interrupted"; moment.outcome = .interrupted
+            case "interacted":
+                moment.kind = .helperUpdate; moment.toolName = "interacted"; moment.outcome = .unknown
+            default:
+                moment.kind = .helperUpdate; moment.toolName = nil; moment.outcome = .unknown
+            }
         case "reasoning":
             // The existence and timing of a reasoning step, never its content.
             moment.kind = .modelStep

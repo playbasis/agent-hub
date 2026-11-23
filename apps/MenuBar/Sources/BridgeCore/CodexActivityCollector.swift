@@ -374,6 +374,7 @@ public struct CodexActivityCollector {
             let candidates = desktopCandidates ?? appRoots.flatMap { root in
                 ["ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
                                  "Codex.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
+                                 "ChatGPT.app/Contents/Resources/codex",
                                  "Codex.app/Contents/Resources/codex"].map { root.appendingPathComponent($0) }
             }
             for candidate in candidates {

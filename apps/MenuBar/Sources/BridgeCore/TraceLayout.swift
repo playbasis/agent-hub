@@ -62,7 +62,14 @@ public struct TraceMark: Equatable, Identifiable, Sendable {
         case .tool: what = [moment.category.map(LiveReading.label), moment.toolName.map { "(\($0))" }].compactMap { $0 }.joined(separator: " ") + " call"
         case .fileChange: what = "File change" + (moment.artifact.map { ": \($0)" } ?? "")
         case .handoff: what = "Hand-off to another agent"
-        case .helperJoined: what = "Helper agent joined"
+        case .helperJoined: what = "Helper agent started"
+        case .helperUpdate:
+            switch moment.toolName {
+            case "completed": what = "Helper agent finished"
+            case "interrupted": what = "Helper agent interrupted"
+            case "interacted": what = "Interaction with a helper agent"
+            default: what = "Update about a helper agent"
+            }
         case .modelStep: what = "Model step"
         case .request: what = "Request"
         case .reply: what = "Reply"

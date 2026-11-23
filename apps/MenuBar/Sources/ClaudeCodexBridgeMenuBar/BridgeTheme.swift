@@ -87,6 +87,15 @@ enum BridgeTheme {
     static let brand = Color(red: 34 / 255, green: 186 / 255, blue: 214 / 255)
     static let brandDeep = Color(red: 38 / 255, green: 96 / 255, blue: 196 / 255)
 
+    /// Series a person imported from a file (not recorded by this app), told
+    /// apart from agent identity: violet, then amber, then slate.
+    static func importedTone(_ index: Int) -> Color {
+        let tones = [Color(red: 167 / 255, green: 139 / 255, blue: 250 / 255),
+                     Color(red: 240 / 255, green: 190 / 255, blue: 90 / 255),
+                     Color(red: 148 / 255, green: 163 / 255, blue: 184 / 255)]
+        return tones[abs(index) % tones.count]
+    }
+
     // State
     static let success = Color(red: 52 / 255, green: 199 / 255, blue: 89 / 255)
     static let warning = Color(red: 255 / 255, green: 159 / 255, blue: 10 / 255)

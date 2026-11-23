@@ -754,7 +754,7 @@ struct TeamRoomView: View {
                             Text("Claude").tag("Claude")
                         }
                         .pickerStyle(.segmented)
-                        modelField("Lead model", value: Binding(get: { editingSettings.selectedLeadModel }, set: { editingSettings.leadModel = $0 }), presets: editingSettings.leadName == "Codex" ? ["gpt-6-astra", "gpt-5.6-sol"] : editingSettings.leadName == "Claude" ? ["claude-fable-5-1", "claude-opus-5"] : ["gemini-3.7-flash", "gemini-3.5-flash"])
+                        modelField("Lead model", value: Binding(get: { editingSettings.selectedLeadModel }, set: { editingSettings.leadModel = $0 }), presets: editingSettings.leadName == "Codex" ? CodexModelPresets.recommended + ["gpt-6-astra", "gpt-5.6-sol"] : editingSettings.leadName == "Claude" ? ["claude-fable-5-1", "claude-opus-5"] : ["gemini-3.7-flash", "gemini-3.5-flash"])
                         Text("Premium lead; economical workers. Start small, reuse evidence and reserve capacity for integration and verification.")
                             .font(BridgeFont.caption).foregroundStyle(BridgeTheme.textTertiary)
                     }
@@ -763,7 +763,7 @@ struct TeamRoomView: View {
                         effortField("Effort", value: $editingSettings.claudeEffort)
                     }
                     setupSection("Codex · backend", icon: nil, tint: BridgeTheme.codex, avatar: "Codex") {
-                        modelField("Model", value: $editingSettings.codexModel, presets: ["gpt-5.6-luna", "gpt-5.6-terra", "gpt-5.6-sol", "gpt-6-astra"])
+                        modelField("Model", value: $editingSettings.codexModel, presets: CodexModelPresets.recommended + ["gpt-5.6-luna", "gpt-5.6-terra", "gpt-5.6-sol", "gpt-6-astra"])
                         effortField("Effort", value: $editingSettings.codexEffort)
                     }
                     setupSection("Gemini · teammate", icon: nil, tint: BridgeTheme.gemini, avatar: "Gemini") {

@@ -295,6 +295,9 @@ private struct TraceReceiptRow: View {
             Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 7) {
                 detail("Asked for", identity(record.identity.requestedModel, record.identity.requestedEffort))
                 detail("Provider reported", identity(record.identity.resolvedModel, record.identity.resolvedEffort))
+                if record.provider == .codex {
+                    detail("Speed", record.identity.serviceTier.flatMap { CodexReportedSpeed(rawValue: $0)?.title } ?? "Not reported")
+                }
                 if ProviderProofPresentation.hasIdentityMismatch(record.identity) {
                     detail("Settings differ", "The reported model or effort differs from the request. Review both values above.")
                 }

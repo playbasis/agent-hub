@@ -114,6 +114,17 @@ final class LiveWorkTests: XCTestCase {
         XCTAssertEqual(agent.stretchStart, now.addingTimeInterval(-1_500))
     }
 
+    func testASpanThatRunsToTheOldestRecordIsMarkedAsPossiblyLonger() throws {
+        let steps: [TimeInterval] = stride(from: -3_500, through: -30, by: 300).map { $0 }
+        let long = try XCTUnwrap(LiveWork.agent(session("l", updated: -30, turns: [turn("t", start: -3_500, steps: steps)]), now: now))
+        XCTAssertTrue(long.stretchMayBeLonger, "The session began 2 h ago but its records here begin 58 min ago")
+        var fresh = session("f", updated: -30, turns: [turn("t", start: -3_500, steps: steps)])
+        fresh.createdAt = now.addingTimeInterval(-3_520)
+        XCTAssertFalse(try XCTUnwrap(LiveWork.agent(fresh, now: now)).stretchMayBeLonger, "The span starts where the session itself started")
+        let broken = try XCTUnwrap(LiveWork.agent(session("b", updated: -30, turns: [turn("t", start: -2_400, steps: [-2_400, -1_500, -1_000, -500, -30])]), now: now))
+        XCTAssertFalse(broken.stretchMayBeLonger, "A recorded gap ends the span; there is nothing older to wonder about")
+    }
+
     func testOneRequestTurnsDescribeRecentWorkAndPulseFromRequests() throws {
         // Claude: one turn per request, no model-step timestamps, no end times.
         let turns = (0..<6).map { turn("c\($0)", start: Double(-60 * (6 - $0)), categories: $0 < 4 ? ["implementation": 1] : ["execution": 1], tools: 1) }

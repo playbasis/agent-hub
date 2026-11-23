@@ -9,7 +9,7 @@ import Foundation
 /// reported as an order ("passed after 2 failures"), never as a fix.
 public struct KeyMoment: Identifiable, Equatable, Sendable {
     public enum Kind: String, Sendable {
-        case failures, passedAfterFailures, handoff, helperJoined, planDeclared, planChanged, stepDone
+        case failures, passedAfterFailures, handoff, helperJoined, helperEnded, planDeclared, planChanged, stepDone
         case question, denied, interrupted, compaction, goalStatus
     }
 
@@ -83,9 +83,22 @@ public enum KeyMoments {
 
         for moment in ordered {
             switch (moment.kind, moment.outcome) {
+            case (.helperUpdate, _):
+                // Only the helper's end is worth a line. "Interacted" records
+                // are routine traffic and stay in the lane, not in this list.
+                guard ["completed", "interrupted"].contains(moment.toolName ?? "") else { continue }
+                let related = moment.relatedSessionIDs.filter { $0 != lane.sessionID }
+                guard !related.isEmpty else { continue }
+                let names = related.map { titles[$0] ?? "another agent" }.joined(separator: ", ")
+                let finished = moment.toolName == "completed"
+                result.append(make("hand:\(moment.id)", moment.startedAt, .helperEnded,
+                                   finished ? "A helper finished: \(names)" : "A helper was interrupted: \(names)",
+                                   turn: moment.turnID, moment: moment.id))
             case (.handoff, _), (.helperJoined, _):
-                guard !moment.relatedSessionIDs.isEmpty else { continue }
-                let names = moment.relatedSessionIDs.map { titles[$0] ?? "another agent" }.joined(separator: ", ")
+                // A session is never its own helper; a record that says so is not shown as one.
+                let related = moment.relatedSessionIDs.filter { $0 != lane.sessionID }
+                guard !related.isEmpty else { continue }
+                let names = related.map { titles[$0] ?? "another agent" }.joined(separator: ", ")
                 result.append(make("hand:\(moment.id)", moment.startedAt, moment.kind == .helperJoined ? .helperJoined : .handoff,
                                    moment.kind == .helperJoined ? "A helper started: \(names)" : "Handed work to \(names)",
                                    turn: moment.turnID, moment: moment.id))

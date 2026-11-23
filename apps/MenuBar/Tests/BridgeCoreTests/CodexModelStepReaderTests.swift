@@ -78,6 +78,22 @@ final class CodexModelStepReaderTests: XCTestCase {
         XCTAssertEqual(steps.map(\.usage.total), [10, 20])
     }
 
+    func testGPT62SpeedUsesOnlyExplicitMetadataAndDoesNotLeakAcrossTurns() throws {
+        let file = try write([
+            start("a"), line("turn_context", ["turn_id": "a", "model": CodexModelPresets.astra62, "effort": "high", "service_tier": "ultrafast"]),
+            usage(10), finish("a"),
+            start("b", at: 35), line("turn_context", ["turn_id": "b", "model": CodexModelPresets.sol62, "effort": "ultra", "service_tier": "auto"], at: 35),
+            usage(20, at: 40), finish("b", at: 45)
+        ])
+        let result = read(.init(), file)
+        let astra = try XCTUnwrap(result.turns["a"]?.modelSteps.first)
+        let sol = try XCTUnwrap(result.turns["b"]?.modelSteps.first)
+        XCTAssertEqual(astra.speed, .ultrafast)
+        XCTAssertEqual(sol.effort, "ultra")
+        XCTAssertNil(sol.speed)
+        XCTAssertEqual([astra.usage.total, sol.usage.total], [10, 10])
+    }
+
     func testHeadContextSurvivesMoreThanTheOldTailWindowAndIrrelevantOversizeLines() throws {
         let padding = String(repeating: "x", count: 9 * 1_024 * 1_024)
         let irrelevant = #"{"type":"response_item","payload":{"type":"message","role":"assistant","content":"PRIVATE_REASONING_\#(padding)"}}"#

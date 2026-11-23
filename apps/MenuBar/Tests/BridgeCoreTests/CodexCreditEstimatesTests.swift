@@ -42,6 +42,8 @@ final class CodexCreditEstimatesTests: XCTestCase {
 
     func testExactOfficialCreditRateSnapshotAndOneMillionTokenComponents() {
         let expected: [(String, String, String, String, Double)] = [
+            ("gpt-6.2-astra", "200", "10", "1000", 1210),
+            ("gpt-6.2-sol", "50", "2.5", "250", 302.5),
             ("gpt-6-astra", "250", "25", "1250", 1525),
             ("gpt-6.1-sol", "50", "2.5", "250", 302.5),
             ("gpt-6.1-terra", "25", "1.25", "125", 151.25),
@@ -85,13 +87,28 @@ final class CodexCreditEstimatesTests: XCTestCase {
         XCTAssertFalse(writes.total.isPartial)
     }
 
+    func testGPT62SpeedSurvivesSharedAccountingButNeverChangesStandardEquivalent() throws {
+        var measured = step("a", model: CodexModelPresets.astra62)
+        measured.speed = .ultrafast
+        let sol = step("b", model: CodexModelPresets.sol62)
+        let accounting = report([session("s", turns: [turn("t", steps: [measured, sol])])])
+        let receipt = try XCTUnwrap(accounting.receipts.first { $0.model == CodexModelPresets.astra62 })
+        XCTAssertEqual(receipt.speed, .ultrafast)
+        let decoded = try BridgeJSON.decoder.decode(ActivityAccountingReceipt.self, from: BridgeJSON.compactEncoder.encode(receipt))
+        XCTAssertEqual(decoded.speed, .ultrafast)
+        let result = CodexCreditEstimates.build(report: accounting)
+        XCTAssertEqual(result.total.estimatedCreditsExact, "327.5")
+        XCTAssertEqual(result.total.coverage.unknownSpeedReceiptCount, 1)
+        XCTAssertEqual(result.modelRows.first { $0.model == CodexModelPresets.astra62 }?.estimatedCreditsExact, "262")
+    }
+
     func testUltraEffortIsNotUltrafastAndNoEffortInfersASpeedMultiplier() {
         let base = estimate(step("s"))
         for effort in ["low", "high", "ultra", "xhigh", "fast", "ultrafast"] {
             let result = estimate(step("s", effort: effort))
             XCTAssertEqual(result.total.estimatedCreditsExact, base.total.estimatedCreditsExact, effort)
             XCTAssertEqual(result.basis, "standard_rate_equivalent")
-            XCTAssertTrue(result.warnings.contains { $0.contains("not applied or inferred") })
+            XCTAssertEqual(result.total.coverage.unknownSpeedReceiptCount, 1, effort)
         }
     }
 
@@ -336,9 +353,9 @@ final class CodexCreditEstimatesTests: XCTestCase {
 
     func testSnapshotMetadataAndPastUsageClearlyRemainCurrentRateEquivalents() throws {
         let result = CodexCreditEstimates.build(report: report([session("s", turns: [turn("t", steps: [step("s", at: -100)], start: -200, end: 0)])], from: -1_000))
-        XCTAssertEqual(result.catalog.id, "openai-codex-credit-token-rates/2026-11-05")
-        XCTAssertEqual(result.catalog.rateAsOf, "2026-11-05")
-        XCTAssertEqual(result.catalog.sourceURL, "https://developers.openai.com/codex/pricing#token-rates")
+        XCTAssertEqual(result.catalog.id, "openai-codex-credit-token-rates/2026-11-21")
+        XCTAssertEqual(result.catalog.rateAsOf, "2026-11-21")
+        XCTAssertEqual(result.catalog.sourceURL, "https://learn.chatgpt.com/docs/pricing#token-rates")
         XCTAssertEqual(result.catalog.unit, "credits_per_million_tokens")
         XCTAssertNil(result.catalog.effectiveFrom)
         XCTAssertNil(result.catalog.validUntil)

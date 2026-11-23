@@ -37,6 +37,22 @@ final class KeyMomentsTests: XCTestCase {
         XCTAssertEqual(KeyMoments.moments(lanes: [lane([named])], now: now).first?.headline, "Handed work to another agent")
     }
 
+    func testOnlyAHelpersStartAndEndAreListedAndNeverASessionAsItsOwnHelper() {
+        func update(_ id: String, _ what: String, ago: Double, helper: String = "codex:kid") -> LiveMoment {
+            var moment = call(id, ago: ago, what == "completed" ? .succeeded : what == "interrupted" ? .interrupted : .unknown, category: "coordination", kind: .helperUpdate, related: [helper])
+            moment.toolName = what
+            return moment
+        }
+        let moments = [call("start", ago: 400, kind: .helperJoined, related: ["codex:kid"]),
+                       update("i1", "interacted", ago: 300), update("i2", "interacted", ago: 200), update("i3", "interacted", ago: 150),
+                       update("done", "completed", ago: 100),
+                       update("stopped", "interrupted", ago: 50),
+                       call("self", ago: 40, kind: .helperJoined, related: ["codex:s"])]
+        let result = KeyMoments.moments(lanes: [lane(moments)], titles: ["codex:kid": "Audit the schema"], now: now)
+        XCTAssertEqual(result.map(\.headline), ["A helper was interrupted: Audit the schema", "A helper finished: Audit the schema", "A helper started: Audit the schema"],
+                       "Routine interactions stay in the lane, and a session is not listed as its own helper")
+    }
+
     func testQuestionsDenialsAndInterruptionsAreListed() {
         let question = LiveMoment(id: "q", provider: .claude, sessionID: "claude:s", kind: .question, startedAt: now.addingTimeInterval(-30), outcome: .open)
         let denied = call("d", ago: 20, .denied, provider: .claude)
@@ -72,5 +88,23 @@ final class KeyMomentsTests: XCTestCase {
         let many = lane((0..<60).flatMap { [call("f\($0)a", ago: Double($0) * 20 + 10, .failed, category: "c\($0)"), call("f\($0)b", ago: Double($0) * 20 + 5, .failed, category: "c\($0)")] })
         XCTAssertLessThanOrEqual(KeyMoments.moments(lanes: [many], now: now, window: 10_000, limit: 5).count, 5)
         XCTAssertTrue(KeyMoments.moments(lanes: [codex], now: now, window: 60).isEmpty, "Only the requested window")
+    }
+}
+
+final class NewestEvidenceTests: XCTestCase {
+    private let now = Date(timeIntervalSince1970: 1_800_000_000)
+
+    private func lane(_ moments: [LiveMoment]) -> LiveTailLane {
+        LiveTailLane(sessionID: "codex:s", provider: .codex, status: .watching, moments: moments, lastWrittenAt: now, lastCheckedAt: now, evicted: 0, skippedStretches: 0)
+    }
+
+    func testALiveRecordNewerThanTheSnapshotWinsAndFutureOrSkippedOnesDoNot() {
+        let snapshot = now.addingTimeInterval(-60)
+        func moment(_ id: String, ago: Double, kind: LiveMoment.Kind = .tool) -> LiveMoment {
+            LiveMoment(id: id, provider: .codex, sessionID: "codex:s", kind: kind, startedAt: now.addingTimeInterval(-ago), endedAt: now.addingTimeInterval(-ago), outcome: .succeeded)
+        }
+        XCTAssertEqual(LiveReading.newestEvidence(snapshot: snapshot, lanes: [lane([moment("a", ago: 10)])], now: now), now.addingTimeInterval(-10))
+        XCTAssertEqual(LiveReading.newestEvidence(snapshot: snapshot, lanes: [lane([moment("f", ago: -30), moment("g", ago: 2, kind: .gap)])], now: now), snapshot)
+        XCTAssertEqual(LiveReading.newestEvidence(snapshot: snapshot, lanes: [], now: now), snapshot)
     }
 }

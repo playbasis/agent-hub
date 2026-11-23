@@ -886,7 +886,13 @@ private struct TurnTimelineRow: View {
                     HStack(spacing: 8) {
                         Text(clock(step.timestamp.flatMap { $0 <= now ? $0 : nil })).frame(width: 58, alignment: .leading)
                         Text(step.model.map(ModelNaming.display) ?? "Model not recorded").lineLimit(1)
-                        if let effort = step.effort { Text(effort).foregroundStyle(BridgeTheme.textTertiary) }
+                        if let effort = step.effort { Text(ModelNaming.effort(effort)).foregroundStyle(BridgeTheme.textTertiary) }
+                        if let speed = step.speed {
+                            Label(speed.title, systemImage: "speedometer")
+                                .foregroundStyle(BridgeTheme.textTertiary)
+                                .help("Speed recorded by Codex; not a billing receipt")
+                                .accessibilityLabel("Recorded speed: \(speed.title)")
+                        }
                         Spacer(minLength: 4)
                         if let total = step.usage.total, total >= 0 {
                             Text("\(ActivityFormat.compact(total)) tokens" + (step.usage.output.flatMap { $0 >= 0 ? " · \(ActivityFormat.compact($0)) out" : nil } ?? ""))

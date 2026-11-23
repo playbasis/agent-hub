@@ -31,13 +31,15 @@ public enum CodexCreditEstimates {
     /// An immutable, explicit-ID snapshot. Unknown model aliases and versions
     /// do not inherit a nearby model's rate. This has no API/Azure price source.
     public static let catalog = Catalog(
-        id: "openai-codex-credit-token-rates/2026-11-05",
-        rateAsOf: "2026-11-05",
-        sourceURL: "https://developers.openai.com/codex/pricing#token-rates",
+        id: "openai-codex-credit-token-rates/2026-11-21",
+        rateAsOf: "2026-11-21",
+        sourceURL: "https://learn.chatgpt.com/docs/pricing#token-rates",
         unit: "credits_per_million_tokens",
         effectiveFrom: nil,
         validUntil: nil,
         rates: [
+            Rate(model: CodexModelPresets.astra62, freshInput: "200", cachedInput: "10", output: "1000", promotionAtLeastThrough: nil),
+            Rate(model: CodexModelPresets.sol62, freshInput: "50", cachedInput: "2.5", output: "250", promotionAtLeastThrough: nil),
             Rate(model: "gpt-6-astra", freshInput: "250", cachedInput: "25", output: "1250", promotionAtLeastThrough: nil),
             Rate(model: "gpt-6.1-sol", freshInput: "50", cachedInput: "2.5", output: "250", promotionAtLeastThrough: nil),
             Rate(model: "gpt-6.1-terra", freshInput: "25", cachedInput: "1.25", output: "125", promotionAtLeastThrough: nil),
@@ -111,8 +113,7 @@ public enum CodexCreditEstimates {
         public let cachedInputReceipts: Int
         public let outputReceipts: Int
         public let omittedReceiptCount: Int
-        /// The canonical receipt schema does not record a service/speed tier.
-        /// This is why even a complete token split is not a billed-credit fact.
+        /// Number of usage receipts that lack explicit speed metadata.
         public let unknownSpeedReceiptCount: Int
         public var pricedFraction: Double? {
             receiptCount > 0 ? Double(pricedReceiptCount) / Double(receiptCount) : nil
@@ -217,7 +218,7 @@ public enum CodexCreditEstimates {
             "Estimated local standard-rate credit equivalent, not actual or billed credits. Usage may have been included in a subscription rather than purchased credits.",
             "Uses the credit-rate snapshot verified \(catalog.rateAsOf) for all selected receipts. This is not a claim about historical rates; effective and expiry dates are not known. The gpt-5.6-sol promotional rate was stated to last at least through 2026-11-21, not to expire on that date.",
             "Codex input includes cached input. Cached tokens are subtracted once from fresh input; reasoning is a subset of output and is never added again. No separate cache-write charge is added.",
-            "Speed/service tier is not present in these receipts. Fast or Ultrafast multipliers are not applied or inferred from reasoning effort, including ultra.",
+            "Estimates use Standard rates for comparison even when the provider records a speed. Missing speed is unknown, and reasoning effort (including ultra) does not identify speed.",
             "This Mac's saved, date-qualified receipts are not account-wide usage. Other devices, omitted history, tools and images may not be represented or priced. Estimates are never scaled to a credit-balance decline.",
             "Model, project and session tables are alternative groupings of the same receipts; do not add the tables together. Missing measurements remain unknown, not zero.",
         ]
@@ -349,7 +350,7 @@ public enum CodexCreditEstimates {
         var hasAmount = false
         var arithmeticFailed = false
         var receipts = 0, usage = 0, priced = 0, complete = 0, steps = 0
-        var fresh = 0, cached = 0, output = 0, omitted = 0
+        var fresh = 0, cached = 0, output = 0, omitted = 0, unknownSpeed = 0
         var reasons: [Reason: Int] = [:]
         var models = Set<String>(), sessions = Set<String>()
         var projectPath: String?
@@ -357,7 +358,10 @@ public enum CodexCreditEstimates {
         mutating func addReason(_ reason: Reason, count: Int = 1) { reasons[reason, default: 0] += count }
         mutating func add(_ fact: Fact, receipt: ActivityAccountingReceipt, model: String?) {
             receipts += 1
-            if fact.usage { usage += 1 }
+            if fact.usage {
+                usage += 1
+                if receipt.speed == nil { unknownSpeed += 1 }
+            }
             if fact.isComplete { complete += 1 }
             if receipt.countsAsModelStep && fact.usage { steps += 1 }
             if fact.fresh { fresh += 1 }; if fact.cached { cached += 1 }; if fact.output { output += 1 }
@@ -378,7 +382,7 @@ public enum CodexCreditEstimates {
                                     completeReceiptCount: complete, partialReceiptCount: receipts - complete,
                                     unpricedReceiptCount: receipts - priced, observedModelSteps: steps,
                                     freshInputReceipts: fresh, cachedInputReceipts: cached, outputReceipts: output,
-                                    omittedReceiptCount: omitted, unknownSpeedReceiptCount: usage)
+                                    omittedReceiptCount: omitted, unknownSpeedReceiptCount: unknownSpeed)
             return Summary(estimatedCredits: value, estimatedCreditsExact: exact,
                            isPartial: forcePartial || complete != receipts || arithmeticFailed || !reasons.isEmpty,
                            coverage: coverage,

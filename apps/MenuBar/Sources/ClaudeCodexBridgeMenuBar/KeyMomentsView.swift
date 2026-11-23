@@ -16,7 +16,7 @@ struct KeyMomentsView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
                         Text("Key moments").font(BridgeFont.captionMedium).foregroundStyle(BridgeTheme.textTertiary)
-                        Text("live").font(BridgeFont.micro).foregroundStyle(BridgeTheme.brand)
+                        Text("live · last 30 min").font(BridgeFont.micro).foregroundStyle(BridgeTheme.brand)
                         Spacer()
                         InfoButton(title: "Key moments", text: "Moments from each session's own records that are worth a look: repeated failures, what was recorded after them (order only, never a claimed fix), hand-offs the tool recorded, changes to the agent's plan, questions and the goal's status. A filled dot was observed in a record; a ring was declared by the agent.")
                     }

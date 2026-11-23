@@ -103,6 +103,9 @@ public enum LiveWork {
         public var lastActivity: Date
         /// Start of the latest cluster of recorded evidence, not continuous execution.
         public var stretchStart: Date
+        /// The cluster ran back to the oldest record this reading holds while the
+        /// session itself began earlier, so the real span may be longer than shown.
+        public var stretchMayBeLonger = false
         /// The newest turn's finish time when it has one.
         public var finishedAt: Date?
         public var failed: Bool
@@ -216,8 +219,9 @@ public enum LiveWork {
         // An evidence cluster is not proof of uninterrupted work between events.
         let sorted = stamps.sorted()
         var stretchStart = last
+        var reachedOldestRecord = true
         for stamp in sorted.reversed() where stamp <= stretchStart {
-            if stretchStart.timeIntervalSince(stamp) > stretchGap { break }
+            if stretchStart.timeIntervalSince(stamp) > stretchGap { reachedOldestRecord = false; break }
             stretchStart = stamp
         }
         var pulse: [Int]?
@@ -270,6 +274,7 @@ public enum LiveWork {
         value.nativeTurnIDs = savedTurnIDs(native, provider: session.provider, latestDate: latestDate)
         value.modelStepIDs = Array(Set(steps.map(\.id))).sorted()
         value.activityTimestamp = last
+        value.stretchMayBeLonger = reachedOldestRecord && session.createdAt < stretchStart.addingTimeInterval(-stretchGap)
         if let latest, let turn = session.turns.first(where: { latest.id == session.provider.rawValue + ":" + $0.id }) {
             value.goalAssociation = GoalWorkMapping.association(for: turn, sessionID: session.id, sessions: ownershipContext ?? [session], now: clock,
                 at: latestStep?.timestamp ?? latest.startedAt, sessionAssociation: goalAssociation)

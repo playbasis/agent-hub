@@ -9,6 +9,9 @@ import Foundation
 public struct LiveMoment: Equatable, Identifiable, Sendable {
     public enum Kind: String, Sendable {
         case request, reply, modelStep, tool, fileChange, handoff, helperJoined
+        /// A later record about a helper that already exists: it finished, was
+        /// interrupted, or the lead interacted with it. `toolName` holds which.
+        case helperUpdate
         case plan, compaction, question, turnStarted, turnFinished
         /// Bytes that were deliberately skipped (too large, or too far behind).
         case gap

@@ -144,7 +144,7 @@ final class LiveTraceFixtureTests: XCTestCase {
         for (index, helper) in helpers.enumerated() {
             var events: [(Double, Data)] = []
             let begin = 225.0 - Double(index) * 70
-            events.append((begin, item(["type": "SubAgentActivity", "id": "sa\(index)", "kind": "spawned", "agent_thread_id": helper.nativeID], at: at(begin), took: 0)))
+            events.append((begin, item(["type": "SubAgentActivity", "id": "sa\(index)", "kind": "started", "agent_thread_id": helper.nativeID], at: at(begin), took: 0)))
             events.append((begin - 4, command("hc\(index)a", ["rg", "audit", "src"], at: at(begin - 4), took: 2, now: now)))
             events.append((begin - 20, command("hc\(index)b", ["swift", "test"], at: at(begin - 20), took: 15, exit: index == 0 ? 1 : 0, now: now)))
             events.append((begin - 50, command("hc\(index)c", ["swift", "test"], at: at(begin - 50), took: 14, now: now)))

@@ -2,6 +2,12 @@ import XCTest
 @testable import BridgeCore
 
 final class BridgeNavigationTests: XCTestCase {
+    func testTokenHistoryIsRestorableWithoutActivityFilters() {
+        XCTAssertEqual(BridgePage.restored("token history"), .tokenHistory)
+        XCTAssertEqual(BridgePage.tokenHistory.group, .activity)
+        XCTAssertTrue(BridgePage.tokenHistory.needsActivityCollection, "It reads the collected activity, so opening it first must collect")
+        XCTAssertFalse(BridgePage.tokenHistory.showsActivityFilters)
+    }
     func testSidebarCatalogIncludesEachPageExactlyOnce() {
         let pages = BridgePageGroup.allCases.flatMap(\.pages)
         XCTAssertEqual(Set(pages), Set(BridgePage.allCases))

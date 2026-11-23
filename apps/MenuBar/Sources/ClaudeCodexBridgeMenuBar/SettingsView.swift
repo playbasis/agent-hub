@@ -23,6 +23,9 @@ struct SettingsView: View {
                         .accessibilityIdentifier("bridge.settings.personas")
                     note("Give each agent a face from the Playbasis roster, chosen by its role. It stays the same for that agent. Names, models and providers are always shown too.")
                 }
+                card("Token history", symbol: "chart.line.uptrend.xyaxis") {
+                    TokenHistoryImportControls()
+                }
                 card("Project", symbol: "folder") {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Default project folder").font(.callout.weight(.medium))
@@ -150,15 +153,26 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text(name).font(.callout.weight(.semibold))
             settingRow("Model") {
-                TextField(placeholder, text: model).textFieldStyle(.roundedBorder).frame(maxWidth: 320)
-                    .accessibilityLabel("\(name) model")
+                HStack {
+                    TextField(placeholder, text: model).textFieldStyle(.roundedBorder).frame(maxWidth: 320)
+                        .accessibilityLabel("\(name) model")
+                    if name == "Codex" {
+                        Menu("Presets") {
+                            ForEach(CodexModelPresets.recommended, id: \.self) { id in
+                                Button(ModelNaming.display(id)) { model.wrappedValue = id }
+                            }
+                        }
+                        .accessibilityLabel("Codex model presets")
+                    }
+                }
             }
             settingRow("Thinking effort") {
                 Picker("\(name) reasoning effort", selection: effort) {
-                    ForEach(["low", "medium", "high", "max"], id: \.self) { value in
-                        Text(value == "max" ? "Maximum" : value.capitalized).tag(value)
+                    let choices = name == "Codex" ? ["low", "medium", "high", "xhigh", "max"] : ["low", "medium", "high", "max"]
+                    ForEach(choices, id: \.self) { value in
+                        Text(ModelNaming.effort(value)).tag(value)
                     }
-                    if !["low", "medium", "high", "max"].contains(effort.wrappedValue) {
+                    if !choices.contains(effort.wrappedValue) {
                         Text(effort.wrappedValue.capitalized).tag(effort.wrappedValue)
                     }
                 }

@@ -1,0 +1,23 @@
+{
+  "schema": "token-history-import/1",
+  "source": "Example billing export, Jan to Mar 2026",
+  "series": [
+    {
+      "id": "azure-openai",
+      "label": "Azure OpenAI",
+      "days": {
+        "2026-01-03": 41200000,
+        "2026-01-04": 38900000,
+        "2026-01-05": 52750000
+      }
+    },
+    {
+      "id": "claude",
+      "label": "Claude Code (archive)",
+      "days": {
+        "2026-02-08": 12300000,
+        "2026-02-09": 9800000
+      }
+    }
+  ]
+}

@@ -85,7 +85,7 @@ struct ActivityReportsView: View {
               snapshotRevision: model.activityRevision)
     }
     private var preparationKey: PreparedReportScope.Key? {
-        guard navigation.isWindowVisible, section.needsActivityCollection, section != .journal,
+        guard navigation.isWindowVisible, section.needsActivityCollection, section != .journal, section != .tokenHistory,
               incomingOverview.generatedAt != .distantPast else { return nil }
         if navigation.replaySelection != nil { return preparation.prepared?.key }
         return .init(scope: scopeKey, chartCutoff: period.cutoff(at: requestedNow) ?? requestedNow.addingTimeInterval(-30 * 86_400),
@@ -143,6 +143,9 @@ struct ActivityReportsView: View {
                 // rebuild pages nobody can see.
                 if !navigation.isWindowVisible {
                     Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if section == .tokenHistory {
+                    TokenHistoryView(overview: incomingOverview,
+                                     isCollecting: model.isRefreshingActivity || incomingOverview.generatedAt == .distantPast)
                 } else if section == .credits {
                     CreditHistoryView(model: model, localEstimates: prepared?.creditEstimates,
                         localUpdating: preparation.isPreparing || prepared == nil,

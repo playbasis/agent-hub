@@ -195,10 +195,10 @@ public enum RoomRuntime {
     public static func codex(configuration: BridgeConfiguration, settings: RoomSettings) -> String {
         if let command = settings.codexCommand { return command }
         if configuration.agents.codexCommand != "codex" { return configuration.agents.codexCommand }
-        // Use the maintained desktop runtime when present. The npm CLI can lag
-        // model availability; never change the global installation or model.
-        for path in ["/Applications/ChatGPT.app/Contents/Resources/codex", "/Applications/Codex.app/Contents/Resources/codex"] where FileManager.default.isExecutableFile(atPath: path) { return path }
-        return configuration.agents.codexCommand
+        // Use the same maintained desktop client as the Hub's reporting and
+        // GPT-6.2 runner. This only resolves the executable, never the model.
+        return (try? CodexActivityCollector.reportingExecutable(configuration.agents.codexCommand).path)
+            ?? configuration.agents.codexCommand
     }
 }
 

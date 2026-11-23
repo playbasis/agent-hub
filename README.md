@@ -28,6 +28,7 @@ your Mac: no account to create, no server, and no API key needed.
 | **Models** | Each model's share of the work, how it works (context sent and text written per step), and the effort levels you used. |
 | **Skills** | Which skills each agent can load and actually loads, at what context cost, plus the instruction files every session started with (`AGENTS.md`, `CLAUDE.md`, rules and memory), with their history so you can see when they changed. |
 | **Accounts and Credits** | Claude and ChatGPT plan limits and reset times as gauges, Codex credits kept separate from plan allowance, and credit history with cautious forecasts. |
+| **Token History** | Dated token counts from both providers, plus optional [local history imports](docs/TOKEN-HISTORY-IMPORT.md). Imports never count twice toward a provider's daily total. |
 | **Journal** | A daily brief of what your agents did, written from the day's records. |
 | **Verification and Logs** | Per-request receipts (model, effort, tokens, tools), hash-chained so a later edit shows, and a searchable live log. |
 
@@ -71,6 +72,11 @@ today's totals and the agents at work.
   off the main thread, and the app sits near zero CPU when idle.
 
 ## Built for Claude Code and Codex
+
+GPT-6.2 Sol and Astra are available as presets alongside manual model IDs.
+Local credit estimates use [OpenAI’s Standard Codex rates](https://learn.chatgpt.com/docs/pricing#token-rates),
+not the amount charged to your account. The turn inspector shows speed when
+Codex reports it; reasoning effort is not used to guess it.
 
 Agent Hub works with each agent through its own official CLI and files, the
 way you would in a terminal. It never touches their credential files.

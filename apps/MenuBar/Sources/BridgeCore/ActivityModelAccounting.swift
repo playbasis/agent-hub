@@ -311,7 +311,7 @@ public enum ActivityModelAccounting {
         func record(_ key: Key, owner: StepOwner, date: Date?, usage: TokenUsage?, effort: String?, unmeasured: Bool, partial: Bool,
                     kind: ActivityAccountingReceiptKind = .unmeasured,
                     stepID: String? = nil, evidence: String = "native-turn-metadata/1", metadataUsage: TokenUsage? = nil,
-                    receiptUsagePartial: Bool? = nil) {
+                    receiptUsagePartial: Bool? = nil, speed: CodexReportedSpeed? = nil) {
             guard let source = byID[owner.session] else { return }
             // Emit one canonical fact at the allocation decision. The same
             // summarize reducer feeds every row, projection, API and export.
@@ -323,7 +323,7 @@ public enum ActivityModelAccounting {
                 nativeTurnID: owner.native.id, projectPath: source.projectPath, kind: kind,
                 timestamp: kind == .modelStep ? date : nil,
                 intervalStart: owner.intervalStart, intervalEnd: owner.intervalEnd, observedAt: source.observedAt,
-                model: key.model, effort: effort, usage: metadataUsage ?? usage ?? TokenUsage(),
+                model: key.model, effort: effort, speed: speed, usage: metadataUsage ?? usage ?? TokenUsage(),
                 usageIsPartial: receiptUsagePartial, countIsPartial: partial || unmeasured,
                 evidence: evidence, includedInTotals: included,
                 timeBasis: kind == .modelStep ? .providerEvent : (kind == .nativeUsageRemainder ? .nativeInterval : .unplaced)))
@@ -383,7 +383,7 @@ public enum ActivityModelAccounting {
             record(Key(provider: identity.provider, model: normalized(step.model)), owner: owner, date: step.timestamp,
                 usage: step.usage, effort: step.effort, unmeasured: false,
                 partial: owner.partial || step.usageIsPartial == true,
-                kind: .modelStep, stepID: step.id, evidence: step.evidence, receiptUsagePartial: step.usageIsPartial)
+                kind: .modelStep, stepID: step.id, evidence: step.evidence, receiptUsagePartial: step.usageIsPartial, speed: step.speed)
         }
         return summarize(receipts: receipts)
     }

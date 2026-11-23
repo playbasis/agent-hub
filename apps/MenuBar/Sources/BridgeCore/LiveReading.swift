@@ -19,6 +19,15 @@ public enum LiveReading {
     /// The visual layout may retain small clock skew; textual observations
     /// below do not claim future-dated events have already happened.
     static let clockSkewTolerance: TimeInterval = 60
+
+    /// The newest of the snapshot's last evidence and any record already read
+    /// from the followed files, ignoring skipped stretches and future stamps.
+    public static func newestEvidence(snapshot: Date, lanes: [LiveTailLane], now: Date) -> Date {
+        let live = lanes.flatMap(\.moments)
+            .filter { $0.kind != .gap && $0.lastActivityAt <= now }
+            .map(\.lastActivityAt).max()
+        return max(snapshot, live ?? snapshot)
+    }
     static let paceWindow: TimeInterval = 5 * 60
     static let silenceThreshold: TimeInterval = 60
     static let focusSample = 10

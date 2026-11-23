@@ -7,7 +7,7 @@
 # session title or the installed app's data cannot end up in an image. If the
 # sandbox can't be proven to work, nothing is rendered.
 #
-# usage: scripts/screenshots.sh [name ...]     names: overview activity agents projects models goals live live-quiet live-finished replay
+# usage: scripts/screenshots.sh [name ...]     names: overview activity agents projects models goals tokens tokens-import live live-quiet live-finished replay
 set -eu
 
 unset CDPATH
@@ -78,6 +78,18 @@ for scenario in active quiet finished; do
   fi
 done
 
+# The Token History shot needs months of invented history, not the two weeks above.
+if selected tokens || selected tokens-import; then
+  BRIDGE_DEMO_NOW="$NOW" BRIDGE_TOKEN_HISTORY_FIXTURE_OUT="$WORK/tokens.json" \
+    swift test --package-path "$PACKAGE" --filter TokenHistoryFixtureTests/testWriteTokenHistoryFixture >/dev/null 2>&1
+  [ -s "$WORK/tokens.json" ] || fail "the token history fixture was not written."
+fi
+if selected tokens-import; then
+  BRIDGE_DEMO_NOW="$NOW" BRIDGE_TOKEN_IMPORT_FIXTURE_OUT="$WORK/token-import.json" \
+    swift test --package-path "$PACKAGE" --filter TokenHistoryFixtureTests/testWriteTokenImportFixture >/dev/null 2>&1
+  [ -s "$WORK/token-import.json" ] || fail "the token import fixture was not written."
+fi
+
 swiftc -O "$SCRIPT_DIR/crop-screenshot.swift" -o "$WORK/crop" || fail "the crop tool did not build."
 mkdir -p "$OUT_DIR"
 
@@ -85,9 +97,9 @@ mkdir -p "$OUT_DIR"
 shot() {
   name=$1; section=$2; scroll=$3; size=${4:-1400x1000}
   raw="$WORK/$name.png"
-  fixture="$WORK/demo.json"; trace=
+  fixture="${FIXTURE:-$WORK/demo.json}"; trace=
   if [ -n "${TRACE:-}" ]; then fixture="$WORK/trace-$TRACE/overview.json"; trace="$WORK/trace-$TRACE"; fi
-  env TZ=UTC ${CHECKLIST:+BRIDGE_CHECKLIST_OPEN=1} ${REPLAY:+BRIDGE_REPORTS_REPLAY=$REPLAY} BRIDGE_UI_PREVIEW=1 BRIDGE_GOAL_REPLAY_PREVIEW=1 BRIDGE_REFRESH_FIXTURE="$fixture" ${trace:+BRIDGE_LIVE_TRACE_FIXTURE="$trace"} \
+  env TZ=UTC ${IMPORTFILE:+BRIDGE_TOKEN_IMPORT=$IMPORTFILE} ${CHECKLIST:+BRIDGE_CHECKLIST_OPEN=1} ${REPLAY:+BRIDGE_REPORTS_REPLAY=$REPLAY} BRIDGE_UI_PREVIEW=1 BRIDGE_GOAL_REPLAY_PREVIEW=1 BRIDGE_REFRESH_FIXTURE="$fixture" ${trace:+BRIDGE_LIVE_TRACE_FIXTURE="$trace"} \
     BRIDGE_REPORTS_PREVIEW=1 BRIDGE_REPORTS_SECTION="$section" BRIDGE_REPORTS_PERIOD="7 days" \
     BRIDGE_REPORTS_SIZE="$size" BRIDGE_REPORTS_SCROLL="$scroll" BRIDGE_REPORTS_SNAPSHOT="$raw" \
     BRIDGE_UI_SNAPSHOT_DELAY="$DELAY" \
@@ -106,6 +118,8 @@ selected agents && shot agents Team 0
 selected projects && shot projects Projects 0
 selected models && shot models Models 0
 selected goals && shot goals Goals 0
+selected tokens && FIXTURE="$WORK/tokens.json" shot tokens "Token History" 0 1400x1200
+selected tokens-import && FIXTURE="$WORK/tokens.json" IMPORTFILE="$WORK/token-import.json" shot tokens-import "Token History" 0 1400x1200
 selected live && TRACE=active shot live Sessions 0 1400x900
 selected live-quiet && TRACE=quiet shot live-quiet Sessions 0 1400x900
 selected live-finished && CHECKLIST=1 TRACE=finished shot live-finished Sessions 0 1400x900

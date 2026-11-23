@@ -871,6 +871,10 @@
             "null"
           ]
         },
+        "speed": {
+          "enum": ["standard", "fast", "ultrafast"],
+          "description": "Optional speed from explicit native metadata. Omission means unknown; not a billed tier."
+        },
         "usage": {
           "$ref": "#/$defs/providerUsage"
         },

@@ -9,6 +9,7 @@ enum CodexModelStepReader {
         var modelStepsComplete = false
         var model: String?
         var effort: String?
+        var speed: String?
         var startedAt: Date?
         var completedAt: Date?
         var status = "unknown"
@@ -124,6 +125,7 @@ enum CodexModelStepReader {
                 }
                 let settings = (payload["collaboration_mode"] as? [String: Any])?["settings"] as? [String: Any]
                 if let effort = trimmed(payload["effort"]) ?? trimmed(settings?["reasoning_effort"]) { turns[id]?.value.effort = effort }
+                turns[id]?.value.speed = CodexReportedSpeed.read(payload)
                 return
             }
             // Compaction changes context, not the usage-counter epoch. Native
@@ -246,12 +248,15 @@ enum CodexModelStepReader {
             }
             let model = trimmed(info["model"]) ?? trimmed(payload["model"]) ?? turn.value.model
             let effort = trimmed(info["effort"]) ?? trimmed(payload["effort"]) ?? turn.value.effort
+            let speed = CodexReportedSpeed.read(info) ?? CodexReportedSpeed.read(payload)
+                ?? (model == turn.value.model ? turn.value.speed : nil)
             let partial = usage.total != advance || model == nil || timestamp == nil || usage.usage.provenance != .providerReported
             if partial {
                 turn.gaps = true
                 warnings.insert("Some model steps have incomplete identity, timing or usage coverage.")
             }
             turn.value.modelSteps.append(ActivityModelStep(id: stepID, timestamp: timestamp, model: model, effort: effort,
+                                                          speed: speed.flatMap(CodexReportedSpeed.init(rawValue:)),
                                                           usage: usage.usage, usageIsPartial: partial))
             turn.signatures[signatureHash] = turn.segment
             stepCount += 1

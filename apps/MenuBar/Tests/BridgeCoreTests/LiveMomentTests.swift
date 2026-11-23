@@ -77,9 +77,51 @@ final class LiveMomentTests: XCTestCase {
         XCTAssertEqual(handoff.relatedSessionIDs, ["codex:kid-1", "codex:kid-2"])
         let none = try XCTUnwrap(parser.parse(line: codexItem(["type": "CollabAgentToolCall", "id": "h2", "status": "completed"], start: 0, end: 1)).moments.first)
         XCTAssertEqual(none.relatedSessionIDs, [], "No connector is drawn without a recorded thread ID")
-        let joined = try XCTUnwrap(parser.parse(line: codexItem(["type": "SubAgentActivity", "id": "s1", "kind": "spawned", "agent_thread_id": "kid-3"], start: 0, end: 0)).moments.first)
+        let joined = try XCTUnwrap(parser.parse(line: codexItem(["type": "SubAgentActivity", "id": "s1", "kind": "started", "agent_thread_id": "kid-3"], start: 0, end: 0)).moments.first)
         XCTAssertEqual(joined.kind, .helperJoined)
         XCTAssertEqual(joined.relatedSessionIDs, ["codex:kid-3"])
+    }
+
+    /// Codex writes a SubAgentActivity for every step of a helper's life. Only
+    /// "started" is a start; counting "interacted" as one made the same helper
+    /// "start" dozens of times and drew a hand-off curve for each.
+    func testOnlyStartedSubAgentActivityIsAHelperStart() throws {
+        let parser = CodexMomentParser(sessionID: "codex:th")
+        func activity(_ kind: String) throws -> LiveMoment {
+            try XCTUnwrap(parser.parse(line: codexItem(["type": "SubAgentActivity", "id": "s-\(kind)", "kind": kind, "agent_thread_id": "kid"], start: 0, end: 0)).moments.first)
+        }
+        XCTAssertEqual(try activity("started").kind, .helperJoined)
+        let interacted = try activity("interacted")
+        XCTAssertEqual(interacted.kind, .helperUpdate)
+        XCTAssertEqual(interacted.toolName, "interacted")
+        XCTAssertEqual(interacted.outcome, .unknown)
+        let completed = try activity("completed")
+        XCTAssertEqual(completed.kind, .helperUpdate)
+        XCTAssertEqual(completed.outcome, .succeeded)
+        XCTAssertEqual(try activity("interrupted").outcome, .interrupted)
+        let unknown = try activity("something-new")
+        XCTAssertEqual(unknown.kind, .helperUpdate, "A kind this build doesn't know is never shown as a start")
+        XCTAssertNil(unknown.toolName)
+    }
+
+    /// Every CollabAgentToolCall in real Codex sessions is `wait`: the lead
+    /// waiting (median ten seconds) on a helper. Drawing each as a hand-off put
+    /// hundreds of false "Handed work to" lines and curves on a busy job.
+    func testWaitingOnAHelperIsNotAHandoff() throws {
+        let parser = CodexMomentParser(sessionID: "codex:th")
+        func call(_ tool: String) throws -> LiveMoment {
+            try XCTUnwrap(parser.parse(line: codexItem(["type": "CollabAgentToolCall", "id": "c-\(tool)", "tool": tool, "status": "completed",
+                "sender_thread_id": "th", "receiver_thread_ids": ["kid"]], start: 0, end: 10)).moments.first)
+        }
+        let wait = try call("wait")
+        XCTAssertEqual(wait.kind, .tool)
+        XCTAssertEqual(wait.toolName, "wait")
+        XCTAssertEqual(wait.category, "coordination")
+        XCTAssertEqual(try call("close_agent").kind, .tool)
+        XCTAssertEqual(try call("brand-new-tool").kind, .tool, "A tool this build doesn't know never claims a hand-off")
+        for tool in ["spawn", "spawn_agent", "spawnAgent", "send_input", "sendInput", "resume_agent"] {
+            XCTAssertEqual(try call(tool).kind, .handoff, tool)
+        }
     }
 
     func testCodexReasoningAndMessagesNeverCarryContent() throws {

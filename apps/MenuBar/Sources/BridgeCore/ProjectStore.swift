@@ -262,7 +262,7 @@ public final class ProjectStore: @unchecked Sendable {
             else { continue }
             let telemetry = provider == .claude
                 ? ClaudeTranscriptReader.telemetry(sessionID: nativeID)
-                : CodexTranscriptReader.telemetry(sessionID: nativeID)
+                : CodexTranscriptReader.telemetry(sessionID: nativeID, turnID: nil, startedAt: .distantPast)
             let requestedIdentity = ProviderIdentity(
                 requestedModel: provider == .claude
                     ? configuration.agents.claudeModel : configuration.agents.codexModel,

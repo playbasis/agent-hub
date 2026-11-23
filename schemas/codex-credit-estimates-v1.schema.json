@@ -83,7 +83,7 @@
         "cachedInputReceipts": { "$ref": "#/$defs/count" },
         "outputReceipts": { "$ref": "#/$defs/count" },
         "omittedReceiptCount": { "$ref": "#/$defs/count" },
-        "unknownSpeedReceiptCount": { "$ref": "#/$defs/count", "description": "No service tier is recorded; reasoning effort, including ultra, does not imply Fast or Ultrafast." }
+        "unknownSpeedReceiptCount": { "$ref": "#/$defs/count", "description": "Usage receipts with no explicit speed metadata. The estimate always uses Standard rates." }
       }
     },
     "reasonCount": {

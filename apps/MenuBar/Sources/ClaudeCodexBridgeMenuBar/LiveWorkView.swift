@@ -326,7 +326,10 @@ private struct JobCard: View {
                                    evidenceAt: LiveAnimationPolicy.newestEvidence(job.agents.filter { $0.state == .working }.map(\.activityTimestamp), now: now), now: now)
                     }
                     if job.state == .working, job.lastActivity > .distantPast {
-                        LiveAgo(date: job.lastActivity, prefix: "Last evidence ")
+                        // The once-a-minute snapshot can trail the followed files by a minute;
+                        // never show an older "last evidence" than a record already on the lane.
+                        LiveAgo(date: LiveReading.newestEvidence(snapshot: job.lastActivity, lanes: job.agents.compactMap { lanes[$0.id] }, now: now),
+                                prefix: "Last evidence ")
                             .font(BridgeFont.micro.monospacedDigit()).foregroundStyle(BridgeTheme.textTertiary)
                     }
                 }
@@ -587,7 +590,7 @@ private struct StatusPill: View {
         let state = agent.state == .finished && agent.finishedAt == nil ? jobState : agent.state
         switch state {
         case .working:
-            if agent.state == .working { return "Recent span · \(ActivityFormat.duration(max(0, now.timeIntervalSince(agent.stretchStart))))" }
+            if agent.state == .working { return "Recent span · \(ActivityFormat.duration(max(0, now.timeIntervalSince(agent.stretchStart))))\(agent.stretchMayBeLonger ? "+" : "")" }
             return "Sub-agents active"
         case .quiet: return agent.activityTimestamp == nil ? "No recent lead evidence" : "Quiet · \(ActivityFormat.duration(now.timeIntervalSince(agent.lastActivity)))"
         case .finished:
@@ -597,7 +600,7 @@ private struct StatusPill: View {
 
     static func help(agent: LiveWork.Agent, state: LiveWork.State, now: Date) -> String {
         switch state {
-        case .working: return "Recent evidence since \(agent.stretchStart.formatted(date: .omitted, time: .shortened)), with no recorded gap over ten minutes. This includes waits and is not verified process runtime. " + agent.evidenceDetails.joined(separator: " ")
+        case .working: return "Recent evidence since \(agent.stretchStart.formatted(date: .omitted, time: .shortened)), with no recorded gap over ten minutes. This includes waits and is not verified process runtime. " + (agent.stretchMayBeLonger ? "The session began earlier than the oldest record read here, so the span may be longer than shown. " : "") + agent.evidenceDetails.joined(separator: " ")
         case .quiet: return "Its turn is still open, but nothing new has arrived for \(ActivityFormat.duration(now.timeIntervalSince(agent.lastActivity))). It may be running a long command or waiting for you."
         case .finished: return agent.failed ? "Its last turn ended with an error" : "Its last turn finished"
         }

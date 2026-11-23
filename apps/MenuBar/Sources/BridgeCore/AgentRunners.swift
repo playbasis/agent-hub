@@ -168,9 +168,13 @@ public struct CodexRunner: AgentRunner {
                 "--output-last-message", lastMessage.path,
                 "--model", configuration.codexModel,
                 "-c", "model_reasoning_effort=\"\(configuration.codexReasoningEffort)\"",
+                "-c", "sandbox_mode=\"\(configuration.codexSandbox)\"",
             ]
             if configuration.codexIsolatedMode {
                 resumed += ["--ignore-user-config", "--ignore-rules"]
+            }
+            if configuration.codexSkipGitRepositoryCheck {
+                resumed.append("--skip-git-repo-check")
             }
             resumed += [nativeSessionID, "-"]
             arguments = resumed
@@ -194,9 +198,17 @@ public struct CodexRunner: AgentRunner {
             initial.append("-")
             arguments = initial
         }
+        let executable: String
+        if [CodexModelPresets.sol62, CodexModelPresets.astra62].contains(configuration.codexModel) {
+            // The same installed native client that reads newer rollout formats
+            // is more likely to support these IDs. An explicit path still wins.
+            executable = try CodexActivityCollector.reportingExecutable(configuration.codexCommand).path
+        } else {
+            executable = configuration.codexCommand
+        }
         let startedAt = Date()
         let process = try await ProcessRunner.run(
-            executable: configuration.codexCommand,
+            executable: executable,
             arguments: arguments,
             currentDirectory: project,
             stdin: prompt,
@@ -216,7 +228,7 @@ public struct CodexRunner: AgentRunner {
                 try await CodexThreadNamer.setName(
                     threadID: threadID,
                     name: title,
-                    configuration: configuration,
+                    executable: executable,
                     project: project
                 )
             } catch {
@@ -227,10 +239,9 @@ public struct CodexRunner: AgentRunner {
                 telemetry.completeness = .partial
             }
         }
-        if let sessionID = parsed.sessionID ?? nativeSessionID {
-            telemetry = telemetry.merging(
-                CodexTranscriptReader.telemetry(sessionID: sessionID)
-            )
+        if process.status == 0, let sessionID = parsed.sessionID ?? nativeSessionID {
+            let native = CodexTranscriptReader.telemetry(sessionID: sessionID, turnID: telemetry.nativeTurnID, startedAt: startedAt)
+            telemetry = telemetry.merging(native, preferExistingUsage: true)
         }
         let output: String
         if let data = try? Data(contentsOf: lastMessage),
@@ -291,6 +302,11 @@ public struct CodexRunner: AgentRunner {
             }
             if object["type"]?.stringValue == "turn.started" {
                 nativeTurnID = object["turn_id"]?.stringValue ?? nativeTurnID
+            }
+            // Only event metadata, never fields named service_tier inside tool payloads.
+            let event = object["type"]?.stringValue
+            if ["turn.started", "turn.completed"].contains(event ?? "") {
+                identity.serviceTier = CodexReportedSpeed.read(object) ?? identity.serviceTier
             }
             collectCodexTelemetry(
                 object,
@@ -649,16 +665,15 @@ private func collectCodexTelemetry(
     usage: inout TokenUsage,
     tools: inout [ToolReceipt]
 ) {
-    identity.resolvedModel = object["model"]?.stringValue ?? identity.resolvedModel
-    identity.resolvedEffort = object["reasoning_effort"]?.stringValue ?? identity.resolvedEffort
-    identity.modelProvider = object["model_provider"]?.stringValue ?? identity.modelProvider
-    identity.contextWindow = object["model_context_window"]?.intValue ?? identity.contextWindow
-    if let value = object["usage"]?.objectValue {
-        let parsed = parseUsage(value)
-        if parsed.total != nil { usage = parsed }
+    if ["thread.started", "turn.started", "turn.completed"].contains(object["type"]?.stringValue ?? "") {
+        identity.resolvedModel = object["model"]?.stringValue ?? identity.resolvedModel
+        identity.resolvedEffort = object["reasoning_effort"]?.stringValue ?? object["effort"]?.stringValue ?? identity.resolvedEffort
+        identity.modelProvider = object["model_provider"]?.stringValue ?? identity.modelProvider
+        identity.contextWindow = object["model_context_window"]?.intValue ?? identity.contextWindow
     }
-    if let value = object["token_usage"]?.objectValue {
-        let parsed = parseUsage(value)
+    if object["type"]?.stringValue == "turn.completed",
+       let value = object["usage"]?.objectValue ?? object["token_usage"]?.objectValue {
+        let parsed = parseCodexTurnUsage(value)
         if parsed.total != nil { usage = parsed }
     }
     if let item = object["item"]?.objectValue {
@@ -681,22 +696,27 @@ private func collectCodexTelemetry(
             }
         }
     }
-    for value in object.values {
-        if let nested = value.objectValue {
-            collectCodexTelemetry(nested, identity: &identity, usage: &usage, tools: &tools)
-        } else if case let .array(values) = value {
-            for child in values {
-                if let nested = child.objectValue {
-                    collectCodexTelemetry(
-                        nested,
-                        identity: &identity,
-                        usage: &usage,
-                        tools: &tools
-                    )
-                }
-            }
-        }
+}
+
+/// Codex cached input and reasoning are subsets, not additional tokens.
+private func parseCodexTurnUsage(_ object: [String: JSONValue]) -> TokenUsage {
+    func count(_ key: String) -> Int? {
+        guard let number = object[key]?.numberValue, let value = Int(exactly: number), value >= 0 else { return nil }
+        return value
     }
+    let input = count("input_tokens"), output = count("output_tokens")
+    let cached = count("cached_input_tokens") ?? count("cached_tokens")
+    let reasoning = count("reasoning_output_tokens") ?? count("reasoning_tokens")
+    let reportedTotal = count("total_tokens")
+    let derivedTotal: Int? = {
+        guard let input, let output else { return nil }
+        let (value, overflow) = input.addingReportingOverflow(output)
+        return overflow ? nil : value
+    }()
+    return TokenUsage(input: input, output: output, cachedInput: cached,
+        cacheWriteInput: count("cache_write_input_tokens"), reasoning: reasoning,
+        total: reportedTotal ?? derivedTotal,
+        provenance: reportedTotal != nil ? .providerReported : derivedTotal != nil ? .derived : .unavailable)
 }
 
 enum ClaudeTranscriptReader {
@@ -766,7 +786,7 @@ enum ClaudeTranscriptReader {
 }
 
 enum CodexTranscriptReader {
-    static func telemetry(sessionID: String) -> AgentTelemetry {
+    static func telemetry(sessionID: String, turnID: String?, startedAt: Date) -> AgentTelemetry {
         let root = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".codex/sessions", isDirectory: true)
         guard let enumerator = FileManager.default.enumerator(
@@ -778,23 +798,31 @@ enum CodexTranscriptReader {
         }
         var transcript: URL?
         while let url = enumerator.nextObject() as? URL {
-            if url.pathExtension == "jsonl", url.lastPathComponent.contains(sessionID) {
+            if url.pathExtension == "jsonl", url.deletingPathExtension().lastPathComponent.hasSuffix("-" + sessionID) {
                 transcript = url
                 break
             }
         }
-        guard let transcript,
-              let text = try? String(contentsOf: transcript, encoding: .utf8)
-        else {
+        guard let transcript, let file = try? LiveTailFile.stat(transcript) else {
             return AgentTelemetry(warnings: ["Codex transcript was unavailable."])
         }
+        let end = file.size
+        let limit: UInt64 = 8 * 1_024 * 1_024
+        let offset = end > limit ? end - limit : 0
+        guard let bytes = try? LiveTailFile.read(transcript, expecting: file.identity, offset: offset, count: Int(end - offset)) else { return AgentTelemetry() }
+        let lines = bytes.split(separator: 0x0a).dropFirst(offset == 0 ? 0 : 1)
+        return telemetry(lines: lines, turnID: turnID, startedAt: startedAt)
+    }
+
+    static func telemetry(lines: ArraySlice<Data.SubSequence>, turnID: String?, startedAt: Date) -> AgentTelemetry {
         var identity = ProviderIdentity()
-        var usage = TokenUsage()
         var tools: [ToolReceipt] = []
-        for line in text.split(separator: "\n") {
+        var currentID: String?
+        var selectedID: String?
+        for line in lines {
             guard let value = try? BridgeJSON.decoder.decode(
                 JSONValue.self,
-                from: Data(line.utf8)
+                from: line
             ), let object = value.objectValue,
                   let payload = object["payload"]?.objectValue
             else { continue }
@@ -802,29 +830,36 @@ enum CodexTranscriptReader {
             case "session_meta":
                 identity.modelProvider = payload["model_provider"]?.stringValue
                     ?? identity.modelProvider
+            case "event_msg" where payload["type"]?.stringValue == "task_started":
+                currentID = payload["turn_id"]?.stringValue
             case "turn_context":
+                currentID = payload["turn_id"]?.stringValue
+                guard let id = currentID,
+                      let stamp = CodexActivityParser.date(object["timestamp"]?.stringValue),
+                      stamp >= startedAt, turnID == nil || id == turnID else { continue }
+                if selectedID != id {
+                    identity = ProviderIdentity(modelProvider: identity.modelProvider)
+                    tools.removeAll(keepingCapacity: true)
+                    selectedID = id
+                }
                 identity.resolvedModel = payload["model"]?.stringValue
                     ?? identity.resolvedModel
                 identity.contextWindow = payload["model_context_window"]?.intValue
                     ?? identity.contextWindow
                 identity.resolvedEffort =
-                    payload["collaboration_mode"]?.objectValue?["settings"]?
+                    payload["effort"]?.stringValue ?? payload["collaboration_mode"]?.objectValue?["settings"]?
                         .objectValue?["reasoning_effort"]?.stringValue
                     ?? identity.resolvedEffort
-            case "event_msg":
+                identity.serviceTier = CodexReportedSpeed.read(payload)
+            case "event_msg" where selectedID != nil && (payload["turn_id"]?.stringValue ?? currentID) == selectedID:
                 if payload["type"]?.stringValue == "token_count",
                    let info = payload["info"]?.objectValue
                 {
-                    let source = info["last_token_usage"]?.objectValue
-                        ?? info["total_token_usage"]?.objectValue
-                    if let source {
-                        let parsed = parseCodexNativeUsage(source)
-                        if parsed.total != nil { usage = parsed }
-                    }
                     identity.contextWindow = info["model_context_window"]?.intValue
                         ?? identity.contextWindow
+                    identity.serviceTier = CodexReportedSpeed.read(info) ?? CodexReportedSpeed.read(payload) ?? identity.serviceTier
                 }
-            case "response_item":
+            case "response_item" where selectedID != nil && currentID == selectedID:
                 let type = payload["type"]?.stringValue ?? ""
                 if ["function_call", "custom_tool_call"].contains(type) {
                     let id = payload["call_id"]?.stringValue
@@ -845,34 +880,15 @@ enum CodexTranscriptReader {
                 break
             }
         }
-        return AgentTelemetry(
-            identity: identity,
-            usage: usage,
-            tools: tools,
-            completeness: usage.total == nil ? .partial : .complete
-        )
-    }
-
-    private static func parseCodexNativeUsage(
-        _ object: [String: JSONValue]
-    ) -> TokenUsage {
-        let input = object["input_tokens"]?.intValue
-        let output = object["output_tokens"]?.intValue
-        return TokenUsage(
-            input: input,
-            output: output,
-            cachedInput: object["cached_input_tokens"]?.intValue,
-            cacheWriteInput: object["cache_write_input_tokens"]?.intValue,
-            reasoning: object["reasoning_output_tokens"]?.intValue,
-            total: object["total_tokens"]?.intValue
-                ?? (input != nil && output != nil ? input! + output! : nil),
-            provenance: object["total_tokens"] == nil ? .derived : .providerReported
-        )
+        // A rollout's last-token checkpoint is one model step and its
+        // cumulative checkpoint spans turns. Neither is the CLI turn total.
+        return AgentTelemetry(identity: identity, tools: tools, nativeTurnID: selectedID,
+            warnings: selectedID == nil ? ["No matching Codex turn context was recorded in the transcript tail."] : [])
     }
 }
 
 private extension AgentTelemetry {
-    func merging(_ other: AgentTelemetry) -> AgentTelemetry {
+    func merging(_ other: AgentTelemetry, preferExistingUsage: Bool = false) -> AgentTelemetry {
         AgentTelemetry(
             identity: ProviderIdentity(
                 requestedModel: identity.requestedModel,
@@ -880,12 +896,12 @@ private extension AgentTelemetry {
                 requestedEffort: identity.requestedEffort,
                 resolvedEffort: other.identity.resolvedEffort ?? identity.resolvedEffort,
                 modelProvider: other.identity.modelProvider ?? identity.modelProvider,
-                serviceTier: other.identity.serviceTier ?? identity.serviceTier,
+                serviceTier: preferExistingUsage ? (identity.serviceTier ?? other.identity.serviceTier) : (other.identity.serviceTier ?? identity.serviceTier),
                 contextWindow: other.identity.contextWindow ?? identity.contextWindow,
                 sandbox: identity.sandbox,
                 permissionMode: identity.permissionMode
             ),
-            usage: other.usage.total == nil ? usage : other.usage,
+            usage: (preferExistingUsage && usage.total != nil) || other.usage.total == nil ? usage : other.usage,
             tools: other.tools.isEmpty ? tools : other.tools,
             nativeTurnID: other.nativeTurnID ?? nativeTurnID,
             durationMilliseconds: durationMilliseconds,
@@ -908,7 +924,7 @@ private enum CodexThreadNamer {
     static func setName(
         threadID: String,
         name: String,
-        configuration: AgentConfiguration,
+        executable: String,
         project: URL
     ) async throws {
         let request = [
@@ -926,7 +942,7 @@ private enum CodexThreadNamer {
             ),
         ].joined(separator: "\n") + "\n"
         let process = try await ProcessRunner.run(
-            executable: configuration.codexCommand,
+            executable: executable,
             arguments: ["app-server", "--stdio"],
             currentDirectory: project,
             stdin: request,

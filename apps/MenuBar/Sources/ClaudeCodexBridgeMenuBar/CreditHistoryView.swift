@@ -446,7 +446,7 @@ struct CreditHistoryView: View {
                 Text("Reported: exact credit balances and flags read from Codex. Derived: signed changes between those balances. Estimated: burn rate, runway, and local standard-rate equivalents.")
                 Text("A forecast needs at least three eligible pairs spanning ten minutes, at least 70% sampling coverage, a recent positive capped balance, and no unresolved data conflict. Increases reset the forecast; long gaps break the pace series.")
                 Text("Runway assumes future pace continues and no funding or adjustments arrive. The faster/slower range describes observed pace, not a statistical confidence interval. Anonymous collector runs are never silently pooled across restarts.")
-                Text("Local estimates use a versioned OpenAI credit-rate snapshot. Cache and reasoning subsets are not added twice. Speed tiers, tools and unobserved usage can change real charges; reasoning effort is not billing speed. API USD/Azure rates are not used.")
+                Text("Local estimates use OpenAI’s Standard credit rates, even when Codex records Fast or Ultrafast. Cache and reasoning subsets are not added twice. Speed, tools and missing usage can change real charges. API prices and Azure prices are not used.")
                 if let snapshot = history.snapshot {
                     Text("History integrity: \(snapshot.history.completeness.integrityVerified ? "verified" : "not verified") · \(snapshot.history.completeness.retainedRecordCount) retained readings · selected stream \(snapshot.history.records.count) readings")
                 }
