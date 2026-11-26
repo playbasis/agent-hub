@@ -633,11 +633,8 @@ enum CodexActivityParser {
         case "enteredReviewMode": return "review"
         case "collabAgentToolCall": return "coordination"
         case "commandExecution":
-            let command = (string(item["command"]) ?? "").lowercased()
-            if command.range(of: #"\b(test|pytest|xctest|jest|vitest|ctest)\b"#, options: .regularExpression) != nil { return "tests" }
-            if command.range(of: #"\bgit\s+(diff|show|log|status)\b"#, options: .regularExpression) != nil { return "review" }
-            if command.range(of: #"\b(rg|grep|cat|sed|find|head|tail)\b"#, options: .regularExpression) != nil { return "research" }
-            return "other tools"
+            // Examined only to say what the command was for, never kept.
+            return CommandClassifier.category(command: string(item["command"]) ?? "") ?? "other tools"
         default: return nil
         }
     }

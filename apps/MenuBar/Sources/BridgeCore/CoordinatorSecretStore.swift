@@ -18,6 +18,20 @@ public enum CoordinatorSecretStore {
         return try? load(account: environmentVariable)
     }
 
+    /// The official variable Google's own tools read for the Gemini API.
+    public static let geminiEnvironmentVariable = "GEMINI_API_KEY"
+
+    /// Like `resolve(environmentVariable:)`, and for Google's Gemini endpoint it
+    /// also accepts `GEMINI_API_KEY`, the variable Google's tooling uses, after the
+    /// configured variable and the private store. It is never offered to any other
+    /// host, so a Gemini key can't be sent to a different provider.
+    public static func resolve(environmentVariable: String, endpoint: String) -> String? {
+        if let value = resolve(environmentVariable: environmentVariable) { return value }
+        guard URL(string: endpoint)?.host == "generativelanguage.googleapis.com",
+              let value = ProcessInfo.processInfo.environment[geminiEnvironmentVariable], !value.isEmpty else { return nil }
+        return value
+    }
+
     public static func load(
         account: String,
         from url: URL = BridgePaths.coordinatorCredentials

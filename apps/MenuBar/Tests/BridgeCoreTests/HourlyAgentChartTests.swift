@@ -26,7 +26,7 @@ final class HourlyAgentChartTests: XCTestCase {
 
     func testExactRollingDayKeepsBothPartialWidthsWithoutDilutingTheAverage() throws {
         let from = at(1_800), to = at(88_200)
-        let hours = series([session("one", turns: [turn("work", at(0), at(100_000))])], from: from, to: to)
+        let hours = series([session("one", turns: [turn("work", at(1_800), at(88_200))])], from: from, to: to) // exactly the 24 h window
         XCTAssertEqual(hours.count, 25)
         let first = try XCTUnwrap(hours.first), last = try XCTUnwrap(hours.last)
         XCTAssertEqual(first.hourStart, at(0))

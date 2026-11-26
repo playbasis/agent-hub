@@ -10,7 +10,7 @@ public enum BridgePageGroup: String, CaseIterable, Identifiable, Sendable {
 /// Existing Reports titles remain valid preference values.
 public enum BridgePage: String, CaseIterable, Identifiable, Sendable {
     case overview = "Overview", now = "Now", goals = "Goals", team = "Team"
-    case projects = "Projects", models = "Models", skills = "Skills", journal = "Journal", providerProof = "Provider Proof", tokenHistory = "Token History"
+    case projects = "Projects", models = "Models", skills = "Skills", journal = "Journal", providerProof = "Provider Proof", tokenHistory = "Token History", resume = "Resume"
     case teamChat = "Team Chat", glmChat = "GLM Chat"
     case accounts = "Accounts", credits = "Credits", logs = "Logs", settings = "Settings"
 
@@ -49,6 +49,7 @@ public enum BridgePage: String, CaseIterable, Identifiable, Sendable {
         case .projects: return "folder"
         case .models: return "cpu"
         case .tokenHistory: return "chart.line.uptrend.xyaxis"
+        case .resume: return "arrow.uturn.forward.circle"
         case .skills: return "wand.and.stars"
         case .journal: return "book.closed"
         case .providerProof: return "checkmark.seal"
@@ -69,6 +70,7 @@ public enum BridgePage: String, CaseIterable, Identifiable, Sendable {
         case .projects: return "Where the work happened"
         case .models: return "Which models did the work and what they used"
         case .tokenHistory: return "Every token your agents have recorded on this Mac"
+        case .resume: return "What changed, what was verified, and which decisions still hold"
         case .skills: return "Skills and instruction files your agents load, and what they cost"
         case .journal: return "Daily summaries you can keep and share"
         case .providerProof: return "Proof of which provider answered each request"
@@ -91,7 +93,7 @@ public enum BridgePage: String, CaseIterable, Identifiable, Sendable {
     public var supportsSessionInspector: Bool { showsActivityFilters && self != .credits }
     /// Token History has no filters but reads the same collected activity, so it
     /// needs the snapshot kept fresh (and collected when it is the first page opened).
-    public var needsActivityCollection: Bool { showsActivityFilters || self == .journal || self == .tokenHistory }
+    public var needsActivityCollection: Bool { showsActivityFilters || self == .journal || self == .tokenHistory || self == .resume }
 
     public static func restored(_ value: String?) -> BridgePage {
         guard let value else { return .overview }

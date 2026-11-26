@@ -3,7 +3,7 @@ import Foundation
 public struct RoomSettings: Codable, Sendable, Equatable {
     public var claudeModel = "sonnet"
     public var codexModel = "gpt-5.6-luna"
-    public var geminiModel = "gemini-3.5-flash"
+    public var geminiModel = GeminiModelCatalog.defaultFlash
     public var claudeEffort = "high"
     public var codexEffort = "high"
     public var maxParallelScouts = 3

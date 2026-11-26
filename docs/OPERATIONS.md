@@ -50,7 +50,16 @@ mode `0600`. Ad-hoc development builds deliberately avoid Keychain because
 macOS can require the login password again whenever their code identity
 changes. A Developer ID-signed release can restore a no-prompt Keychain adapter.
 Environment variable `CCB_META_API_KEY` still takes precedence for ephemeral
-CI or isolated runs.
+CI or isolated runs. For Google's endpoint only, `GEMINI_API_KEY` (the variable
+Google's own tooling reads) is accepted after the private credential file.
+
+Gemini is called the way Google's official `gemini-api` CLI calls it: the
+Interactions API (`POST https://generativelanguage.googleapis.com/v1beta/interactions`)
+with the key in an `x-goog-api-key` header, never in the URL. Requests are
+non-streaming and set `store: false`, so Google keeps no server-side copy of the
+interaction. The startup check is `GET /v1beta/models/{model}`. An older
+`config.json` that still names the OpenAI-compatible URL keeps working: only the
+host is read, and it must be exactly `generativelanguage.googleapis.com` over HTTPS.
 
 ## Installing hooks
 

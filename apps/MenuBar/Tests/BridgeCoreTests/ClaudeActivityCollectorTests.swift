@@ -69,7 +69,9 @@ final class ClaudeActivityCollectorTests: XCTestCase {
         XCTAssertNil(first.humanPromptCount)
         XCTAssertNil(first.durationSeconds)
         XCTAssertNil(first.completedAt)
-        XCTAssertNil(ActivityMetrics.elapsedSeconds(session.turns))
+        // r1 is dated before the prompt record in this fixture, so no span is invented for it;
+        // r2 follows the prompt, so the transcript does show when its work began and ended.
+        XCTAssertNil(ActivityMetrics.elapsedSeconds(session.turns), "r2 ends the instant its prompt record was written, so there is no span to report")
         XCTAssertEqual(session.runtimeState, "unknown")
         let encoded = String(decoding: try JSONEncoder().encode(session), as: UTF8.self)
         XCTAssertFalse(encoded.contains("private prompt content"))
@@ -220,5 +222,97 @@ extension ClaudeActivityCollectorTests {
                        root.appendingPathComponent("proj/one.jsonl").resolvingSymlinksInPath().path)
         let encoded = String(decoding: try JSONEncoder().encode(session), as: UTF8.self)
         XCTAssertFalse(encoded.contains("one.jsonl"), "The file path must not enter the stored session")
+    }
+}
+
+/// Real Claude Code transcripts: no `userType: "human"`, machine prompts marked by
+/// promptSource, a marker record for interruptions, and no duration fields.
+final class ClaudeTranscriptSpanTests: XCTestCase {
+    private var root: URL!
+    private let now = Date()
+
+    override func setUpWithError() throws {
+        root = FileManager.default.temporaryDirectory.appendingPathComponent("claude-span-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    }
+    override func tearDownWithError() throws { try FileManager.default.removeItem(at: root) }
+
+    private func stamp(_ offset: Double) -> String { ISO8601.withFractional.string(from: now.addingTimeInterval(offset)) }
+    private func user(_ id: String, at offset: Double, content: Any = "a request", extra: [String: Any] = [:]) -> [String: Any] {
+        var row: [String: Any] = ["type": "user", "sessionId": "s", "cwd": "/projects/app", "timestamp": stamp(offset), "uuid": id, "userType": "external",
+                                  "message": ["role": "user", "content": content]]
+        row.merge(extra) { $1 }
+        return row
+    }
+    private func assistant(_ request: String, at offset: Double, stop: String? = nil, tool: String? = nil) -> [String: Any] {
+        var content: [[String: Any]] = [["type": "text", "text": "ok"]]
+        if let tool { content.append(["type": "tool_use", "id": tool, "name": "Bash", "input": ["command": "swift test"]]) }
+        var message: [String: Any] = ["id": "m-\(request)", "role": "assistant", "model": "claude-sonnet-5-5", "content": content,
+                                      "usage": ["input_tokens": 10, "output_tokens": 5]]
+        if let stop { message["stop_reason"] = stop }
+        return ["type": "assistant", "sessionId": "s", "cwd": "/projects/app", "timestamp": stamp(offset), "requestId": request, "message": message]
+    }
+    private func toolResult(_ id: String, at offset: Double) -> [String: Any] {
+        user("r-\(id)", at: offset, content: [["type": "tool_result", "tool_use_id": id, "content": "done"]], extra: ["toolUseResult": ["ok": true]])
+    }
+    private func collect(_ rows: [[String: Any]]) async throws -> ActivitySession {
+        var data = Data()
+        for row in rows { data.append(try JSONSerialization.data(withJSONObject: row, options: [.sortedKeys])); data.append(10) }
+        try data.write(to: root.appendingPathComponent("session.jsonl"))
+        let collection = await ClaudeActivityCollector(root: root).collect(now: now)
+        return try XCTUnwrap(collection.sessions.first)
+    }
+
+    func testARequestsSpanRunsFromWhatTriggeredItIncludingToolTime() async throws {
+        let session = try await collect([
+            user("p", at: 100),
+            assistant("r1", at: 108, tool: "t1"),          // model answers 8 s after the prompt, asks for a tool
+            toolResult("t1", at: 160),                       // the tool ran for ~50 s
+            assistant("r2", at: 166, stop: "end_turn"),
+        ])
+        let turns = session.turns.sorted { ($0.startedAt ?? .distantPast) < ($1.startedAt ?? .distantPast) }
+        XCTAssertEqual(turns.count, 2)
+        XCTAssertEqual(turns[0].durationSeconds, 8, "Prompt to its first response")
+        XCTAssertEqual(turns[1].durationSeconds, 58, "From the end of the first request (108) to the end of the second (166): tool time is not lost")
+        XCTAssertEqual(turns.reduce(0) { $0 + ($1.durationSeconds ?? 0) }, 66, "The run adds up to prompt-to-answer, as a Codex turn would")
+    }
+
+    func testIdleTimeBeforeAHumanPromptIsNotAttributedToTheAgent() async throws {
+        let session = try await collect([
+            user("p1", at: 0), assistant("r1", at: 5, stop: "end_turn"),
+            user("p2", at: 3_600), assistant("r2", at: 3_610, stop: "end_turn"),
+        ])
+        let durations = session.turns.sorted { ($0.startedAt ?? .distantPast) < ($1.startedAt ?? .distantPast) }.map(\.durationSeconds)
+        XCTAssertEqual(durations, [5, 10], "An hour between prompts is the person's time")
+    }
+
+    func testAResponseWithNoTriggerHasNoInventedDuration() async throws {
+        let session = try await collect([assistant("r1", at: 50, stop: "end_turn")])
+        XCTAssertNil(session.turns.first?.durationSeconds, "Nothing recorded says when it began")
+    }
+
+    func testOnlyExplicitHumanMarkersCountAndMachinePromptsDoNot() async throws {
+        let session = try await collect([
+            user("a", at: 0, extra: ["turnOrigin": "human"]),
+            user("b", at: 1, extra: ["promptSource": "sdk"]),
+            user("c", at: 2, extra: ["turnOrigin": "sdk"]),
+            user("d", at: 3),
+            assistant("r1", at: 10, stop: "end_turn"),
+        ])
+        let turn = try XCTUnwrap(session.turns.first)
+        XCTAssertEqual(turn.promptCount, 4, "Four prompt records")
+        XCTAssertEqual(turn.humanPromptCount, 1, "One says a person wrote it; unmarked prompts stay unclassified")
+    }
+
+    func testAnInterruptMarkerMarksTheRequestInterruptedAndIsNotAPrompt() async throws {
+        let session = try await collect([
+            user("p", at: 0), assistant("r1", at: 6, tool: "t1"),
+            user("stop", at: 20, content: [["type": "text", "text": "[Request interrupted by user for tool use]"]]),
+        ])
+        let turn = try XCTUnwrap(session.turns.first { $0.id.contains("claude-request:") })
+        XCTAssertEqual(turn.status, "interrupted")
+        XCTAssertEqual(session.turns.filter { $0.id.contains("pending-prompts") }.count, 0, "The marker is not counted as a prompt")
+        let done = try await collect([user("p", at: 0), assistant("r1", at: 6, stop: "end_turn"), user("stop", at: 9, content: "[Request interrupted by user]")])
+        XCTAssertEqual(done.turns.first { $0.id.contains("claude-request:") }?.status, "completed", "A finished request isn't relabelled")
     }
 }

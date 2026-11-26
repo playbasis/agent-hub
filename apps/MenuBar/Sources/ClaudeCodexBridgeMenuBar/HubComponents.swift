@@ -200,6 +200,16 @@ struct HighlightsSection: View {
 
 /// A quiet ⓘ that explains a figure in a popover. Methodology lives here, not
 /// in captions, so the page stays readable until someone asks.
+extension View {
+    /// Custom focusable surfaces (a trace lane, a list) show their own
+    /// selection, so the system's thick blue ring around the whole surface,
+    /// which a mouse click also triggers, is redundant. The system ring stays
+    /// on text fields and buttons. macOS 13 has no way to turn it off per view.
+    @ViewBuilder func quietFocusRing() -> some View {
+        if #available(macOS 14.0, *) { focusEffectDisabled() } else { self }
+    }
+}
+
 struct InfoButton: View {
     var title: String
     var text: String

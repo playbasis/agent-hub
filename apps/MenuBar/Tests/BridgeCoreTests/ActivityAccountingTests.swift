@@ -78,7 +78,7 @@ final class ActivityAccountingTests: XCTestCase {
     }
 
     func testCrossingLegacyPoolIsNotDatedByItsCompletionAndRetainsItsEvidence() {
-        let native = turn("legacy", start: -86_400, end: 3_600, steps: nil, total: 100)
+        let native = turn("legacy", start: -82_800, end: 3_600, steps: nil, total: 100) // 23.9 h: long, but under the 24 h suspect line
         let report = ActivityAccounting.build(overview: overview([session("s", turns: [native])]), from: date(0), to: date(7_200))
         XCTAssertNil(report.totals.tokensKnown)
         XCTAssertEqual(report.summary.unallocatedTokens, 100)
@@ -231,6 +231,21 @@ final class ActivityAccountingTests: XCTestCase {
         XCTAssertEqual(ActivityMetrics.knownTotal(bySession.values.map { $0.totals.tokensKnown }), report.totals.tokensKnown)
         XCTAssertEqual(ActivityMetrics.knownTotal(byProject.values.map { $0.totals.tokensKnown }), report.totals.tokensKnown)
         XCTAssertEqual(child.scope.asOf, report.scope.asOf)
+    }
+
+    /// Item 16: filing worktrees under one project moves no token between totals.
+    func testGroupingWorktreesIntoOneProjectLeavesEveryTotalUnchanged() {
+        let main = session("main", project: "/x/proj", turns: [turn("m", start: 0, end: 100, steps: [step("m1", at: 50, total: 100)], total: 100)])
+        let a = session("wa", project: "/x/proj/.claude/worktrees/feat-a", turns: [turn("a", start: 100, end: 200, steps: [step("a1", at: 150, total: 30)], total: 30)])
+        let b = session("wb", provider: .claude, project: "/x/proj/.claude/worktrees/feat-b", turns: [turn("b", start: 200, end: 300, steps: [step("b1", at: 250, total: 7)], total: 7)])
+        let other = session("o", project: "/y/other", turns: [turn("o", start: 300, end: 400, steps: [step("o1", at: 350, total: 5)], total: 5)])
+        let report = ActivityAccounting.build(overview: overview([main, a, b, other]), from: date(0), to: date(3_600))
+        let byProject = report.byProject()
+        XCTAssertEqual(report.totals.tokensKnown, 142)
+        XCTAssertEqual(Set(byProject.keys), ["/x/proj", "/y/other"], "Both worktrees are filed under their project")
+        XCTAssertEqual(byProject["/x/proj"]?.totals.tokensKnown, 137)
+        XCTAssertEqual(ActivityMetrics.knownTotal(byProject.values.map { $0.totals.tokensKnown }), report.totals.tokensKnown)
+        XCTAssertEqual(ActivityMetrics.knownTotal(report.bySession().values.map { $0.totals.tokensKnown }), report.totals.tokensKnown)
     }
 
     func testOpenGoalWithoutDatedWorkIsPreservedAsUnallocatedSessionNotFakeActivity() {

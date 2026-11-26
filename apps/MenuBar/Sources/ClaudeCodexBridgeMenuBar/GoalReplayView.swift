@@ -400,16 +400,17 @@ struct GoalReplayView: View {
         let failed = values.reduce(0) { $0 + $1.failureCount }
         let unknown = values.reduce(0) { $0 + $1.unknownCount }
         let interrupted = values.reduce(0) { $0 + $1.interruptedCount }
-        let measured = success + failed
+        let toolHeadline = EvidenceCoverage.tools(success: success, failed: failed, unknown: unknown, interrupted: interrupted,
+                                                  inspectedTurns: values.count, totalTurns: index.summary.indexedTurnCount)
         return VStack(alignment: .leading, spacing: 7) {
             HStack(alignment: .firstTextBaseline, spacing: 20) {
                 metric("Recorded turns", value: String(index.summary.knownTurnCount))
                 metric("Sessions", value: String(index.summary.sessionCount))
-                metric("Tool runs succeeded", value: measured > 0 ? "\(Int((Double(success) / Double(measured) * 100).rounded()))% · \(success)/\(measured)" : "Not measured")
-                InfoButton(title: "Tool runs succeeded", text: "Counts tool executions that reported completing, among the turns whose detail you have opened. A tool finishing is not the task succeeding or a decision being right, and an error can be an intended check.")
+                metric("Tools", value: toolHeadline.headline)
+                InfoButton(title: "Tool results", text: "Counts tool executions that reported completing, among only the turns whose detail you have opened. A tool finishing is not the task succeeding or a decision being right, and an error can be an intended check. No goal outcome is assessed from this.")
                 Spacer(minLength: 0)
             }
-            Text("Detail opened for \(values.count) of \(index.summary.indexedTurnCount) turns · \(unknown) unknown · \(interrupted) interrupted")
+            Text(toolHeadline.detail)
                 .font(BridgeFont.caption).foregroundStyle(BridgeTheme.textSecondary)
             DisclosureGroup(index.summary.isPartial ? "Partial history · what is missing?" : "About this sequence") {
                 VStack(alignment: .leading, spacing: 5) {
@@ -801,8 +802,8 @@ struct GoalReplayView: View {
             .fixedSize(horizontal: false, vertical: true)
     }
     private func rate(_ summary: WorkOutcomeSignals.Summary) -> String {
-        guard let fraction = summary.successFraction else { return "Tools: not measured" }
-        return "Tools \(Int((fraction * 100).rounded()))% · \(summary.successCount)/\(summary.measuredCount)\(summary.isPartial ? " · partial" : "")"
+        guard summary.successFraction != nil else { return "Tools: not measured" }
+        return EvidenceCoverage.turnTools(success: summary.successCount, failed: summary.failureCount, partial: summary.isPartial)
     }
     private func knownError(_ row: GoalReplayIndex.Row) -> Bool {
         ["failed", "error", "errored"].contains(row.status.lowercased()) || (replay.summaries[row.id]?.failureCount ?? 0) > 0

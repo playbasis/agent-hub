@@ -327,7 +327,7 @@ public enum LiveWork {
         let working = Array(Dictionary(jobs.flatMap(\.agents).filter { $0.state == .working }.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }).values)
         return Summary(jobs: jobs, workingAgents: working.count,
                        workingSubAgents: working.filter { all[$0.id]?.parentSessionID.map { !$0.isEmpty } == true }.count,
-                       workingProjects: Set(working.compactMap(\.projectPath)).count,
+                       workingProjects: Set(working.compactMap { ProjectIdentity.shared.canonical($0.projectPath) }).count,
                        lastActivity: jobs.flatMap(\.agents).compactMap(\.activityTimestamp).max())
     }
 

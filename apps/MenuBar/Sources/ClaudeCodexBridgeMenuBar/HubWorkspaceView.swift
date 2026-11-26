@@ -64,6 +64,8 @@ struct ActivityReportsView: View {
     @State private var cache = ReportScopeCache()
     @State private var expandedParents: Set<String> = []
     @State private var aboutExpanded = false
+    /// Bumped when the operator confirms or removes a project grouping, so the page re-files.
+    @State private var groupingTick = 0
 
     private var section: BridgePage { navigation.page }
     private var period: ReportPeriod { ReportPeriod(rawValue: periodRaw) ?? .week }
@@ -82,10 +84,10 @@ struct ActivityReportsView: View {
               // The Skills page searches skills, not sessions.
               provider: section == .credits ? "codex" : provider, project: project, query: section == .skills ? "" : appliedQuery,
               cutoff: period.cutoff(at: requestedNow), now: requestedNow,
-              snapshotRevision: model.activityRevision)
+              snapshotRevision: model.activityRevision, projectGrouping: ProjectIdentity.shared.revision + groupingTick)
     }
     private var preparationKey: PreparedReportScope.Key? {
-        guard navigation.isWindowVisible, section.needsActivityCollection, section != .journal, section != .tokenHistory,
+        guard navigation.isWindowVisible, section.needsActivityCollection, section != .journal, section != .tokenHistory, section != .resume,
               incomingOverview.generatedAt != .distantPast else { return nil }
         if navigation.replaySelection != nil { return preparation.prepared?.key }
         return .init(scope: scopeKey, chartCutoff: period.cutoff(at: requestedNow) ?? requestedNow.addingTimeInterval(-30 * 86_400),
@@ -121,7 +123,7 @@ struct ActivityReportsView: View {
     private var sessions: [ActivitySession] { scope.sessions }
     private var turns: [ActivityTurn] { scope.turns }
     /// The prepared scope already holds these; recompute only before it exists.
-    private var projects: [String] { prepared?.scope.projects ?? Array(Set(overview.sessions.compactMap(\.projectPath))).sorted() }
+    private var projects: [String] { prepared?.scope.projects ?? Array(Set(overview.sessions.compactMap { ProjectIdentity.shared.canonical($0.projectPath) })).sorted() }
     private var selected: ActivitySession? { overview.sessions.first { $0.id == navigation.selectedSessionID } }
     private var quotaMap: [AgentName: QuotaEstimate] {
         Dictionary(uniqueKeysWithValues: AgentName.allCases.compactMap { agent in model.status.quota[agent.rawValue].map { (agent, $0) } })
@@ -143,6 +145,8 @@ struct ActivityReportsView: View {
                 // rebuild pages nobody can see.
                 if !navigation.isWindowVisible {
                     Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if section == .resume {
+                    ResumeView(overview: incomingOverview, isCollecting: model.isRefreshingActivity || incomingOverview.generatedAt == .distantPast, quotas: quotaMap)
                 } else if section == .tokenHistory {
                     TokenHistoryView(overview: incomingOverview,
                                      isCollecting: model.isRefreshingActivity || incomingOverview.generatedAt == .distantPast)
@@ -199,6 +203,7 @@ struct ActivityReportsView: View {
             if let key = preparationKey { preparation.request(overview: incomingOverview, key: key) }
             else { preparation.suspend() }
         }
+        .onReceive(NotificationCenter.default.publisher(for: ProjectIdentity.didChange)) { _ in groupingTick += 1 }
         .onDisappear { preparation.deactivate(); cache.reset() }
         .onReceive(NotificationCenter.default.publisher(for: AcceptanceProbe.command)) { note in
             guard AcceptanceProbe.isActive, AcceptanceProbe.requestScope(note) == "hub" else { return }
@@ -770,6 +775,7 @@ struct ActivityReportsView: View {
             return "\(ActivityFormat.duration(agent)) of agent time"
         }()
         let coverage = current.tokenCoverage.map { Int(($0 * 100).rounded()) }
+        let timing = memo("overview.timingCoverage") { ActivityAnalytics.timingCoverage(sessions) }
         let children = memo("overview.children") { sessions.filter(\.isChild).count }
         let models = current.modelIdentities
         let durations = Array(accounting.sessionWorkSeconds.values)
@@ -782,7 +788,7 @@ struct ActivityReportsView: View {
         return MetricStrip(items: [
             MetricItem(title: "Active time", icon: "clock", value: ActivityFormat.duration(current.activeSeconds),
                        footnote: summed ?? "At least one agent working",
-                       info: "Time when at least one agent was working, with overlaps counted once. It includes waiting for tools and replies. Claude doesn't save when a request ends, so its time isn't counted yet." + trend + gaps,
+                       info: "Time when at least one agent was working, with overlaps counted once. It includes waiting for tools and replies. A Claude request is timed from the prompt or tool result that triggered it to its last record; one with no recorded trigger isn't timed. A single turn longer than 24 hours is left out as suspect." + (timing.sentence.map { " " + $0 } ?? "") + trend + gaps,
                        series: daily.map(\.measuredActiveSeconds), emptyIndices: noRecords),
             MetricItem(title: "Model steps", icon: "bubble.left.and.text.bubble.right", value: ActivityReportPresentation.steps(accounting),
                        footnote: stepPace,
@@ -793,8 +799,8 @@ struct ActivityReportsView: View {
                        info: "Core-counted participating sessions. Open goals stay visible even without new observations. A sub-agent is a session another agent started. Bars show distinct sessions with supporting evidence in each \(unit); those counts are not additive.",
                        series: perBucket),
             MetricItem(title: "Tokens", icon: "circle.hexagongrid", value: ActivityReportPresentation.tokens(accounting),
-                       footnote: coverage.map { "Usage coverage \($0)%" } ?? "No measured usage",
-                       info: "The same known local token subtotal as Models, charts, CLI and exports for this exact snapshot and window. Provider account and goal counters are separate scopes. Interval-only usage may remain unplaced in daily bars." + trend + gaps,
+                       footnote: coverage.map { "Counts on \($0)% of recorded turns" } ?? "No measured usage",
+                       info: "The same known local token subtotal as Models, charts, CLI and exports for this exact snapshot and window. The percentage is the share of the turns this app recorded that carry a token count; it does not mean every piece of work was observed. Provider account and goal counters are separate scopes. Interval-only usage may remain unplaced in daily bars." + trend + gaps,
                        series: daily.map { $0.measuredTokens.map(Double.init) }, emptyIndices: noRecords),
             MetricItem(title: "Written", icon: "pencil.line", value: ActivityReportPresentation.tokens(accounting, output: true),
                        footnote: writtenCoverage(current),
@@ -1723,7 +1729,7 @@ struct ActivityReportsView: View {
             func steps(_ path: String) -> Int {
                 reports[path == ActivityAccountingQuery.unattributedProjectID ? "" : path]?.totals.observedModelSteps ?? 0
             }
-            return Dictionary(grouping: sessions, by: { $0.projectPath ?? ActivityAccountingQuery.unattributedProjectID })
+            return Dictionary(grouping: sessions, by: { ProjectIdentity.shared.canonical($0.projectPath) ?? ActivityAccountingQuery.unattributedProjectID })
                 .map { (path: $0.key, sessions: $0.value) }
                 .sorted {
                     let left = steps($0.path), right = steps($1.path)
@@ -1759,6 +1765,9 @@ struct ActivityReportsView: View {
             if shipped.hasScan {
                 MetricStrip(items: ShippedPresentation.metrics(shipped, periodPhrase: period.phrase), tint: BridgeTheme.brand)
             }
+            ProjectGroupsView(roots: Set(overview.sessions.compactMap(\.projectPath)),
+                              sessionCounts: Dictionary(overview.sessions.compactMap { $0.projectPath }.map { ($0, 1) }, uniquingKeysWith: +),
+                              labels: ReportScope.labels(for: Set(overview.sessions.compactMap(\.projectPath))))
             ForEach(projectGroups, id: \.path) { group in projectCard(group, assignments: assignments) }
             if projectGroups.isEmpty {
                 HubEmptyState(icon: "folder.badge.questionmark", title: "No projects in this view", message: "Sessions show up here once Agent Hub knows which folder they worked in.")
@@ -1863,8 +1872,12 @@ struct ActivityReportsView: View {
     /// This project's lines and commits, and how many are linked to sessions.
     @ViewBuilder private func shippedRow(_ project: ShippedCodeReport.Project) -> some View {
         if project.commits == 0 {
-            Label("No commits in \(period.phrase)\(project.sessions > 0 ? " · \(project.sessions) agent \(project.sessions == 1 ? "session" : "sessions") here" : "")", systemImage: "arrow.triangle.branch")
-                .font(BridgeFont.caption).foregroundStyle(BridgeTheme.textTertiary)
+            let scanAt = readyReport.shipped.totals.newestScan
+            let isCurrent: Bool = { if case .current = EvidenceCoverage.delivery(scanAt: scanAt, now: reportNow) { return true } else { return false } }()
+            let sessionsNote = project.sessions > 0 ? " · \(project.sessions) agent \(project.sessions == 1 ? "session" : "sessions") here" : ""
+            Label(EvidenceCoverage.noCommitsHeadline(scanAt: scanAt, now: reportNow, period: period.phrase) + sessionsNote,
+                  systemImage: isCurrent ? "arrow.triangle.branch" : "exclamationmark.arrow.triangle.2.circlepath")
+                .font(BridgeFont.caption).foregroundStyle(isCurrent ? BridgeTheme.textTertiary : BridgeTheme.warning)
                 .padding(.horizontal, 10).padding(.vertical, 6)
         } else {
             shippedTotals(project)

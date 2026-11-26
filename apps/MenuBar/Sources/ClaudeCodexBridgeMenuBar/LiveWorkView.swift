@@ -39,7 +39,13 @@ struct LiveWorkView: View {
     /// Follows the working sessions' own files while this view is on screen.
     @ObservedObject var trace: LiveTraceController
 
-    @State private var traceWindow = TraceWindow.tenMinutes
+    /// Previews can open on another window with BRIDGE_TRACE_WINDOW=10|30|120 (minutes).
+    @State private var traceWindow: TraceWindow = {
+        guard ProcessInfo.processInfo.environment["BRIDGE_UI_PREVIEW"] == "1",
+              let minutes = ProcessInfo.processInfo.environment["BRIDGE_TRACE_WINDOW"].flatMap(Int.init),
+              let window = TraceWindow(rawValue: minutes * 60) else { return .tenMinutes }
+        return window
+    }()
     /// Agent-written plan step names are shown only when asked for.
     @State private var showStepNames = false
     /// How earlier ranges held up, read from the local estimate record.

@@ -24,6 +24,9 @@ struct TraceLaneView: View {
     @State private var width: CGFloat = 0
     @State private var interaction = TraceInteraction()
     @FocusState private var focused: Bool
+    /// The lane took focus from a click, which already shows its selection;
+    /// the focus outline is for keyboard users.
+    @State private var focusedByPointer = false
 
     struct Metrics {
         var rows: Int, height: Double, baselineY: Double, barHeight: Double, barGap: Double, glyphY: Double, glyphSize: Double
@@ -73,11 +76,19 @@ struct TraceLaneView: View {
                 }
             }
             .onTapGesture { point in
+                focusedByPointer = true
                 if let hit = Self.nearest(marks, to: point.x) { interaction.select(hit.id); inspect(hit.moment) } else { fallback() }
             }
             .focusable()
+            .quietFocusRing()
             .focused($focused)
-            .onChange(of: focused) { interaction.focusChanged($0, newestMarkID: marks.last?.id, at: date) }
+            .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous)
+                .strokeBorder(BridgeTheme.brand.opacity(0.7), lineWidth: 1)
+                .opacity(focused && !focusedByPointer ? 1 : 0).allowsHitTesting(false))
+            .onChange(of: focused) { isFocused in
+                if !isFocused { focusedByPointer = false }
+                interaction.focusChanged(isFocused, newestMarkID: marks.last?.id, at: date)
+            }
             .onMoveCommand { direction in
                 switch direction {
                 case .left: interaction.step(.older, among: marks.map(\.id))

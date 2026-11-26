@@ -236,7 +236,7 @@ public enum SkillReport {
             row.turns = turns.count
             for turn in turns { row.outcomes.add(TurnStatus(turn)) }
             row.medianTurnSeconds = ActivityMetrics.median(turns.compactMap { turn in
-                turn.durationSeconds ?? zip2(turn.startedAt, turn.completedAt).flatMap { $1 >= $0 ? $1.timeIntervalSince($0) : nil }
+                turn.durationSeconds ?? zip2(turn.startedAt, turn.completedAt).flatMap { $1 >= $0 && !ActivityAnalytics.isSuspectLength(start: $0, end: $1) ? $1.timeIntervalSince($0) : nil }
             })
             var files = Set<String>()
             for id in sessionsByKey[key] ?? [] {

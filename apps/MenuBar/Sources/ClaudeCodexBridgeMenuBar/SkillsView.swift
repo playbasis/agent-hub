@@ -259,6 +259,7 @@ struct SkillsView: View {
                     .frame(height: min(CGFloat(rows.count) * 51 + 7, Self.listHeight))
                     .bridgeWell(cornerRadius: 10)
                     .focusable()
+                    .quietFocusRing()
                     .focused($listFocused)
                     .onMoveCommand { direction in
                         guard let index = rows.firstIndex(where: { $0.id == selectedID }) ?? (rows.isEmpty ? nil : -1) else { return }

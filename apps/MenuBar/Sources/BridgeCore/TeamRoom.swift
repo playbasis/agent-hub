@@ -446,7 +446,7 @@ public struct LiveRoomProvider: RoomTeamProvider {
         self.configuration = configuration
         self.settings = settings ?? RoomSettings(
             configuration: configuration,
-            geminiAvailable: CoordinatorSecretStore.resolve(environmentVariable: configuration.meta.apiKeyEnvironmentVariable) != nil
+            geminiAvailable: CoordinatorSecretStore.resolve(environmentVariable: configuration.meta.apiKeyEnvironmentVariable, endpoint: configuration.meta.endpoint) != nil
         )
     }
     public var defaultSettings: RoomSettings { settings }
@@ -514,19 +514,11 @@ public struct LiveRoomProvider: RoomTeamProvider {
 
     private func gemini(_ prompt: String, system: String? = nil, json: Bool = false) async throws -> RoomReply {
         guard configuration.meta.coordinatorIdentifier == "gemini",
-              let url = URL(string: configuration.meta.endpoint), url.scheme == "https",
-              url.host == "generativelanguage.googleapis.com",
-              let key = CoordinatorSecretStore.resolve(environmentVariable: configuration.meta.apiKeyEnvironmentVariable) else {
+              let endpoint = GeminiInteractions.endpoint(forConfigured: configuration.meta.endpoint),
+              let key = CoordinatorSecretStore.resolve(environmentVariable: configuration.meta.apiKeyEnvironmentVariable, endpoint: configuration.meta.endpoint) else {
             throw BridgeError.configuration("Gemini is not configured. Select Gemini and configure its key in Bridge settings.")
         }
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"; request.timeoutInterval = 45
-        request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        var messages = [[String: String]]()
-        if let system { messages.append(["role": "system", "content": system]) }
-        messages.append(["role": "user", "content": prompt])
-        var body: [String: Any] = ["model": settings.geminiModel, "messages": messages, "max_tokens": json ? 8192 : 2048]
+        var request = GeminiInteractions.Request(model: settings.geminiModel, input: prompt, systemInstruction: system, maxOutputTokens: json ? 8192 : 2048, json: json)
         if json {
             let taskSchema: [String: Any] = [
                 "type": "object", "additionalProperties": false,
@@ -538,20 +530,15 @@ public struct LiveRoomProvider: RoomTeamProvider {
                 "properties": ["mode": ["type": "string", "enum": ["discuss", "clarify", "implement", "review"]], "message": ["type": "string"], "contract": ["type": "string"], "tasks": ["type": "array", "items": taskSchema]],
                 "required": ["mode", "message", "contract", "tasks"]
             ]
-            body["response_format"] = ["type": "json_schema", "json_schema": ["name": "bridge_room_plan", "strict": true, "schema": schema]]
+            request.schema = schema
         }
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
-            throw BridgeError.processFailed("Gemini request failed (HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0)). Check the configured model, key and quota.")
+        let reply: GeminiInteractions.Reply
+        do {
+            reply = try await GeminiInteractions.send(request, endpoint: endpoint, key: key, timeout: 45)
+        } catch {
+            throw BridgeError.processFailed("\(error.localizedDescription) Check the configured model, key and quota.")
         }
-        let object = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-        let choices = object?["choices"] as? [[String: Any]]
-        let message = choices?.first?["message"] as? [String: Any]
-        guard let text = message?["content"] as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw BridgeError.processFailed("Gemini returned no readable reply.")
-        }
-        return RoomReply(text: text, model: object?["model"] as? String ?? settings.geminiModel)
+        return RoomReply(text: reply.text, model: reply.model ?? settings.geminiModel)
     }
 
     public func plan(messages: [RoomMessage], project: String?, discussionOnly: Bool) async throws -> RoomPlan {

@@ -299,7 +299,7 @@ public struct ClaudeMomentParser: Sendable {
                 continue
             }
             var moment = LiveMoment(id: "claude:tool:\(toolID)", provider: .claude, sessionID: sessionID, turnID: request,
-                                    kind: .tool, category: ClaudeActivityParser.category(name), startedAt: stamp, outcome: .open,
+                                    kind: .tool, category: ClaudeActivityParser.category(name, input: input), startedAt: stamp, outcome: .open,
                                     toolName: String(name.prefix(80)), nativeItemID: toolID)
             if lower == "askuserquestion" {
                 moment.kind = .question; moment.category = nil

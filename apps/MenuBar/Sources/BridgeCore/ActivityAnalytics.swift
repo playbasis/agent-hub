@@ -1001,13 +1001,51 @@ public enum ActivityAnalytics {
         return byAgent.mapValues(merged)
     }
 
+    /// A single turn longer than this is almost always a clock or a stuck
+    /// record, not a day of agent work (real histories hold turns of 25.9 h and
+    /// 36.5 h that dwarfed a week). Its tokens still count; its length is left out
+    /// of elapsed and agent time and reported as suspect instead of silently summed.
+    public static let suspectTurnSeconds: TimeInterval = 24 * 3_600
+
+    public static func isSuspectLength(start: Date, end: Date) -> Bool { end.timeIntervalSince(start) > suspectTurnSeconds }
+
+    /// How many turns have a usable time, so an active-time figure can say what it
+    /// covers. Pending-prompt placeholders aren't turns of work and aren't counted.
+    public struct TimingCoverage: Equatable, Sendable {
+        public var turns: Int
+        public var timed: Int
+        public var suspect: Int
+        public var untimed: Int { max(0, turns - timed - suspect) }
+        public var sentence: String? {
+            guard turns > 0 else { return nil }
+            var text = "\(timed.formatted()) of \(turns.formatted()) turns in the sessions shown are timed"
+            if untimed > 0 { text += "; \(untimed.formatted()) have no recorded start and end" }
+            if suspect > 0 { text += "; \(suspect.formatted()) ran over 24 hours and are left out as suspect" }
+            return text + "."
+        }
+    }
+
+    public static func timingCoverage(_ sessions: [ActivitySession]) -> TimingCoverage {
+        var value = TimingCoverage(turns: 0, timed: 0, suspect: 0)
+        for turn in sessions.lazy.flatMap(\.turns) where !turn.id.hasSuffix(":pending-prompts") {
+            value.turns += 1
+            if let start = turn.startedAt, let end = turn.completedAt, end >= start {
+                if isSuspectLength(start: start, end: end) { value.suspect += 1 } else { value.timed += 1 }
+            } else if let duration = turn.durationSeconds, duration.isFinite, duration >= 0 {
+                if duration > suspectTurnSeconds { value.suspect += 1 } else { value.timed += 1 }
+            }
+        }
+        return value
+    }
+
     private static func closedIntervals(_ turns: [ActivityTurn], from: Date?, to: Date?) -> [Interval] {
         if let from, !from.timeIntervalSinceReferenceDate.isFinite { return [] }
         if let to, !to.timeIntervalSinceReferenceDate.isFinite { return [] }
         if let from, let to, to <= from { return [] }
         return turns.compactMap { turn in
             guard let start = turn.startedAt, let end = turn.completedAt, end >= start,
-                  start.timeIntervalSinceReferenceDate.isFinite, end.timeIntervalSinceReferenceDate.isFinite else { return nil }
+                  start.timeIntervalSinceReferenceDate.isFinite, end.timeIntervalSinceReferenceDate.isFinite,
+                  !isSuspectLength(start: start, end: end) else { return nil }
             let a = max(start, from ?? start), b = min(end, to ?? end)
             // Zero-duration receipts are valid, but an interval merely touching
             // a reporting boundary does not manufacture a measured zero there.

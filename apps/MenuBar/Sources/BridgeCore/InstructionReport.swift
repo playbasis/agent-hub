@@ -169,7 +169,7 @@ public enum InstructionReport {
             agents.contains(session.provider) && session.createdAt <= input.to
                 && (input.from.map { session.updatedAt >= $0 } ?? true)
                 && (input.project == "all" || (input.project == ActivityAccountingQuery.unattributedProjectID
-                    ? session.projectPath == nil : session.projectPath == input.project))
+                    ? session.projectPath == nil : ProjectIdentity.shared.canonical(session.projectPath) == input.project))
         }
         let byID = Dictionary(input.sessions.map { ($0.id, $0) }, uniquingKeysWith: { lhs, _ in lhs })
 

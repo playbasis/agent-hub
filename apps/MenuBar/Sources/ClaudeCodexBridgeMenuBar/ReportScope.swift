@@ -18,6 +18,8 @@ struct ReportScope {
         /// Same-timestamp corrections and local mutations are valid snapshots.
         /// Their contents, not just collection time/count, must expire memoized data.
         var snapshotRevision: UInt64 = 0
+        /// Which folders are grouped into which project; a change re-files every report.
+        var projectGrouping = 0
     }
 
     /// Sessions matching provider, project and search, before date scoping, so
@@ -55,7 +57,7 @@ struct ReportScope {
         let projected = Array(projectedByID.values)
         let matching = projected.filter { session in
             (key.provider == "all" || session.provider.rawValue == key.provider)
-                && (key.project == "all" || session.projectPath == key.project ||
+                && (key.project == "all" || ProjectIdentity.shared.canonical(session.projectPath) == key.project ||
                     (key.project == ActivityAccountingQuery.unattributedProjectID && session.projectPath == nil))
                 && (query.isEmpty || [session.title, session.goal?.objective ?? "", session.projectPath ?? "", session.models.joined(separator: " "),
                                       session.models.map(ModelNaming.display).joined(separator: " "), session.nativeID]
@@ -75,7 +77,7 @@ struct ReportScope {
                 return ActivityAnalytics.timestamp(turn).map { $0 >= cutoff && $0 <= key.now } ?? false
             }
         }
-        let paths = Set(projected.compactMap(\.projectPath))
+        let paths = Set(projected.compactMap { ProjectIdentity.shared.canonical($0.projectPath) })
         return ReportScope(
             matchingSessions: matching,
             sessions: inPeriod,

@@ -315,7 +315,8 @@ public struct BridgeRouter: Sendable {
             model: updated.meta.model,
             endpoint: updated.meta.endpoint,
             credentialStored: CoordinatorSecretStore.resolve(
-                environmentVariable: updated.meta.apiKeyEnvironmentVariable
+                environmentVariable: updated.meta.apiKeyEnvironmentVariable,
+                endpoint: updated.meta.endpoint
             ) != nil,
             restartRequired: true
         )

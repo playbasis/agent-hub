@@ -373,7 +373,8 @@ public struct DecisionEngine: Sendable {
                 return degraded("The compatible-provider endpoint is not a valid URL.")
             }
             guard let key = CoordinatorSecretStore.resolve(
-                environmentVariable: configuration.meta.apiKeyEnvironmentVariable
+                environmentVariable: configuration.meta.apiKeyEnvironmentVariable,
+                endpoint: configuration.meta.endpoint
             ) else {
                 return degraded(
                     "No coordinator API key is available in the environment "
@@ -389,6 +390,9 @@ public struct DecisionEngine: Sendable {
             if configuration.meta.coordinatorIdentifier == "gemini",
                !requireGeneration
             {
+                guard GeminiInteractions.endpoint(forConfigured: configuration.meta.endpoint) != nil else {
+                    return degraded("The Gemini endpoint must be https://\(GeminiInteractions.host).")
+                }
                 return await probeGeminiModel(endpoint: endpoint, key: key)
             }
             do {
@@ -435,7 +439,7 @@ public struct DecisionEngine: Sendable {
         request.timeoutInterval = configuration.meta.timeoutSeconds
         request.setValue(key, forHTTPHeaderField: "x-goog-api-key")
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await URLSession.shared.data(for: request, delegate: GeminiInteractions.noRedirects)
             guard let http = response as? HTTPURLResponse else {
                 return degraded("Gemini returned no HTTP response.")
             }
@@ -619,6 +623,9 @@ public struct DecisionEngine: Sendable {
         systemPrompt: String,
         userPayload: String
     ) async throws -> RemoteDecision {
+        if configuration.meta.coordinatorIdentifier == "gemini" {
+            return try await callGemini(systemPrompt: systemPrompt, userPayload: userPayload)
+        }
         guard var url = URL(string: configuration.meta.endpoint) else {
             throw BridgeError.configuration("Invalid OpenAI-compatible endpoint")
         }
@@ -635,7 +642,8 @@ public struct DecisionEngine: Sendable {
             ]
         )
         guard let key = CoordinatorSecretStore.resolve(
-            environmentVariable: configuration.meta.apiKeyEnvironmentVariable
+            environmentVariable: configuration.meta.apiKeyEnvironmentVariable,
+            endpoint: configuration.meta.endpoint
         ) else {
             throw BridgeError.configuration(
                 "Missing coordinator API key in the environment and private credential store"
@@ -671,6 +679,48 @@ public struct DecisionEngine: Sendable {
                 durationMilliseconds: Int(Date().timeIntervalSince(startedAt) * 1_000),
                 completeness: usage.total == nil ? .partial : .complete,
                 warnings: usage.total == nil
+                    ? ["Coordinator did not report authoritative token usage."] : []
+            )
+        )
+    }
+
+    /// Gemini uses its own Interactions API, as the official CLI does, rather
+    /// than the OpenAI-compatible layer.
+    private func callGemini(
+        systemPrompt: String,
+        userPayload: String
+    ) async throws -> RemoteDecision {
+        guard let endpoint = GeminiInteractions.endpoint(forConfigured: configuration.meta.endpoint) else {
+            throw BridgeError.configuration("The Gemini endpoint must be https://\(GeminiInteractions.host)")
+        }
+        guard let key = CoordinatorSecretStore.resolve(
+            environmentVariable: configuration.meta.apiKeyEnvironmentVariable,
+            endpoint: configuration.meta.endpoint
+        ) else {
+            throw BridgeError.configuration(
+                "Missing coordinator API key in the environment and private credential store"
+            )
+        }
+        let startedAt = Date()
+        let reply = try await GeminiInteractions.send(
+            .init(model: configuration.meta.model, input: userPayload, systemInstruction: systemPrompt, temperature: 0, json: true),
+            endpoint: endpoint,
+            key: key,
+            timeout: configuration.meta.timeoutSeconds
+        )
+        return RemoteDecision(
+            decision: try decodeDecision(reply.text),
+            telemetry: AgentTelemetry(
+                identity: ProviderIdentity(
+                    requestedModel: configuration.meta.model,
+                    resolvedModel: reply.model ?? configuration.meta.model,
+                    modelProvider: "google"
+                ),
+                usage: reply.usage,
+                nativeTurnID: reply.id,
+                durationMilliseconds: Int(Date().timeIntervalSince(startedAt) * 1_000),
+                completeness: reply.usage.total == nil ? .partial : .complete,
+                warnings: reply.usage.total == nil
                     ? ["Coordinator did not report authoritative token usage."] : []
             )
         )

@@ -29,6 +29,12 @@ enum ShippedPresentation {
         return "Scanned \(ActivityFormat.relative(newest, now: now))"
     }
 
+    /// A scan older than a day can't speak for the period it is shown beside.
+    static func scanIsStale(_ totals: ShippedCodeReport.Totals, now: Date = Date()) -> Bool {
+        if case .outOfDate = EvidenceCoverage.delivery(scanAt: totals.newestScan, now: now) { return true }
+        return false
+    }
+
     static func tokensPerLine(_ value: Double?) -> String {
         guard let value else { return "—" }
         return "≈" + ActivityFormat.compact(Int(value.rounded()))
@@ -66,7 +72,9 @@ enum ShippedPresentation {
         return [
             MetricItem(title: "Lines changed", icon: "plus.forwardslash.minus",
                        value: "+\(ActivityFormat.compact(totals.lines.additions)) / −\(ActivityFormat.compact(totals.lines.deletions))",
-                       footnote: "\(totals.commits.formatted()) \(totals.commits == 1 ? "commit" : "commits") · \(totals.filesChanged.formatted()) files" + (generated >= 10 ? " · \(generated)% lock files" : ""),
+                       footnote: scanIsStale(totals)
+                        ? "Delivery evidence out of date · \(scanLine(totals, now: Date()).lowercased())"
+                        : "\(totals.commits.formatted()) \(totals.commits == 1 ? "commit" : "commits") · \(totals.filesChanged.formatted()) files" + (generated >= 10 ? " · \(generated)% lock files" : ""),
                        info: "Lines added and removed in commits from the last scan, in \(periodPhrase): \(totals.lines.additions.formatted()) added and \(totals.lines.deletions.formatted()) removed. Lock and generated files are included" + (totals.generatedLines.total > 0 ? " (\(ShippedCodeReport.linesLabel(totals.generatedLines)))." : ".")),
             MetricItem(title: "Linked to agents", icon: "link",
                        value: totals.commits > 0 ? "\(totals.linkedCommits) of \(totals.commits)" : "—",

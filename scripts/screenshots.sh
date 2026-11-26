@@ -7,7 +7,7 @@
 # session title or the installed app's data cannot end up in an image. If the
 # sandbox can't be proven to work, nothing is rendered.
 #
-# usage: scripts/screenshots.sh [name ...]     names: overview activity agents projects models goals tokens tokens-import live live-quiet live-finished replay
+# usage: scripts/screenshots.sh [name ...]     names: overview activity agents projects models goals tokens tokens-import resume resume-lower live live-quiet live-finished replay
 set -eu
 
 unset CDPATH
@@ -90,6 +90,29 @@ if selected tokens-import; then
   [ -s "$WORK/token-import.json" ] || fail "the token import fixture was not written."
 fi
 
+# The Resume shot needs an invented outcome ledger (claims, evidence, a decision).
+if selected resume || selected resume-lower; then
+  python3 - "$WORK/resume-ledger.jsonl" "$NOW" <<'PY'
+import json, sys, datetime
+out, now = sys.argv[1], int(sys.argv[2])
+def iso(days): return datetime.datetime.fromtimestamp(now - days * 86400, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+P = "/Users/example/code/ledger-api"
+rows = [
+ {"type": "claim", "claim": {"id": "claim-idem", "project": P, "title": "Idempotency keys protect every payment", "criterion": "A repeated request returns the first result and writes one row; checked on staging and in production", "criterionVersion": 1, "createdAt": iso(9)}},
+ {"type": "evidence", "evidence": {"id": "ev1", "claimID": "claim-idem", "rung": "checked_locally", "kind": "check", "result": "pass", "provenance": "observed", "at": iso(8), "criterionVersion": 1, "summary": "Payment tests pass on the branch", "environment": "local"}},
+ {"type": "evidence", "evidence": {"id": "ev2", "claimID": "claim-idem", "rung": "merged", "kind": "commit", "result": "pass", "provenance": "observed", "at": iso(7), "criterionVersion": 1, "summary": "Merged to main", "subject": "4f2a91c"}},
+ {"type": "evidence", "evidence": {"id": "ev3", "claimID": "claim-idem", "rung": "deployed", "kind": "deploy", "result": "pass", "provenance": "declared", "at": iso(6), "criterionVersion": 1, "summary": "Release live, health check green", "environment": "production", "subject": "4f2a91c"}},
+ {"type": "claim", "claim": {"id": "claim-retry", "project": P, "title": "Payout retries stay within the rate limit", "criterion": "No more than 16 rejected calls per bot run", "criterionVersion": 2, "createdAt": iso(5)}},
+ {"type": "change", "change": {"id": "chg1", "claimID": "claim-retry", "version": 2, "previous": "No more than 8 rejected calls per bot run", "criterion": "No more than 16 rejected calls per bot run", "rationale": "Dense traffic makes some rejections unavoidable", "at": iso(3)}},
+ {"type": "evidence", "evidence": {"id": "ev4", "claimID": "claim-retry", "rung": "checked_locally", "kind": "check", "result": "fail", "provenance": "observed", "at": iso(4), "criterionVersion": 1, "summary": "10, 12 and 10 rejected calls"}},
+ {"type": "evidence", "evidence": {"id": "ev5", "claimID": "claim-retry", "rung": "checked_locally", "kind": "check", "result": "pass", "provenance": "observed", "at": iso(2), "criterionVersion": 2, "summary": "The same runs pass the revised limit"}},
+ {"type": "decision", "decision": {"id": "dec1", "project": P, "title": "Ship the schema change separately from the data backfill", "rationale": "Two bundled jobs held each other up last release", "reopenIf": "A restore of the full table fits the maintenance window in rehearsal", "madeAt": iso(6)}},
+]
+with open(out, "w") as f:
+    for r in rows: f.write(json.dumps(r) + "\n")
+PY
+fi
+
 swiftc -O "$SCRIPT_DIR/crop-screenshot.swift" -o "$WORK/crop" || fail "the crop tool did not build."
 mkdir -p "$OUT_DIR"
 
@@ -99,7 +122,7 @@ shot() {
   raw="$WORK/$name.png"
   fixture="${FIXTURE:-$WORK/demo.json}"; trace=
   if [ -n "${TRACE:-}" ]; then fixture="$WORK/trace-$TRACE/overview.json"; trace="$WORK/trace-$TRACE"; fi
-  env TZ=UTC ${IMPORTFILE:+BRIDGE_TOKEN_IMPORT=$IMPORTFILE} ${CHECKLIST:+BRIDGE_CHECKLIST_OPEN=1} ${REPLAY:+BRIDGE_REPORTS_REPLAY=$REPLAY} BRIDGE_UI_PREVIEW=1 BRIDGE_GOAL_REPLAY_PREVIEW=1 BRIDGE_REFRESH_FIXTURE="$fixture" ${trace:+BRIDGE_LIVE_TRACE_FIXTURE="$trace"} \
+  env TZ=UTC ${LEDGER:+BRIDGE_OUTCOME_LEDGER=$LEDGER} ${RESUME_PROJECT:+BRIDGE_RESUME_PROJECT=$RESUME_PROJECT} ${RESUME_DEMO:+BRIDGE_RESUME_DEMO_ANALYSIS=1} ${TRACE_WINDOW:+BRIDGE_TRACE_WINDOW=$TRACE_WINDOW} ${IMPORTFILE:+BRIDGE_TOKEN_IMPORT=$IMPORTFILE} ${CHECKLIST:+BRIDGE_CHECKLIST_OPEN=1} ${REPLAY:+BRIDGE_REPORTS_REPLAY=$REPLAY} BRIDGE_UI_PREVIEW=1 BRIDGE_GOAL_REPLAY_PREVIEW=1 BRIDGE_REFRESH_FIXTURE="$fixture" ${trace:+BRIDGE_LIVE_TRACE_FIXTURE="$trace"} \
     BRIDGE_REPORTS_PREVIEW=1 BRIDGE_REPORTS_SECTION="$section" BRIDGE_REPORTS_PERIOD="7 days" \
     BRIDGE_REPORTS_SIZE="$size" BRIDGE_REPORTS_SCROLL="$scroll" BRIDGE_REPORTS_SNAPSHOT="$raw" \
     BRIDGE_UI_SNAPSHOT_DELAY="$DELAY" \
@@ -118,6 +141,8 @@ selected agents && shot agents Team 0
 selected projects && shot projects Projects 0
 selected models && shot models Models 0
 selected goals && shot goals Goals 0
+selected resume && LEDGER="$WORK/resume-ledger.jsonl" RESUME_PROJECT=/Users/example/code/ledger-api RESUME_DEMO=1 shot resume Resume 0 1400x2000
+selected resume-lower && LEDGER="$WORK/resume-ledger.jsonl" RESUME_PROJECT=/Users/example/code/ledger-api RESUME_DEMO=1 shot resume-lower Resume 1300 1400x1100
 selected tokens && FIXTURE="$WORK/tokens.json" shot tokens "Token History" 0 1400x1200
 selected tokens-import && FIXTURE="$WORK/tokens.json" IMPORTFILE="$WORK/token-import.json" shot tokens-import "Token History" 0 1400x1200
 selected live && TRACE=active shot live Sessions 0 1400x900

@@ -116,13 +116,13 @@ public struct ActivityAccountingQuery: Equatable, Sendable {
         if let session, !overview.sessions.contains(where: { $0.id == session }) { throw BridgeError.invalidRequest("Choose a session present in the saved activity snapshot.") }
         let unattributed = project == Self.unattributedProjectID
         let normalizedProject = unattributed ? nil : project.map(Self.normalizedPath)
-        if let normalizedProject, !overview.sessions.contains(where: { $0.projectPath.map(Self.normalizedPath) == normalizedProject }) {
+        if let normalizedProject, !overview.sessions.contains(where: { ProjectIdentity.shared.canonical($0.projectPath).map(Self.normalizedPath) == normalizedProject }) {
             throw BridgeError.invalidRequest("Choose a project present in the saved activity snapshot.")
         }
         let selected = overview.sessions.filter { value in
             (provider == nil || value.provider == provider)
                 && (session == nil || value.id == session)
-                && (unattributed ? value.projectPath == nil : (normalizedProject == nil || value.projectPath.map(Self.normalizedPath) == normalizedProject))
+                && (unattributed ? value.projectPath == nil : (normalizedProject == nil || ProjectIdentity.shared.canonical(value.projectPath).map(Self.normalizedPath) == normalizedProject))
         }
         return Resolved(from: normalizedStart, to: end, sessionIDs: Set(selected.map(\.id)))
     }

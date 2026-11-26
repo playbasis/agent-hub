@@ -310,11 +310,29 @@ final class LiveMomentTests: XCTestCase {
         XCTAssertFalse(ring.apply([moment("a", at: 0, outcome: .failed)], now: now), "Identical input reports no change")
     }
 
-    func testRingExpiresByWindowButKeepsOpenCalls() {
+    func testRingExpiresByWindowButKeepsAnOpenCallNothingHasSupersededYet() {
         var ring = LiveMomentRing(capacity: 100, window: 60)
-        ring.apply([moment("old", at: 0), moment("openOld", at: 0, outcome: .open), moment("fresh", at: 290)], now: base.addingTimeInterval(300))
-        XCTAssertEqual(Set(ring.moments.map(\.id)), ["openOld", "fresh"])
+        ring.apply([moment("old", at: 0), moment("openOld", at: 0, outcome: .open), moment("parallel", at: 290)], now: base.addingTimeInterval(300))
+        XCTAssertEqual(Set(ring.moments.map(\.id)), ["openOld", "parallel"], "Another call finishing is not proof it moved on, so it may still be waiting")
         XCTAssertEqual(ring.evicted, 1)
+        XCTAssertTrue(ring.moments.first { $0.id == "openOld" }!.isOpen)
+    }
+
+    /// A tool call whose result was never written (interrupted, rejected, a
+    /// lost line) used to stay "open" for ever: "Read call open for 99h 59m",
+    /// and a hollow bar across the whole lane at every time scale.
+    func testAnOpenCallOlderThanTheWindowIsSupersededOnceNewerRecordsSettle() {
+        var ring = LiveMomentRing(capacity: 100, window: 60)
+        ring.apply([moment("orphan", at: 0, outcome: .open), moment("step", at: 290, kind: .modelStep), moment("pending", at: 295, outcome: .open)], now: base.addingTimeInterval(300))
+        XCTAssertEqual(Set(ring.moments.map(\.id)), ["step", "pending"], "A model step recorded long after it proves the orphan was left behind; a call inside the window is still open")
+        XCTAssertTrue(ring.moments.first { $0.id == "pending" }!.isOpen)
+        XCTAssertEqual(ring.evicted, 1)
+    }
+
+    func testAParallelCallInsideTheWindowIsNotSuperseded() {
+        var ring = LiveMomentRing(capacity: 100, window: 600)
+        ring.apply([moment("slow", at: 0, outcome: .open), moment("quick", at: 20), moment("step", at: 30, kind: .modelStep)], now: base.addingTimeInterval(300))
+        XCTAssertTrue(ring.moments.first { $0.id == "slow" }!.isOpen, "Calls run in parallel; a later result doesn't close an earlier one inside the window")
     }
 
     func testRingCapacityEvictsOldestSettledFirst() {

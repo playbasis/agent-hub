@@ -208,9 +208,9 @@ public struct TraceConfiguration: Codable, Equatable, Sendable {
 public struct MetaConfiguration: Codable, Equatable, Sendable {
     public static let grokModel = "grok-4.5"
     public static let grokEndpoint = "grok://build/agent-stdio"
-    public static let geminiModel = "gemini-3.6-flash"
+    public static let geminiModel = GeminiModelCatalog.defaultFlash
     public static let geminiEndpoint =
-        "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+        "https://generativelanguage.googleapis.com/v1beta/interactions"
 
     public enum Provider: String, Codable, Sendable {
         case rules
@@ -279,9 +279,10 @@ public struct MetaConfiguration: Codable, Equatable, Sendable {
         case .grokCLI:
             return "grok"
         case .openAICompatible:
-            return endpoint.localizedCaseInsensitiveContains(
-                "generativelanguage.googleapis.com"
-            ) ? "gemini" : "openai_compatible"
+            // Only Google's exact host over HTTPS counts as Gemini, so a URL that
+            // merely contains the name never receives a Gemini key.
+            return GeminiInteractions.endpoint(forConfigured: endpoint) != nil
+                ? "gemini" : "openai_compatible"
         }
     }
 }

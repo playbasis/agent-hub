@@ -75,6 +75,8 @@ public struct ReplayRecording: Equatable, Sendable {
             guard let start = turn.startedAt, start.timeIntervalSince1970.isFinite, start <= now else { undated += 1; continue }
             var end = turn.completedAt.flatMap { $0.timeIntervalSince1970.isFinite && $0 <= now && $0 >= start ? $0 : nil }
             if end == start { end = nil }
+            // A turn over a day is a clock or a stuck record: drawn as a moment, not a day-long bar.
+            if let known = end, ActivityAnalytics.isSuspectLength(start: start, end: known) { end = nil }
             raws.append(Raw(row: row, start: start, end: end))
         }
         raws.sort { $0.start == $1.start ? $0.row.id < $1.row.id : $0.start < $1.start }

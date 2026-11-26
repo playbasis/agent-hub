@@ -460,9 +460,19 @@ public enum ActivityAccounting {
             .map { $0.provider.rawValue + ":" + $0.nativeTurnID })
         let native = valid ? nativeObservations(metadata, selectedIDs: selectedIDs, supportingIDs: receiptNativeIDs, from: from, to: to) : []
         let openGoals = valid ? Set(selected.filter { $0.goal.map { $0.isOpen && finite($0.createdAt) && $0.createdAt < to } == true }.map(\.id)) : []
-        let projects = Dictionary(uniqueKeysWithValues: selected.compactMap { session in session.projectPath.map { (session.id, $0) } })
+        // Filed under the project a folder belongs to (worktrees of one repository
+        // are one project); each session keeps its own folder, so no total moves.
+        let projects = Dictionary(uniqueKeysWithValues: selected.compactMap { session in
+            ProjectIdentity.shared.canonical(session.projectPath).map { (session.id, $0) } })
         var report = assemble(scope: scope, accounting: accounting, native: native, sourceHealth: health,
                               valid: valid, openGoals: openGoals, sessionProjects: projects)
+        let suspect = native.filter { item in
+            guard let start = item.startedAt, let end = item.completedAt, end >= start else { return false }
+            return ActivityAnalytics.isSuspectLength(start: start, end: end)
+        }.count
+        if suspect > 0 {
+            report.warnings.append("\(suspect) \(suspect == 1 ? "turn" : "turns") longer than 24 hours \(suspect == 1 ? "was" : "were") left out of elapsed and agent time as suspect; \(suspect == 1 ? "its" : "their") tokens still count.")
+        }
         if normalizedAsOf == nil { report.warnings.append("The snapshot as-of timestamp is invalid.") }
         if metadata.count != overview.sessions.count || health.count != overview.sources.count {
             report.warnings.append("Malformed session or source date metadata was omitted; coverage is partial.")

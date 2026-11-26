@@ -88,7 +88,7 @@ public actor LiveTail {
         /// How far back from the end of a newly followed file to read.
         /// Large enough to usually include the last plan the agent wrote, which
         /// can be older than the window the lane draws.
-        public var initialBytes = 1_024 * 1_024
+        public var initialBytes = 4 * 1_024 * 1_024
         /// Largest append consumed in one poll. A larger jump is skipped to the
         /// newest bytes and shown as a gap instead of reading faster.
         public var bytesPerPoll = 256 * 1_024
@@ -222,11 +222,17 @@ public actor LiveTail {
             state.ring.apply([gapMoment(state.source, at: now, offset: state.offset)], now: now)
         }
 
-        if stat.size > state.offset {
-            let count = Int(min(stat.size - state.offset, UInt64(limits.bytesPerPoll)))
+        // A newly followed file's backfill is read in chunks within this one
+        // look. Reading only one chunk and leaving the rest made the next poll
+        // see a "too big a jump", skip ahead and draw a false gap.
+        var budget = isNew ? limits.initialBytes : limits.bytesPerPoll
+        while stat.size > state.offset, budget > 0 {
+            let count = Int(min(stat.size - state.offset, UInt64(limits.bytesPerPoll), UInt64(budget)))
             do {
                 let data = try LiveTailFile.read(state.source.url, expecting: stat.identity, offset: state.offset, count: count)
+                guard !data.isEmpty else { break }
                 state.offset += UInt64(data.count)
+                budget -= data.count
                 ingest(data, into: &state, now: now)
             } catch {
                 state.status = .unavailable

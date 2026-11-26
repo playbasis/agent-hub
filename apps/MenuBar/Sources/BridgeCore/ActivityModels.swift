@@ -332,7 +332,8 @@ public enum ActivityMetrics {
         if let from, let to, to < from { return nil }
         var intervals = turns.compactMap { turn -> (Date, Date)? in
             guard let start = turn.startedAt, let end = turn.completedAt, end >= start,
-                  start.timeIntervalSince1970.isFinite, end.timeIntervalSince1970.isFinite else { return nil }
+                  start.timeIntervalSince1970.isFinite, end.timeIntervalSince1970.isFinite,
+                  !ActivityAnalytics.isSuspectLength(start: start, end: end) else { return nil }
             let a = max(start, from ?? start), b = min(end, to ?? end)
             return b >= a ? (a, b) : nil
         }.sorted { $0.0 < $1.0 }

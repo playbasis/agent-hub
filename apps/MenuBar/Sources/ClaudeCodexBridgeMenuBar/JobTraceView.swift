@@ -24,6 +24,7 @@ struct JobTraceView: View {
     @State private var width: CGFloat = 0
     @State private var interaction = TraceInteraction()
     @FocusState private var focused: Bool
+    @State private var focusedByPointer = false
 
     private static let gutter = 88.0
     private static let gap = 4.0
@@ -98,9 +99,17 @@ struct JobTraceView: View {
                     open(entries[target.lane].agent, mark.moment)
                 } else { fallback() }
             }
+            .simultaneousGesture(TapGesture().onEnded { focusedByPointer = true })
             .focusable()
+            .quietFocusRing()
             .focused($focused)
-            .onChange(of: focused) { interaction.focusChanged($0, newestMarkID: Self.join(0, marks.first?.last?.id), at: date) }
+            .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous)
+                .strokeBorder(BridgeTheme.brand.opacity(0.7), lineWidth: 1)
+                .opacity(focused && !focusedByPointer ? 1 : 0).allowsHitTesting(false))
+            .onChange(of: focused) { isFocused in
+                if !isFocused { focusedByPointer = false }
+                interaction.focusChanged(isFocused, newestMarkID: Self.join(0, marks.first?.last?.id), at: date)
+            }
             .onMoveCommand { direction in
                 let flat = marks.indices.flatMap { lane in marks[lane].map { Self.join(lane, $0.id) } }
                 switch direction {

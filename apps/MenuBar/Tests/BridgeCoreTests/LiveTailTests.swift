@@ -148,6 +148,38 @@ final class LiveTailTests: XCTestCase {
         XCTAssertFalse(lane.moments.contains { $0.kind == .gap }, "Not showing older history is not a gap in what was followed")
     }
 
+    /// The backfill of a newly followed file is bigger than one poll's budget.
+    /// It used to be read one chunk at a time: the second poll then saw a
+    /// "burst", skipped ahead and recorded a gap, so every lane opened with
+    /// "Some records were skipped here".
+    func testABackfillLargerThanOnePollIsReadWholeWithoutAFalseGap() async throws {
+        var data = Data()
+        for index in 0..<300 { data += codexLine("c\(index)", at: Double(index)) }
+        let url = try create("backfill.jsonl", data)
+        var limits = LiveTail.Limits(); limits.bytesPerPoll = 4_000; limits.initialBytes = 1_000_000
+        let tail = LiveTail(limits: limits)
+        let first = try await self.first(tail, [source(url)], base.addingTimeInterval(300))
+        XCTAssertEqual(first.moments.filter { $0.kind == .tool }.count, 300, "Every record in the backfill is read in the first look")
+        XCTAssertEqual(first.skippedStretches, 0)
+        XCTAssertFalse(first.moments.contains { $0.kind == .gap })
+        let second = try await self.first(tail, [source(url)], base.addingTimeInterval(302))
+        XCTAssertEqual(second.skippedStretches, 0, "Nothing is skipped on the next poll either")
+        XCTAssertFalse(second.moments.contains { $0.kind == .gap })
+        XCTAssertEqual(second.moments.filter { $0.kind == .tool }.count, 300, "And nothing is read twice")
+    }
+
+    func testTheTailKeepsAsMuchAsTheLongestWindowAndDrawsIt() async throws {
+        var data = Data()
+        for index in 0..<40 { data += codexLine("c\(index)", at: Double(index) * 150) } // one every 2.5 minutes for ~100 minutes
+        let url = try create("long.jsonl", data)
+        let tail = LiveTail()
+        let lane = try await first(tail, [source(url)], base.addingTimeInterval(40 * 150))
+        XCTAssertEqual(lane.moments.filter { $0.kind == .tool }.count, 40, "Ninety-plus minutes are held, so the 2 hours view has something to show")
+        let marks = TraceLayout.marks(moments: lane.moments, now: base.addingTimeInterval(40 * 150), window: .twoHours, width: 1_000)
+        XCTAssertGreaterThan(marks.map(\.x).min() ?? 1_000, -1)
+        XCTAssertLessThan(marks.first?.x ?? 1_000, 200, "The oldest record (100 minutes back of 120) sits at about 17% across, not squeezed against the right edge")
+    }
+
     func testAnAppendLargerThanTheBudgetIsSkippedAndShownAsAGap() async throws {
         let url = try create("fast.jsonl", codexLine("c0", at: 0))
         var limits = LiveTail.Limits(); limits.bytesPerPoll = 1_500

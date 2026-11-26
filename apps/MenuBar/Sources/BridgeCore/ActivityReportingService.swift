@@ -180,7 +180,7 @@ public enum ActivityJournalBuilder {
         let open = snapshot.goals.filter { $0.isOpen && $0.createdAt <= now }.sorted { $0.updatedAt == $1.updatedAt ? $0.id < $1.id : $0.updatedAt > $1.updatedAt }
         let participating = Set(report.receipts.map(\.sessionID) + report.nativeObservations.map(\.sessionID) + open.map(\.sessionID))
         let sessions = snapshot.sessions.filter { participating.contains($0.id) }
-        let projects = Set(sessions.compactMap(\.projectPath)).sorted()
+        let projects = Set(sessions.compactMap { ProjectIdentity.shared.canonical($0.projectPath) }).sorted()
         let artifacts = Array(Dictionary(report.nativeObservations.filter(\.countersIncludedInWindow).flatMap(\.artifacts).map { ($0.id, $0) }, uniquingKeysWith: { _, new in new }).values).sorted { $0.path < $1.path }
         let commits = snapshot.repositories.sorted { $0.id < $1.id }.flatMap { repo in repo.commits.filter { $0.timestamp >= start && $0.timestamp < now }.sorted { $0.id < $1.id }.map { (repo, $0) } }
         let outcomes = [
@@ -205,7 +205,7 @@ public enum ActivityJournalBuilder {
         body += "\nAccounting schema: \(report.schemaVersion), local native history only. Model steps are observed usage advances, not human prompts or exact billable attempts. Tokens use the same normalized receipts as the app, from local midnight up to, but not including, the brief's creation time. Provider event times date model steps; pooled native usage is included only when its entire known interval fits this window. It is not assigned to a guessed model or completion day. Missing values remain unknown. Time uses recorded closed native spans, including waits; a running step with no finish is not assigned a duration. Provider account, plan and goal counters are separate.\n\n"
         body += "## Project activity\n\n"
         for project in projects.prefix(20) {
-            let matching = sessions.filter { $0.projectPath == project }
+            let matching = sessions.filter { ProjectIdentity.shared.canonical($0.projectPath) == project }
             let projectReport = report.projected(sessionIDs: Set(matching.map(\.id)))
             let models = Set(projectReport.modelRows.filter { $0.requests > 0 }.compactMap(\.name)).sorted().joined(separator: ", ")
             body += "- \(safe(URL(fileURLWithPath: project).lastPathComponent)): \(matching.count) sessions; models reported today: \(models.isEmpty ? "not reported" : safe(models)).\n"

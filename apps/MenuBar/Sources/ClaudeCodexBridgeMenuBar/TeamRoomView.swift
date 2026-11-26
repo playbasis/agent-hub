@@ -754,7 +754,7 @@ struct TeamRoomView: View {
                             Text("Claude").tag("Claude")
                         }
                         .pickerStyle(.segmented)
-                        modelField("Lead model", value: Binding(get: { editingSettings.selectedLeadModel }, set: { editingSettings.leadModel = $0 }), presets: editingSettings.leadName == "Codex" ? CodexModelPresets.recommended + ["gpt-6-astra", "gpt-5.6-sol"] : editingSettings.leadName == "Claude" ? ["claude-fable-5-1", "claude-opus-5"] : ["gemini-3.7-flash", "gemini-3.5-flash"])
+                        modelField("Lead model", value: Binding(get: { editingSettings.selectedLeadModel }, set: { editingSettings.leadModel = $0 }), presets: editingSettings.leadName == "Codex" ? CodexModelPresets.recommended + ["gpt-6-astra", "gpt-5.6-sol"] : editingSettings.leadName == "Claude" ? ["claude-fable-5-1", "claude-opus-5"] : GeminiModelCatalog.recommended)
                         Text("Premium lead; economical workers. Start small, reuse evidence and reserve capacity for integration and verification.")
                             .font(BridgeFont.caption).foregroundStyle(BridgeTheme.textTertiary)
                     }
@@ -767,7 +767,7 @@ struct TeamRoomView: View {
                         effortField("Effort", value: $editingSettings.codexEffort)
                     }
                     setupSection("Gemini · teammate", icon: nil, tint: BridgeTheme.gemini, avatar: "Gemini") {
-                        modelField("Model", value: $editingSettings.geminiModel, presets: ["gemini-3.7-flash", "gemini-3.5-flash"])
+                        modelField("Model", value: $editingSettings.geminiModel, presets: GeminiModelCatalog.recommended)
                     }
                     setupSection("Limits", icon: "gauge.with.dots.needle.33percent", tint: .secondary) {
                         Stepper("Parallel scouts: \(editingSettings.maxParallelScouts)", value: $editingSettings.maxParallelScouts, in: 1...3)

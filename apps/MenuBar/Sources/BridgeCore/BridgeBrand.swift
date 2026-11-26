@@ -17,6 +17,19 @@ public enum CodexModelPresets {
     public static let recommended = [sol62, astra62, "gpt-6.1-terra", "gpt-6-luna"]
 }
 
+/// Gemini text models offered as suggestions, checked against Google's model list
+/// (`GET /v1beta/models`) and the official `gemini-api` CLI's catalog on 2026-11-26.
+/// Suggestions only: any model ID the key can use may be typed in.
+public enum GeminiModelCatalog {
+    /// The fastest current Flash model: the default for the coordinator, which makes
+    /// many small JSON decisions.
+    public static let defaultFlash = "gemini-3.8-flash"
+    /// The official CLI's own default model.
+    public static let cliDefault = "gemini-4-hydrogen"
+    public static let recommended = [defaultFlash, cliDefault, "gemini-4-neon", "gemini-4-argon", "gemini-4-carbon",
+                                     "gemini-3.7-flash", "gemini-3.5-flash-lite", "gemini-flash-latest", "gemini-pro-latest"]
+}
+
 /// Explicit native metadata only. Do not treat "auto" or an unrecognized tier
 /// as evidence of Standard, and do not look at reasoning effort.
 public enum CodexReportedSpeed: String, Codable, Sendable {

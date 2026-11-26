@@ -89,8 +89,16 @@ public struct LiveMoment: Equatable, Identifiable, Sendable {
 /// A bounded, in-memory set of recent moments for one session. Updating an id
 /// replaces it, so a Claude tool call that was open becomes closed in place.
 public struct LiveMomentRing: Equatable, Sendable {
-    public static let defaultCapacity = 600
-    public static let defaultWindow: TimeInterval = 30 * 60
+    /// Large enough for the busiest two hours the lane can show; bounded so a
+    /// runaway transcript can't grow it.
+    public static let defaultCapacity = 4_000
+    /// The longest window the lane offers. Keeping less would make the 30 min
+    /// and 2 hours choices show the same few minutes squeezed to one edge.
+    public static let defaultWindow: TimeInterval = TraceWindow.twoHours.seconds
+    /// How long after an open call a model step or reply must be recorded to
+    /// show the session carried on without its result (streamed parallel calls
+    /// land within seconds of each other).
+    static let supersededMargin: TimeInterval = 60
 
     public private(set) var moments: [LiveMoment] = []
     /// Moments dropped to stay inside the bounds. Shown as a lower bound.
@@ -124,8 +132,26 @@ public struct LiveMomentRing: Equatable, Sendable {
     public mutating func prune(now: Date) {
         moments.sort { ($0.startedAt, $0.id) < ($1.startedAt, $1.id) }
         let cutoff = now.addingTimeInterval(-window)
-        // Open calls outlive the time window when capacity permits: forgetting
-        // them could hide something that might still be waiting.
+        // A call that is open past the window while newer settled records follow
+        // it was superseded: the session carried on without ever writing its
+        // result (an interrupted or rejected call, a lost line). Calling it
+        // "open for 99 hours" would be false, and its hollow bar would stretch
+        // across a lane whatever time scale is chosen. It stops being open and
+        // ages out like any other old record.
+        // Proof that it moved on is a model step, reply, new request or turn
+        // boundary recorded well after the call began: none of those can
+        // happen while a call is still waiting for its result. A parallel
+        // call finishing is not proof, so it doesn't count.
+        let progressKinds: Set<LiveMoment.Kind> = [.modelStep, .reply, .request, .turnStarted, .turnFinished]
+        if let newestProgress = moments.filter({ progressKinds.contains($0.kind) }).map(\.startedAt).max() {
+            for index in moments.indices where moments[index].isOpen && moments[index].startedAt < cutoff
+                && newestProgress > moments[index].startedAt.addingTimeInterval(Self.supersededMargin) {
+                moments[index].outcome = .unknown
+                moments[index].endedAt = moments[index].startedAt
+            }
+        }
+        // Open calls otherwise outlive the time window when capacity permits:
+        // forgetting them could hide something that might still be waiting.
         let kept = moments.filter { $0.isOpen || $0.lastActivityAt >= cutoff }
         evicted += moments.count - kept.count
         moments = kept
