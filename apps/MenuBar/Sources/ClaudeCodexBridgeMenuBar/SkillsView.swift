@@ -770,9 +770,7 @@ private struct SkillDetailPanel: View {
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 6) {
                                 Text(SkillPresentation.copyTitle(copy)).font(BridgeFont.captionMedium).foregroundStyle(BridgeTheme.textPrimary)
-                                if let modified = copy.modifiedAt {
-                                    Text("edited \(ActivityFormat.relative(modified, now: fileClock))").font(BridgeFont.micro).foregroundStyle(BridgeTheme.textTertiary)
-                                }
+                                Text(SkillPresentation.editedLabel(copy, now: fileClock)).font(BridgeFont.micro).foregroundStyle(BridgeTheme.textTertiary)
                             }
                             Text(SkillPresentation.homeRelative(copy.path)).font(BridgeFont.mono).foregroundStyle(BridgeTheme.textTertiary)
                                 .lineLimit(1).truncationMode(.middle)
@@ -815,7 +813,7 @@ private struct SkillDetailPanel: View {
         return ContextChangesView(
             title: title, changes: changes,
             usage: { change in
-                allLoads.filter { $0.provider == copy.provider && $0.timestamp >= change.date && $0.timestamp < (change.validUntil ?? to) }.count
+                allLoads.filter { $0.provider == copy.provider && $0.timestamp >= (change.usageFrom ?? change.date) && $0.timestamp < (change.validUntil ?? to) }.count
             },
             usageNoun: { $0 == 1 ? "load" : "loads" }, now: fileClock,
             info: "Each version of this SKILL.md the Hub has seen, with lines added and removed since the one before, plus Git commits that changed it when its folder is in a scanned repository. Loads count \(SkillReport.providerName(copy.provider))'s loads in \(periodPhrase) while each version was current. Only line counts and fingerprints are kept, never the text.")
@@ -969,6 +967,12 @@ enum SkillPresentation {
         case .plugin: return "From the \(primary.owner ?? "") plugin · \(who)"
         case .system: return "Built into \(SkillReport.providerName(primary.provider)) · \(who)"
         }
+    }
+
+    static func editedLabel(_ copy: InstalledSkill, now: Date) -> String {
+        guard let modified = copy.modifiedAt, modified <= now,
+              ContextFileHistory.isPlausibleEditDate(modified, observedAt: now) else { return "Edit date unavailable" }
+        return "edited \(ActivityFormat.relative(modified, now: now))"
     }
 
     static func copyTitle(_ copy: InstalledSkill) -> String {

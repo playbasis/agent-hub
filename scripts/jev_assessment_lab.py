@@ -5,6 +5,7 @@ import concurrent.futures
 import fcntl
 import hashlib
 import json
+import math
 import os
 import re
 import stat
@@ -35,8 +36,13 @@ def rate_start(dispatch):
         except ValueError as exc:
             raise pilot.PilotError('invalid_rate_lock') from exc
         now = time.monotonic()
-        if previous > now + 1 or previous < 0:
+        if not math.isfinite(previous) or previous < 0:
             raise pilot.PilotError('invalid_rate_lock')
+        # A persisted monotonic clock can be from before a Mac restart. Keep
+        # the same lock/inode and conservatively wait one full spacing interval
+        # before establishing this boot's timestamp.
+        if previous > now + 1:
+            previous = now
         time.sleep(max(0.0, previous + 0.251 - now))
         now = time.monotonic()
         os.lseek(fd, 0, os.SEEK_SET)
@@ -92,13 +98,25 @@ def run_jobs(jobs, output, execute=False, max_calls=MAX_CALLS, max_usd=MAX_USD, 
                         raise pilot.PilotError('key_reflection')
                     run.write(f'{n:04}.reservation.json', {'reserved_usd': str(pilot.RESERVATION), 'input_tokens': 64000})
                     start = time.monotonic()
-                    status, raw = rate_start(lambda: (call or pilot.transport)(payload, key))
+                    def dispatch():
+                        if stop.is_set():
+                            raise pilot.PilotError('stopped_before_dispatch')
+                        receipt['dispatched'] = True
+                        result = (call or pilot.transport)(payload, key)
+                        # Signal before releasing the shared lock so queued
+                        # siblings cannot send after a fatal provider status.
+                        if result[0] in (401, 402, 403, 429):
+                            stop.set()
+                        return result
+                    status, raw = rate_start(dispatch)
                     receipt['latency_seconds'] = round(time.monotonic() - start, 6)
                     receipt['http_status'] = status
                     if key.encode() in raw:
                         raise pilot.PilotError('key_reflection')
                     if status in (401, 403):
                         raise pilot.PilotError('authentication_error')
+                    if status in (402, 429):
+                        raise pilot.PilotError('payment_required' if status == 402 else 'rate_limited')
                     if status != 200:
                         raise pilot.PilotError('http_error')
                     data = pilot.validate_response(raw, {'request': request})
@@ -109,13 +127,20 @@ def run_jobs(jobs, output, execute=False, max_calls=MAX_CALLS, max_usd=MAX_USD, 
                     receipt.update(status='ok', answers=data['answers'], usage=data['usage'], estimated_usd=str(pilot.PRICE * data['usage']['input_tokens']))
                 except Exception as exc:
                     receipt['error'] = str(exc) if isinstance(exc, pilot.PilotError) else type(exc).__name__
-                    if receipt['error'] in ('key_reflection', 'authentication_error', 'usage_overrun', 'unsafe_rate_lock', 'invalid_rate_lock'):
+                    if receipt['error'] in ('key_reflection', 'authentication_error', 'payment_required', 'rate_limited', 'usage_overrun', 'unsafe_rate_lock', 'invalid_rate_lock'):
                         stop.set()
                 run.write(f'{n:04}.receipt.json', receipt)
                 return receipt
             with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
                 records = [r for r in pool.map(one, enumerate(jobs, 1)) if r]
-            summary = {'mode': 'execute', 'planned_calls': len(jobs), 'attempted_calls': len(records), 'successful_calls': sum(r['status'] == 'ok' for r in records), 'unknown_usage_attempts': sum('usage' not in r for r in records), 'reserved_usd': str(len(records) * pilot.RESERVATION), 'estimated_known_usd': str(sum((Decimal(r.get('estimated_usd', '0')) for r in records), Decimal(0))), 'failure_counts': {e: sum(r.get('error') == e for r in records) for e in sorted({r['error'] for r in records if 'error' in r})}, 'aborted': stop.is_set()}
+            summary = {'mode': 'execute', 'planned_calls': len(jobs), 'attempted_calls': len(records),
+                       'dispatched_calls': sum(r.get('dispatched') is True for r in records),
+                       'successful_calls': sum(r['status'] == 'ok' for r in records),
+                       'unknown_usage_attempts': sum(r.get('dispatched') is True and 'usage' not in r for r in records),
+                       'reserved_usd': str(len(records) * pilot.RESERVATION),
+                       'estimated_known_usd': str(sum((Decimal(r.get('estimated_usd', '0')) for r in records), Decimal(0))),
+                       'failure_counts': {e: sum(r.get('error') == e for r in records) for e in sorted({r['error'] for r in records if 'error' in r})},
+                       'aborted': stop.is_set()}
         run.write('summary.json', summary)
         return summary
     finally:

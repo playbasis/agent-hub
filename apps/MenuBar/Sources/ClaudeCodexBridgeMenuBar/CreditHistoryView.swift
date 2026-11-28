@@ -91,8 +91,10 @@ struct CreditHistoryView: View {
                 if let snapshot = history.snapshot {
                     historyContent(snapshot)
                 } else {
-                    HubEmptyState(icon: "clock.arrow.circlepath", title: history.loading ? "Reading saved credit observations…" : "No credit history loaded",
-                        message: "History starts with real provider readings. Nothing is filled in for earlier hours.")
+                    if history.loading {
+                        HubEmptyState(icon: "clock.arrow.circlepath", title: "Reading saved credit observations…",
+                            message: "History starts with real provider readings. Nothing is filled in for earlier hours.")
+                    } else { noReadingsState }
                 }
                 if let error = history.error { Text(error).font(BridgeFont.caption).foregroundStyle(BridgeTheme.warning) }
                 if let exportError { Text(exportError).font(BridgeFont.caption).foregroundStyle(BridgeTheme.warning) }
@@ -155,8 +157,7 @@ struct CreditHistoryView: View {
                 Text("Stored history is not being used to draw financial trends. The original file has not been rewritten.")
                     .font(BridgeFont.caption).foregroundStyle(BridgeTheme.warning)
             } else if snapshot.history.balancePoints.isEmpty {
-                HubEmptyState(icon: "chart.xyaxis.line", title: "Collecting your first readings",
-                    message: "Keep a credit view visible to sample every two minutes. A forecast needs at least ten minutes of sufficiently complete readings.")
+                noReadingsState
             } else {
                 ViewThatFits(in: .horizontal) {
                     HStack(alignment: .top, spacing: 14) { balanceChart(snapshot.history).frame(minWidth: 330); rateChart(snapshot.history).frame(minWidth: 330) }
@@ -440,6 +441,17 @@ struct CreditHistoryView: View {
         }
     }
 
+    /// One empty state for "nothing to chart yet": link Codex first, otherwise wait for readings.
+    private var noReadingsState: some View {
+        let linked = model.accounts.status(.codex)?.linked == true
+        return HubEmptyState(icon: "chart.xyaxis.line",
+            title: linked ? "Collecting readings" : "Link Codex to see balance history",
+            message: linked ? "Keep this page open; the first chart appears after a few readings."
+                            : "History is built from the credit balance Codex reports. Nothing is filled in for earlier hours.",
+            actionTitle: linked ? nil : "Open Plans & limits",
+            action: linked ? nil : { model.openPage(.accounts) })
+    }
+
     private var methodSection: some View {
         DisclosureGroup(isExpanded: $methodology) {
             VStack(alignment: .leading, spacing: 8) {
@@ -451,7 +463,12 @@ struct CreditHistoryView: View {
                     Text("History integrity: \(snapshot.history.completeness.integrityVerified ? "verified" : "not verified") · \(snapshot.history.completeness.retainedRecordCount) retained readings · selected stream \(snapshot.history.records.count) readings")
                 }
             }.font(BridgeFont.caption).foregroundStyle(BridgeTheme.textSecondary).fixedSize(horizontal: false, vertical: true).padding(.top, 8)
-        } label: { Text("How these figures are measured").font(BridgeFont.secondaryMedium) }
+        } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("How these numbers are made").font(BridgeFont.secondaryMedium)
+                Text("Reported (from Codex) · Measured (on this Mac) · Estimated (calculated)").font(BridgeFont.caption).foregroundStyle(BridgeTheme.textSecondary)
+            }
+        }
         .bridgeCard(padding: 16)
     }
     private func exportHistory() {

@@ -79,6 +79,8 @@ final class ShippedCodeReportTests: XCTestCase {
         let totals = result.totals
         XCTAssertEqual(totals.commits, 4)
         XCTAssertEqual(totals.linkedCommits, 3)
+        XCTAssertEqual(totals.strongLinkedCommits, 2, "c1 by co-author and c2 by files; c3 only by timing")
+        XCTAssertEqual(result.projects.reduce(0) { $0 + $1.strongLinkedCommits }, 2)
         XCTAssertEqual(totals.lines.additions, 452)
         XCTAssertEqual(totals.lines.deletions, 215)
         XCTAssertEqual(totals.generatedLines.total, 500)
@@ -187,6 +189,60 @@ final class ContextFileHistoryTests: XCTestCase {
         XCTAssertEqual(changes[2].commitID, "older222")
         XCTAssertEqual(changes[0].validUntil, now.addingTimeInterval(7_200))
         XCTAssertEqual(changes[1].validUntil, changes[0].date)
+    }
+
+    func testPackagedEpochModifiedDateIsFirstSeenNotAnEditDate() throws {
+        let history = ContextFileHistory(url: nil)
+        let epoch = Date(timeIntervalSince1970: 0)
+        history.observe(path: "/p/SKILL.md", data: Data("a\nb\n".utf8), modifiedAt: epoch, now: now)
+        let record = try XCTUnwrap(history.records(for: ["/p/SKILL.md"])["/p/SKILL.md"])
+        XCTAssertEqual(record.versions[0].editDateKnown, false)
+        XCTAssertEqual(record.versions[0].changedAt, now, "No epoch is stored for new observations")
+        let changes = ContextFileTimeline.changes(path: "/p/SKILL.md", record: record, repositories: [], now: now.addingTimeInterval(60))
+        XCTAssertEqual(changes.map(\.date), [now])
+        XCTAssertFalse(changes[0].editDateKnown)
+        XCTAssertTrue(changes[0].isFirstSeen)
+        XCTAssertEqual(changes[0].usageFrom, .distantPast, "Loads before the first sighting stay with the only version known")
+    }
+
+    func testArchivedEpochVersionDegradesToFirstSeenAndKeepsLoadAttribution() throws {
+        let epoch = Date(timeIntervalSince1970: 0)
+        let first = ContextFileVersion(fingerprint: "f1", changedAt: epoch, firstSeen: now, bytes: 10, lines: 2, added: nil, removed: nil)
+        let second = ContextFileVersion(fingerprint: "f2", changedAt: epoch, firstSeen: now.addingTimeInterval(3_600), bytes: 12, lines: 3, added: 1, removed: 0)
+        let record = ContextFileRecord(path: "/p/SKILL.md", versions: [first, second], lineHashes: [])
+        XCTAssertNil(first.editDateKnown, "Archives written before the flag have none")
+        let changes = ContextFileTimeline.changes(path: "/p/SKILL.md", record: record, repositories: [], now: now.addingTimeInterval(7_200))
+        XCTAssertEqual(changes.map(\.version), [2, 1])
+        XCTAssertEqual(changes.map(\.date), [now.addingTimeInterval(3_600), now])
+        XCTAssertEqual(changes.map(\.editDateKnown), [false, false])
+        XCTAssertEqual(changes[1].usageFrom, .distantPast)
+        XCTAssertNil(changes[0].usageFrom, "A later version owns usage from when it was first seen")
+        XCTAssertEqual(changes[1].validUntil, changes[0].date)
+        let old = try JSONDecoder().decode(ContextFileVersion.self, from: Data(#"{"fingerprint":"f","changedAt":-978307200,"firstSeen":0,"bytes":1,"lines":1}"#.utf8))
+        XCTAssertNil(old.editDateKnown)
+        XCTAssertFalse(old.hasKnownEditDate)
+    }
+
+    func testEditDatePlausibilityHandlesOlderFutureAndMissingDates() throws {
+        let history = ContextFileHistory(url: nil)
+        let old = Date(timeIntervalSince1970: 1_400_000_000)
+        history.observe(path: "/old", data: Data("a\n".utf8), modifiedAt: old, now: now)
+        history.observe(path: "/dos", data: Data("a\n".utf8), modifiedAt: Date(timeIntervalSince1970: 315_532_800), now: now)
+        history.observe(path: "/skew", data: Data("a\n".utf8), modifiedAt: now.addingTimeInterval(3_600), now: now)
+        history.observe(path: "/future", data: Data("a\n".utf8), modifiedAt: now.addingTimeInterval(86_400 * 30), now: now)
+        history.observe(path: "/missing", data: Data("a\n".utf8), modifiedAt: nil, now: now)
+        let records = history.records(for: ["/old", "/dos", "/skew", "/future", "/missing"])
+        XCTAssertEqual(records["/old"]?.current?.changedAt, old, "A real older date is kept")
+        XCTAssertEqual(records["/old"]?.current?.editDateKnown, true)
+        XCTAssertEqual(records["/skew"]?.current?.changedAt, now.addingTimeInterval(3_600), "A little clock skew is tolerated")
+        for path in ["/dos", "/future", "/missing"] {
+            XCTAssertEqual(records[path]?.current?.editDateKnown, false, path)
+            XCTAssertEqual(records[path]?.current?.changedAt, now, path)
+        }
+        let changes = ContextFileTimeline.changes(path: "/old", record: records["/old"], repositories: [], now: now)
+        XCTAssertTrue(changes[0].editDateKnown)
+        XCTAssertNil(changes[0].usageFrom)
+        XCTAssertEqual(changes[0].date, old)
     }
 
     func testCatalogReadersRecordVersionsOnlyWhenGivenAHistory() async throws {

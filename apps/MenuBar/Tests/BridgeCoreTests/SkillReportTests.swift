@@ -157,6 +157,28 @@ final class SkillCollectorTests: XCTestCase {
         XCTAssertEqual(byKey["deploy"]?.first?.scope, .project)
         XCTAssertEqual(byKey["deploy"]?.first?.owner, project.path)
     }
+
+    func testCatalogTreatsPackagedEpochAndFutureFileTimesAsUnknownButKeepsRealOnes() async throws {
+        func skill(_ path: String, modified: Date) throws {
+            let url = root.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try "---\nname: demo\ndescription: d\n---\nbody".write(to: url, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: url.path)
+        }
+        let real = now.addingTimeInterval(-90 * 86_400)
+        try skill(".claude/skills/packaged/SKILL.md", modified: Date(timeIntervalSince1970: 0))
+        try skill(".claude/skills/future/SKILL.md", modified: now.addingTimeInterval(30 * 86_400))
+        try skill(".claude/skills/real/SKILL.md", modified: real)
+        let history = ContextFileHistory(url: nil)
+        let catalog = await SkillCatalogReader(home: root, history: history).catalog(projects: [], now: now)
+        let byKey = Dictionary(uniqueKeysWithValues: catalog.skills.map { ($0.key, $0) })
+        XCTAssertNil(byKey["packaged"]?.modifiedAt)
+        XCTAssertNil(byKey["future"]?.modifiedAt)
+        XCTAssertEqual(try XCTUnwrap(byKey["real"]?.modifiedAt).timeIntervalSince1970, real.timeIntervalSince1970, accuracy: 1)
+        let records = history.records(for: catalog.skills.map(\.path))
+        XCTAssertEqual(records[try XCTUnwrap(byKey["packaged"]).path]?.current?.editDateKnown, false)
+        XCTAssertEqual(records[try XCTUnwrap(byKey["real"]).path]?.current?.editDateKnown, true)
+    }
 }
 
 final class SkillReportTests: XCTestCase {
@@ -226,6 +248,36 @@ final class SkillReportTests: XCTestCase {
         XCTAssertTrue(kinds.contains(.skillDrift))
         XCTAssertLessThanOrEqual(kinds.count, 4)
         XCTAssertEqual(report.insights.first?.skillKey, "release")
+    }
+
+    func testEpochModifiedDateStaysUnknownAndKeepsRealLoads() throws {
+        let epoch = installed("packaged", .codex, scope: .plugin, modified: Date(timeIntervalSince1970: 0))
+        XCTAssertNil(epoch.modifiedAt, "A packaged epoch time is not an edit date")
+        XCTAssertNil(installed("dos", .codex, scope: .plugin, modified: Date(timeIntervalSince1970: 315_532_800)).modifiedAt)
+        let real = Date(timeIntervalSince1970: 1_400_000_000)
+        XCTAssertEqual(installed("older", .codex, modified: real).modifiedAt, real, "A plausible older date is real")
+
+        let catalog = SkillCatalog(skills: [epoch, installed("older", .codex, modified: real)], scannedAt: now)
+        let sessions = [session("codex:a", .codex, loads: [("packaged", -7_200), ("packaged", -3_600)])]
+        let report = SkillReport.build(.init(sessions: sessions, catalog: catalog, from: now.addingTimeInterval(-7 * 86_400), to: now))
+        let row = try XCTUnwrap(report.rows.first { $0.id == "packaged" })
+        XCTAssertNil(row.editedAt)
+        XCTAssertEqual(row.loads, 2)
+        XCTAssertEqual(row.lastUsed, now.addingTimeInterval(-3_600))
+        XCTAssertEqual(row.firstUsed, now.addingTimeInterval(-7_200))
+        XCTAssertFalse(report.insights.map(\.highlight.kind).contains(.skillEdited), "No edit evidence, so no recent-edit insight")
+        XCTAssertEqual(report.rows.first { $0.id == "older" }?.editedAt, real)
+    }
+
+    func testDriftDoesNotNameTheNewerCopyWithoutEditDates() throws {
+        let catalog = SkillCatalog(skills: [
+            installed("bridge", .claude, fingerprint: "c1", modified: Date(timeIntervalSince1970: 0)),
+            installed("bridge", .codex, fingerprint: "x2", modified: Date(timeIntervalSince1970: 0)),
+        ], scannedAt: now)
+        let sessions = [session("codex:a", .codex, loads: [("bridge", -3_600)])]
+        let report = SkillReport.build(.init(sessions: sessions, catalog: catalog, from: now.addingTimeInterval(-7 * 86_400), to: now))
+        let drift = try XCTUnwrap(report.insights.first { $0.highlight.kind == .skillDrift })
+        XCTAssertEqual(drift.highlight.detail, "Edit dates unavailable")
     }
 
     func testProviderAndProjectFiltersApplyToTheCatalog() {

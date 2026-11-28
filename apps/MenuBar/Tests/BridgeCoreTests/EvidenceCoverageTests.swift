@@ -26,4 +26,15 @@ final class EvidenceCoverageTests: XCTestCase {
         XCTAssertEqual(EvidenceCoverage.noCommitsHeadline(scanAt: now.addingTimeInterval(-3_600), now: now, period: "the last 7 days"), "No commits found in the last 7 days")
         XCTAssertEqual(EvidenceCoverage.delivery(scanAt: now.addingTimeInterval(-86_400), now: now), .current(scannedAt: now.addingTimeInterval(-86_400)), "Exactly a day is still current")
     }
+
+    func testOpenedEmptyAndUnfinishedEvidenceAreNotTheUnopenedState() {
+        let empty = EvidenceCoverage.tools(success: 0, failed: 0, unknown: 0, interrupted: 0, inspectedTurns: 2, totalTurns: 5)
+        XCTAssertEqual(empty.headline, "No tools recorded in opened turns")
+        XCTAssertTrue(empty.detail.contains("2 of 5 turns"))
+        let unfinished = EvidenceCoverage.tools(success: 0, failed: 0, unknown: 1, interrupted: 2, inspectedTurns: 2, totalTurns: 5)
+        XCTAssertEqual(unfinished.headline, "No finished tool results recorded")
+        XCTAssertTrue(unfinished.detail.contains("3 without a result"))
+        let failed = EvidenceCoverage.tools(success: 0, failed: 1, unknown: 0, interrupted: 0, inspectedTurns: 1, totalTurns: 5)
+        XCTAssertEqual(failed.headline, "1 failed")
+    }
 }

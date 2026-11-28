@@ -101,6 +101,7 @@ public enum ProcessRunner {
         stdin: String,
         timeoutSeconds: Int,
         maximumOutputCharacters: Int,
+        inheritedEnvironment: [String: String] = ProcessInfo.processInfo.environment,
         environment: [String: String] = [:],
         onOutputLine: (@Sendable (String) async -> Void)? = nil
     ) async throws -> ProcessOutput {
@@ -112,6 +113,7 @@ public enum ProcessRunner {
         process.environment = SubprocessEnvironment.make(
             executable: executableURL,
             currentDirectory: currentDirectory,
+            inherited: inheritedEnvironment,
             overrides: environment
         )
 

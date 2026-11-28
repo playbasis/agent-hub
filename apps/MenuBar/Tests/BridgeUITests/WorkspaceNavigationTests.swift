@@ -61,7 +61,7 @@ final class WorkspaceNavigationTests: XCTestCase {
         model.openProviderProof(); XCTAssertEqual(controller.page, .providerProof)
         model.openPage(.settings); XCTAssertEqual(controller.page, .settings)
         model.openPage(.accounts); XCTAssertEqual(controller.page, .accounts)
-        model.openActivityReports(); XCTAssertEqual(controller.page, .overview)
+        model.openActivityReports(); XCTAssertEqual(controller.page, .today, "The reports open on Today, the menu bar preview's page")
         XCTAssertEqual(controller.windowCreationCount, 1)
     }
 

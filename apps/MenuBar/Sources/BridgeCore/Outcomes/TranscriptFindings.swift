@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 /// A pattern worth a second look in how a session went, with the events it
 /// rests on and what was observed around it. It states what the records show
@@ -65,11 +66,21 @@ public struct CheckSummary: Codable, Equatable, Identifiable, Sendable {
 }
 
 /// What was learned from one transcript, and how much of it was read.
+/// A file a session changed and when: a path and a time, never the change itself.
+public struct TranscriptEdit: Equatable, Sendable {
+    public var at: Date
+    /// Relative to the session's folder when it lies inside it.
+    public var file: String
+    public init(at: Date, file: String) { self.at = at; self.file = file }
+}
+
 public struct TranscriptAnalysis: Equatable, Sendable {
     public var sessionID: String
     public var findings: [SessionFinding]
     public var checks: [CheckSummary] = []
     public var context: ContextProfile? = nil
+    /// Every file change the transcript shows (editor tools, shell edits, patches), newest 3,000.
+    public var edits: [TranscriptEdit] = []
     public var checkRuns: Int
     public var failedCheckRuns: Int
     public var compactions: Int
@@ -307,16 +318,35 @@ public enum TranscriptFindings {
     private static func analyze(events: [Event], sessionID: String, tokensByMessage: [String: (at: Date, tokens: Int)], partial: Bool, contexts: [ContextPoint] = []) -> TranscriptAnalysis {
         // Pair each check with its result.
         struct Run { var key: String; var id: String; var at: Date; var failed: Bool?; var resultAt: Date?; var inputs: String }
-        var runs: [Run] = []
-        var index: [String: Int] = [:]
+        var byID: [String: Run] = [:]
+        var conflictingCalls = Set<String>(), conflictingResults = Set<String>()
         for event in events {
-            switch event.kind {
-            case .check(let key, let id, let inputs): index[id] = runs.count; runs.append(Run(key: key, id: id, at: event.at, failed: nil, resultAt: nil, inputs: inputs))
-            case .checkResult(let id, let verdict):
-                // A run whose output says neither is left out: unknown is not a pass.
-                if let i = index[id] { runs[i].resultAt = event.at; if verdict != .unknown { runs[i].failed = verdict == .failed } }
-            default: break
+            guard case .check(let key, let id, let inputs) = event.kind else { continue }
+            if let earlier = byID[id] {
+                if earlier.key != key || earlier.inputs != inputs { conflictingCalls.insert(id) }
+            } else {
+                byID[id] = Run(key: key, id: id, at: event.at, failed: nil, resultAt: nil, inputs: inputs)
             }
+        }
+        for event in events {
+            guard case .checkResult(let id, let verdict) = event.kind,
+                  !conflictingCalls.contains(id), !conflictingResults.contains(id),
+                  var run = byID[id], event.at >= run.at else { continue }
+            let failed: Bool? = verdict == .unknown ? nil : verdict == .failed
+            if run.resultAt == nil {
+                run.resultAt = event.at
+                run.failed = failed
+            } else if run.failed != failed {
+                // Repeated identical records are one check. Conflicting
+                // copies cannot be settled by whichever one arrived last.
+                conflictingResults.insert(id)
+                run.failed = nil
+                run.resultAt = nil
+            }
+            byID[id] = run
+        }
+        let runs = byID.values.filter { !conflictingCalls.contains($0.id) }.sorted {
+            $0.at == $1.at ? $0.id < $1.id : $0.at < $1.at
         }
         let resolved = runs.filter { $0.failed != nil }
         let summaries = Dictionary(grouping: runs, by: \.key).map { key, group -> CheckSummary in
@@ -334,18 +364,19 @@ public enum TranscriptFindings {
 
         // A check changed between its failure and its pass.
         for key in Set(resolved.map(\.key)).sorted() {
-            let mine = resolved.filter { $0.key == key }
+            let mine = runs.filter { $0.key == key }
             // A file check matches edits to its own file; a command check (`make check`,
             // `npm test`) matches edits to any check file, since it runs them.
             let file = key.hasPrefix("file:") ? String(key.dropFirst(5)) : nil
-            var lastFailure: Run?
+            var lastFailureByInput: [String: Run] = [:]
             var seen = Set<String>()
             for run in mine {
-                if run.failed == true { lastFailure = run; continue }
-                guard let failure = lastFailure, run.failed == false else { continue }
+                if run.failed == true { lastFailureByInput[run.inputs] = run; continue }
+                guard let failure = lastFailureByInput.removeValue(forKey: run.inputs),
+                      run.failed == false, let failedAt = failure.resultAt, failedAt < run.at else { continue }
                 let edits = events.compactMap { event -> (at: Date, numbers: [SessionFinding.NumberChange], id: String, file: String)? in
-                        guard case .edit(let editedFile, let isCheck, let numbers, let id) = event.kind, isCheck, event.at > failure.at, event.at < run.at else { return nil }
-                    if let file, editedFile != file, (editedFile as NSString).lastPathComponent != (file as NSString).lastPathComponent { return nil }
+                    guard case .edit(let editedFile, let isCheck, let numbers, let id) = event.kind, isCheck, event.at > failedAt, event.at < run.at else { return nil }
+                    if let file, editedFile != file { return nil }
                     return (event.at, numbers, id, editedFile)
                 }
                 let numbers = edits.flatMap(\.numbers)
@@ -368,15 +399,13 @@ public enum TranscriptFindings {
                                                               SessionFinding.Ref(sessionID: sessionID, recordID: edits[0].id, at: edits[0].at, note: "check edited"),
                                                               SessionFinding.Ref(sessionID: sessionID, recordID: run.id, at: run.at, note: "passed")]))
                 }
-                // Any pass ends the failure it could be compared with.
-                lastFailure = nil
             }
         }
 
         // The same check failing again and again with nothing changed.
         let edits = events.compactMap { event -> Date? in if case .edit = event.kind { return event.at } else { return nil } }
         for key in Set(resolved.map(\.key)).sorted() {
-            let mine = resolved.filter { $0.key == key }
+            let mine = runs.filter { $0.key == key }
             var streak: [Run] = []
             func close() {
                 if streak.count >= minimumRepeats, let first = streak.first, let last = streak.last {
@@ -413,10 +442,12 @@ public enum TranscriptFindings {
             let again = after.filter { before.contains($0.file) }
             let distinct = Set(again.map(\.file))
             guard distinct.count >= 3 else { continue }
-            let names = distinct.map { ($0 as NSString).lastPathComponent }.sorted().prefix(5).joined(separator: ", ")
+            // Files in different folders can share a name (SKILL.md); name each once, with a count.
+            let byName = Dictionary(distinct.map { (($0 as NSString).lastPathComponent, 1) }, uniquingKeysWith: +)
+            let names = byName.keys.sorted().prefix(5).map { byName[$0]! > 1 ? "\($0) ×\(byName[$0]!)" : $0 }.joined(separator: ", ")
             let usage = between(compactedAt, again.last?.at ?? compactedAt)
             findings.append(SessionFinding(id: "\(sessionID)|reread|\(stamp.string(from: compactedAt))", kind: .rereadAfterCompaction, sessionID: sessionID, at: compactedAt,
-                                           subject: "after compaction", summary: "\(distinct.count) of \(Set(after.map(\.file)).count) files read in the next 45 minutes had been read before the compaction (\(names)\(distinct.count > 5 ? " and more" : ""))",
+                                           subject: "after compaction", summary: "\(distinct.count) of \(Set(after.map(\.file)).count) files read in the next 45 minutes had been read before the compaction (\(names)\(byName.count > 5 ? " and more" : ""))",
                                            numberChanges: [], count: distinct.count, elapsedSeconds: nil, modelRequests: usage.requests, tokens: usage.tokens,
                                            evidence: [SessionFinding.Ref(sessionID: sessionID, recordID: nil, at: compactedAt, note: "context compacted")]))
         }
@@ -424,6 +455,12 @@ public enum TranscriptFindings {
         var analysis = TranscriptAnalysis(sessionID: sessionID, findings: findings, checks: summaries, checkRuns: runs.count, failedCheckRuns: resolved.filter { $0.failed == true }.count,
                                   compactions: compactions.count, isPartial: partial)
         analysis.context = ContextForensics.profile(sessionID: sessionID, requests: contexts, compactions: compactions)
+        var seenEdits = Set<String>()
+        let allEdits = events.compactMap { event -> TranscriptEdit? in
+            guard case .edit(let file, _, _, _) = event.kind, !file.isEmpty, seenEdits.insert("\(event.at.timeIntervalSince1970)|\(file)").inserted else { return nil }
+            return TranscriptEdit(at: event.at, file: file)
+        }
+        analysis.edits = Array(allEdits.suffix(3_000))
         return analysis
     }
 
@@ -431,9 +468,10 @@ public enum TranscriptFindings {
 
     /// What identifies a check across runs: the script it runs, or the package script / make target.
     /// The exact way a check was run, so runs with different filters or arguments
-    /// are never treated as the same input. Kept in memory only.
+    /// are never treated as the same input. Hash the entire invocation, not the
+    /// first few characters or whitespace-normalized quoted parameters.
     static func checkInputs(_ command: String) -> String {
-        ShellEdits.splitHeredocs(command).script.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(600).description
+        SHA256.hash(data: Data(command.utf8)).description
     }
 
     static func checkKey(_ command: String, verifiers: ProjectVerifiers) -> String? {
@@ -454,7 +492,7 @@ public enum TranscriptFindings {
     }
 
     static func relativePath(_ path: String, project: String?) -> String {
-        guard let project, path.hasPrefix(project + "/") else { return path.hasPrefix("/") ? (path as NSString).lastPathComponent : path }
+        guard let project, path.hasPrefix(project + "/") else { return path }
         return String(path.dropFirst(project.count + 1)).lowercased()
     }
 

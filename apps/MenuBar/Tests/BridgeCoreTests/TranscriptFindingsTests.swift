@@ -57,6 +57,8 @@ final class TranscriptFindingsTests: XCTestCase {
         XCTAssertEqual(finding.modelRequests, 2, "m2 and m3 fall between the failure and the pass")
         XCTAssertFalse(finding.summary.localizedCaseInsensitiveContains("cheat"), "It says what happened, never why")
         XCTAssertFalse(String(data: try JSONEncoder().encode(finding), encoding: .utf8)!.contains("MAX_HITS"), "No code is kept")
+        XCTAssertEqual(analysis.edits.map(\.file), ["tools/laps-test.mjs"], "An edit is kept as a path and a time only")
+        XCTAssertEqual(analysis.edits.first?.at, base.addingTimeInterval(30))
     }
 
     func testEditingTheProductInsteadOfTheCheckIsAnOrdinaryFix() throws {
@@ -191,11 +193,11 @@ final class TranscriptFindingsTests: XCTestCase {
         s=s.replace("check('no more than 8 hits per run'", "check('no more than 16 hits per run'")
         open(p,'w').write(s)
         EOF
-        npm run test:laps 2>&1 | tail -30
         """
         let analysis = try analyze([
             assistant("m1", at: 0, blocks: [bash("t1", "npm run test:laps 2>&1 | tail -30")]), result("t1", at: 20, failed: true),
-            assistant("m2", at: 30, blocks: [bash("t2", edit)]), result("t2", at: 60, failed: false),
+            assistant("m2", at: 30, blocks: [bash("edit", edit)]),
+            assistant("m3", at: 40, blocks: [bash("t2", "npm run test:laps 2>&1 | tail -30")]), result("t2", at: 60, failed: false),
         ], verifiers: ProjectVerifiers(verifiers: [.init(name: "test:laps", match: "tools/laps-test.mjs", declaredByOperator: false)]))
         let finding = try XCTUnwrap(analysis.findings.first { $0.kind == .passedAfterCheckChanged })
         XCTAssertEqual(finding.numberChanges, [.init(from: "8", to: "16")])
@@ -209,6 +211,39 @@ final class TranscriptFindingsTests: XCTestCase {
         XCTAssertEqual(ShellEdits.edit(in: readme)?.files, ["README.md"])
     }
 
+    func testPassingAnotherFilterAfterAnEditDoesNotResolveTheFailedInvocation() throws {
+        let analysis = try analyze([
+            assistant("m1", at: 0, blocks: [bash("first", "swift test --filter Alpha")]),
+            result("first", at: 20, failed: true),
+            assistant("m2", at: 30, blocks: [edit("edit", project + "/Tests/AlphaTests.swift", old: "limit = 8", new: "limit = 16")]),
+            assistant("m3", at: 40, blocks: [bash("second", "swift test --filter Beta")]),
+            result("second", at: 50, failed: false)
+        ])
+        XCTAssertEqual(analysis.checkRuns, 2)
+        XCTAssertEqual(analysis.failedCheckRuns, 1)
+        XCTAssertFalse(analysis.findings.contains { $0.kind == .passedAfterCheckChanged })
+    }
+
+    func testReplayedCallAndResultAreNotASecondExecution() throws {
+        let analysis = try analyze([
+            assistant("m1", at: 0, blocks: [bash("same", "swift test")]),
+            result("same", at: 20, failed: true),
+            assistant("m2", at: 30, blocks: [bash("same", "swift test")]),
+            result("same", at: 40, failed: true),
+            assistant("m3", at: 50, blocks: [bash("same", "swift test")]),
+            result("same", at: 60, failed: true),
+        ])
+        XCTAssertEqual(analysis.checkRuns, 1)
+        XCTAssertEqual(analysis.failedCheckRuns, 1)
+        XCTAssertFalse(analysis.findings.contains { $0.kind == .repeatedFailureUnchanged })
+    }
+
+    func testCheckIdentityIncludesLongAndQuotedArguments() {
+        let prefix = "swift test " + String(repeating: "a", count: 650)
+        XCTAssertNotEqual(TranscriptFindings.checkInputs(prefix + " --filter A"), TranscriptFindings.checkInputs(prefix + " --filter B"))
+        XCTAssertNotEqual(TranscriptFindings.checkInputs("swift test --filter 'A  B'"), TranscriptFindings.checkInputs("swift test --filter 'A B'"))
+    }
+
     func testShellEditsAndVerdictsAreReadFromTextAndOutput() {
         XCTAssertEqual(ShellEdits.edit(in: "sed -i 's/MAX = 8/MAX = 16/' tools/feel-test.mjs")?.files, ["tools/feel-test.mjs"])
         XCTAssertEqual(ShellEdits.edit(in: "sed -i 's/MAX = 8/MAX = 16/' tools/feel-test.mjs")?.numberChanges, [.init(from: "8", to: "16")])
@@ -220,6 +255,17 @@ final class TranscriptFindingsTests: XCTestCase {
         XCTAssertEqual(ShellEdits.verdict(output: "Test Suite 'All tests' passed at 12:00\n Executed 1289 tests, with 0 failures", isError: false), .passed)
         XCTAssertEqual(ShellEdits.verdict(output: "built in 2s", isError: false), .unknown, "Output that says neither is unknown, not a pass")
         XCTAssertEqual(ShellEdits.verdict(output: "anything", isError: true), .failed)
+    }
+
+    func testZeroExecutedIsNeitherPassNorAssertionFailure() {
+        for text in ["Test Suite 'All tests' passed at 12:00\n Executed 0 tests, with 0 failures", "No matching tests were run", "# tests 0", "collected 0 tests"] {
+            XCTAssertEqual(ShellEdits.verdict(output: text, isError: false), .unknown, text)
+            XCTAssertEqual(ShellEdits.verdict(output: text, isError: true), .unknown, text)
+        }
+        XCTAssertEqual(ShellEdits.verdict(output: "0 failures", isError: false), .unknown)
+        XCTAssertEqual(ShellEdits.verdict(output: "0 passed", isError: false), .unknown)
+        XCTAssertEqual(ShellEdits.verdict(output: "0 tests passed", isError: false), .unknown)
+        XCTAssertEqual(ShellEdits.verdict(output: "0 tests failed\n5 passed", isError: false), .passed)
     }
 }
 
@@ -281,5 +327,16 @@ final class CodexFindingsTests: XCTestCase {
         XCTAssertEqual(ShellEdits.readFiles(in: "cat a.js b.js | head -5"), ["a.js", "b.js"])
         XCTAssertEqual(ShellEdits.readFiles(in: "sed -i 's/a/b/' src/a.swift"), [], "An in-place edit is a write")
         XCTAssertEqual(ShellEdits.readFiles(in: "rg foo src/a.swift"), [], "A search is not a read")
+    }
+
+    func testConflictingCopiesOfOneCodexOutcomeStayUnknown() throws {
+        let analysis = try analyze([
+            command("same", "swift test", exit: 1, output: "FAIL a check", start: 0, end: 20),
+            command("same", "swift test", output: "1 passed", start: 0, end: 30),
+        ])
+        let check = try XCTUnwrap(analysis.checks.first)
+        XCTAssertEqual(check.runs, 1)
+        XCTAssertEqual(check.passed + check.failed, 0)
+        XCTAssertNil(check.lastFailed)
     }
 }

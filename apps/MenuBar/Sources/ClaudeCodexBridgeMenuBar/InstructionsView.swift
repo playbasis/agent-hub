@@ -893,7 +893,7 @@ private struct InstructionDetailPanel: View {
         let end = change.validUntil ?? to
         return starts.filter { session in
             let reads = session.provider == .claude ? claude.contains(change.path) : (session.provider == .codex && codex.contains(change.path))
-            return reads && session.createdAt >= change.date && session.createdAt < end
+            return reads && session.createdAt >= (change.usageFrom ?? change.date) && session.createdAt < end
         }.count
     }
 

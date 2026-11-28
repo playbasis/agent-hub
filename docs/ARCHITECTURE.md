@@ -100,3 +100,15 @@ from Swift into native arm64 Mach-O executables. No Python runtime or
 third-party web server is bundled. The JSON event/status contracts remain
 language-neutral, so a Rust daemon can be introduced later if cross-platform
 support or CPU-heavy processing justifies a second process boundary.
+
+## Navigation
+
+The sidebar lists four jobs (`BridgeDestination.primary`: Today, Projects,
+Activity, Usage), then optional tools (Team Chat, GLM Chat), with Settings and
+Diagnostics above the status line. A destination with more than one page shows
+them as tabs under the page title, and its row returns to the tab last used.
+Every page, page ID and saved page name is unchanged by the grouping, so deep
+links and restored selections still land where they did; an unknown or missing
+saved page opens Today. Cmd-1 to Cmd-9 keep the pages they had before the
+regrouping (`BridgePage.numberedShortcuts`); each tab's tooltip shows its
+shortcut.

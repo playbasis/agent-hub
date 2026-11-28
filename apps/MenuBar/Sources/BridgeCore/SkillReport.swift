@@ -351,12 +351,12 @@ public enum SkillReport {
         if let drift = rows.filter(\.copiesDiffer).max(by: { $0.loads < $1.loads }) {
             let claude = drift.copies.filter { $0.provider == .claude && $0.scope.isOwned }.compactMap(\.modifiedAt).max()
             let codex = drift.copies.filter { $0.provider == .codex && $0.scope.isOwned }.compactMap(\.modifiedAt).max()
-            let newer = (claude ?? .distantPast) > (codex ?? .distantPast) ? "Claude" : "Codex"
+            let newer: String? = zip2(claude, codex).flatMap { $0 == $1 ? nil : $0 > $1 ? "Claude" : "Codex" }
             results.append(Insight(highlight: ActivityHighlight(
                 kind: .skillDrift, tone: .warning, symbol: "arrow.triangle.branch",
                 value: "2 versions",
                 title: "\(drift.name) differs between Claude and Codex",
-                detail: "The \(newer) copy was edited more recently",
+                detail: newer.map { "The \($0) copy was edited more recently" } ?? "Edit dates unavailable",
                 note: "The SKILL.md files installed for each agent have different contents, so the two agents follow different instructions."),
                 skillKey: drift.id))
         }

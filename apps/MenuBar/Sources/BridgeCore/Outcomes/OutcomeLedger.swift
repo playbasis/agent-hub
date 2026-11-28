@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// How far a claim has been shown to hold, from "someone said so" to "the
@@ -208,13 +209,65 @@ public struct ClaimStatus: Equatable, Sendable {
     /// Evidence gathered against an earlier version of the criterion.
     public var staleEvidence: [ClaimEvidence]
     public var changes: [CriterionChange]
+    /// The evidence the rungs were worked out from. Once a verification target
+    /// governs the local check, that is the counted receipts rather than the
+    /// entries in `setAside`.
     public var evidence: [ClaimEvidence]
+    /// What the verification target says the local check proves, and why each result does or doesn't count.
+    public var verification: VerificationAssessment = .none
+    /// Your own local-check entries and acceptances that no longer decide the
+    /// local check because a target governs it. Kept whole for reading.
+    public var setAside: [ClaimEvidence] = []
 
     public var hasFailure: Bool { rungs.values.contains { if case .failed = $0 { return true } else { return false } } }
+
+    /// The claim alone is not evidence. The highest rung can also be capped
+    /// below a failure at a rung that never had a pass of its own.
+    public var hasStandingPass: Bool {
+        rungs.contains { rung, state in
+            guard rung > .claimed, rung <= highest, case .passed = state else { return false }
+            return true
+        }
+    }
 }
 
 public enum OutcomeDerivation {
-    public static func status(claim: OutcomeClaim, evidence: [ClaimEvidence], changes: [CriterionChange]) -> ClaimStatus {
+    /// The claim as it stood at a past moment, from the ledger's own history: only the
+    /// evidence, criterion changes, verification targets (by when they were selected) and
+    /// receipts (by when they were recorded, never by when the producer says they ran)
+    /// dated by then, with the criterion and version in force then. Nil if the claim didn't
+    /// exist yet. Nothing recorded later leaks in, so an earlier call is never made to look
+    /// obvious by what came after.
+    public static func status(claim: OutcomeClaim, evidence: [ClaimEvidence], changes: [CriterionChange],
+                              targets: [VerificationTarget] = [], receipts: [VerificationReceipt] = [], asOf: Date) -> ClaimStatus? {
+        guard claim.createdAt <= asOf else { return nil }
+        let mine = changes.filter { $0.claimID == claim.id }.sorted { $0.version < $1.version }
+        let applied = mine.filter { $0.at <= asOf }
+        var then = claim
+        then.criterionVersion = applied.last?.version ?? 1
+        then.criterion = applied.last?.criterion ?? mine.first?.previous ?? claim.criterion
+        return status(claim: then, evidence: evidence.filter { $0.at <= asOf }, changes: applied,
+                      targets: targets.filter { $0.createdAt <= asOf }, receipts: receipts.filter { $0.recordedAt <= asOf })
+    }
+
+    public static func status(claim: OutcomeClaim, evidence: [ClaimEvidence], changes: [CriterionChange],
+                              targets: [VerificationTarget] = [], receipts: [VerificationReceipt] = []) -> ClaimStatus {
+        let own = evidence.filter { $0.claimID == claim.id }
+        let assessment = VerificationJudge.assess(claim: claim, targets: targets, receipts: receipts, evidence: own)
+        var effective = own
+        var setAside: [ClaimEvidence] = []
+        if assessment.governsLocalCheck {
+            let ids = Set(assessment.unboundEntries.map(\.id))
+            setAside = own.filter { ids.contains($0.id) }.sorted { ($0.at, $0.id) < ($1.at, $1.id) }
+            effective = own.filter { !ids.contains($0.id) } + VerificationJudge.derivedEvidence(assessment, claim: claim)
+        }
+        var status = derive(claim: claim, evidence: effective, changes: changes)
+        status.verification = assessment
+        status.setAside = setAside
+        return status
+    }
+
+    private static func derive(claim: OutcomeClaim, evidence: [ClaimEvidence], changes: [CriterionChange]) -> ClaimStatus {
         let mine = evidence.filter { $0.claimID == claim.id }.sorted { ($0.at, $0.id) < ($1.at, $1.id) }
         let current = mine.filter { $0.criterionVersion == claim.criterionVersion }
         let stale = mine.filter { $0.criterionVersion != claim.criterionVersion }
@@ -270,8 +323,10 @@ public final class OutcomeLedger: @unchecked Sendable {
         case change(CriterionChange)
         case decision(ProjectDecision)
         case forecast(GoalForecast)
+        case verificationTarget(VerificationTarget)
+        case verificationReceipt(VerificationReceipt)
 
-        private enum CodingKeys: String, CodingKey { case type, claim, evidence, change, decision, forecast }
+        private enum CodingKeys: String, CodingKey { case type, claim, evidence, change, decision, forecast, verificationTarget, verificationReceipt }
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             switch try c.decode(String.self, forKey: .type) {
@@ -280,6 +335,8 @@ public final class OutcomeLedger: @unchecked Sendable {
             case "change": self = .change(try c.decode(CriterionChange.self, forKey: .change))
             case "decision": self = .decision(try c.decode(ProjectDecision.self, forKey: .decision))
             case "forecast": self = .forecast(try c.decode(GoalForecast.self, forKey: .forecast))
+            case "verification_target": self = .verificationTarget(try c.decode(VerificationTarget.self, forKey: .verificationTarget))
+            case "verification_receipt": self = .verificationReceipt(try c.decode(VerificationReceipt.self, forKey: .verificationReceipt))
             default: throw DecodingError.dataCorruptedError(forKey: .type, in: c, debugDescription: "unknown entry")
             }
         }
@@ -291,6 +348,8 @@ public final class OutcomeLedger: @unchecked Sendable {
             case .change(let v): try c.encode("change", forKey: .type); try c.encode(v, forKey: .change)
             case .decision(let v): try c.encode("decision", forKey: .type); try c.encode(v, forKey: .decision)
             case .forecast(let v): try c.encode("forecast", forKey: .type); try c.encode(v, forKey: .forecast)
+            case .verificationTarget(let v): try c.encode("verification_target", forKey: .type); try c.encode(v, forKey: .verificationTarget)
+            case .verificationReceipt(let v): try c.encode("verification_receipt", forKey: .type); try c.encode(v, forKey: .verificationReceipt)
             }
         }
     }
@@ -305,10 +364,16 @@ public final class OutcomeLedger: @unchecked Sendable {
     private var changes: [String: CriterionChange] = [:]
     private var decisionsByID: [String: ProjectDecision] = [:]
     private var forecastsByID: [String: GoalForecast] = [:]
+    private var targetSelections: [VerificationTarget] = []
+    private var receiptsByID: [String: VerificationReceipt] = [:]
     private var entryCount = 0
     private var loaded = false
     private var unreadable = false
     private var skippedLines = 0
+    /// Bytes of the file already applied; later bytes are other writers' appends.
+    private var readOffset: UInt64 = 0
+    /// Bumped whenever the in-memory state changes, so a refresh can tell whether anything did.
+    private var revision = 0
 
     public init(url: URL?) { self.url = url }
 
@@ -317,9 +382,59 @@ public final class OutcomeLedger: @unchecked Sendable {
     public func statuses(project: String? = nil) -> [ClaimStatus] {
         lock.lock(); defer { lock.unlock() }
         loadIfNeeded()
+        // Each claim's derivation filters by its ID; handing it only its own entries keeps this linear.
+        let evidenceByClaim = Dictionary(grouping: evidence.values, by: \.claimID), changesByClaim = Dictionary(grouping: changes.values, by: \.claimID)
+        let targetsByClaim = Dictionary(grouping: targetSelections, by: \.claimID), receiptsByClaim = Dictionary(grouping: receiptsByID.values, by: \.claimID)
         return claims.values.filter { project == nil || $0.project == project }
             .sorted { ($0.createdAt, $0.id) > ($1.createdAt, $1.id) }
-            .map { OutcomeDerivation.status(claim: $0, evidence: Array(evidence.values), changes: Array(changes.values)) }
+            .map { OutcomeDerivation.status(claim: $0, evidence: evidenceByClaim[$0.id] ?? [], changes: changesByClaim[$0.id] ?? [],
+                                            targets: targetsByClaim[$0.id] ?? [], receipts: receiptsByClaim[$0.id] ?? []) }
+    }
+
+    /// Every claim as it stood at `asOf`, from the history alone; claims made later are absent.
+    public func statuses(project: String? = nil, asOf: Date) -> [ClaimStatus] {
+        lock.lock(); defer { lock.unlock() }
+        loadIfNeeded()
+        let evidenceByClaim = Dictionary(grouping: evidence.values, by: \.claimID), changesByClaim = Dictionary(grouping: changes.values, by: \.claimID)
+        let targetsByClaim = Dictionary(grouping: targetSelections, by: \.claimID), receiptsByClaim = Dictionary(grouping: receiptsByID.values, by: \.claimID)
+        return claims.values.filter { project == nil || $0.project == project }
+            .sorted { ($0.createdAt, $0.id) > ($1.createdAt, $1.id) }
+            .compactMap { OutcomeDerivation.status(claim: $0, evidence: evidenceByClaim[$0.id] ?? [], changes: changesByClaim[$0.id] ?? [],
+                                                   targets: targetsByClaim[$0.id] ?? [], receipts: receiptsByClaim[$0.id] ?? [], asOf: asOf) }
+    }
+
+    /// Every dated target selection, oldest first.
+    public func verificationTargets(claimID: String? = nil) -> [VerificationTarget] {
+        lock.lock(); defer { lock.unlock() }
+        loadIfNeeded()
+        return targetSelections.filter { claimID == nil || $0.claimID == claimID }.sorted { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
+    }
+
+    /// Every recorded receipt, in the order it was recorded.
+    public func verificationReceipts(claimID: String? = nil) -> [VerificationReceipt] {
+        lock.lock(); defer { lock.unlock() }
+        loadIfNeeded()
+        return receiptsByID.values.filter { claimID == nil || $0.claimID == claimID }.sorted { ($0.recordedAt, $0.id) < ($1.recordedAt, $1.id) }
+    }
+
+    /// Picks up lines another writer appended (the `bridge verify` command, or a second
+    /// window) without discarding anything already read. A file that was replaced or
+    /// shortened is read again from the start. Returns whether anything changed.
+    @discardableResult
+    public func refreshFromDisk() -> Bool {
+        lock.lock()
+        loadIfNeeded()
+        let before = revision
+        if !unreadable, let url, FileManager.default.fileExists(atPath: url.path), let handle = try? FileHandle(forReadingFrom: url) {
+            _ = flock(handle.fileDescriptor, LOCK_SH)
+            try? syncTail(handle)
+            _ = flock(handle.fileDescriptor, LOCK_UN)
+            try? handle.close()
+        }
+        let changed = revision != before
+        lock.unlock()
+        if changed { NotificationCenter.default.post(name: Self.didChange, object: nil) }
+        return changed
     }
 
     /// Decisions still standing, newest first, or all of them with their replacements.
@@ -349,15 +464,19 @@ public final class OutcomeLedger: @unchecked Sendable {
     public func status(claimID: String) -> ClaimStatus? {
         lock.lock(); defer { lock.unlock() }
         loadIfNeeded()
-        return claims[claimID].map { OutcomeDerivation.status(claim: $0, evidence: Array(evidence.values), changes: Array(changes.values)) }
+        return claims[claimID].map {
+            OutcomeDerivation.status(claim: $0, evidence: Array(evidence.values), changes: Array(changes.values),
+                                     targets: targetSelections, receipts: Array(receiptsByID.values))
+        }
     }
 
     // MARK: Writing
 
     public enum Failure: LocalizedError, Equatable {
-        case full, unknownClaim, empty(String), unreadable, alreadyClosed
+        case full, unknownClaim, empty(String), unreadable, alreadyClosed, invalid(String)
         public var errorDescription: String? {
             switch self {
+            case .invalid(let why): return why
             case .full: return "The outcome ledger is full."
             case .unknownClaim: return "That claim isn't in the ledger."
             case .empty(let what): return "\(what) can't be empty."
@@ -446,42 +565,135 @@ public final class OutcomeLedger: @unchecked Sendable {
         }
     }
 
+    /// Sets what a claim is to be proven against: the build, the environment and the
+    /// named check, with the standard's version and exact words frozen as they are now.
+    /// Choosing the target already in force changes nothing. Choosing another is a new
+    /// dated entry; the earlier one and its results stay in the ledger.
+    @discardableResult
+    public func addVerificationTarget(claimID: String, artifact: String, environment: String, checkName: String, checkIdentity: String,
+                                      note: String? = nil, now: Date = Date()) throws -> VerificationTarget {
+        let artifact = artifact.trimmingCharacters(in: .whitespacesAndNewlines), environment = environment.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = checkName.trimmingCharacters(in: .whitespacesAndNewlines), identity = checkIdentity.trimmingCharacters(in: .whitespacesAndNewlines)
+        let note = note.map { Self.clean($0, 300) }.flatMap { $0.isEmpty ? nil : $0 }
+        guard VerificationFormat.isArtifact(artifact) else {
+            throw Failure.invalid("Name the build as kind:value, such as commit:a1b2c3d or tree:sha256:…, not a word like “latest”.")
+        }
+        guard VerificationFormat.isEnvironment(environment) else { throw Failure.invalid("Name the environment, such as local or staging.") }
+        guard VerificationFormat.isLabel(name, maximum: 120) else { throw Failure.invalid("Give the check a name.") }
+        guard VerificationFormat.isIdentifier(identity) else {
+            throw Failure.invalid("Give the check a stable test identity, such as ProjectOrderTests/testBFinishesAfterAOpens.")
+        }
+        guard VerificationFormat.isPlausible(now) else { throw Failure.invalid("The clock gave a date the ledger can't use.") }
+        return try write { () throws -> (VerificationTarget, [Entry]) in
+            guard let claim = claims[claimID] else { throw Failure.unknownClaim }
+            let subject = VerificationSubject(criterionVersion: claim.criterionVersion, criterionDigest: VerificationFormat.criterionDigest(claim.criterion),
+                                              artifact: artifact, environment: environment, check: VerificationCheck(name: name, identity: identity))
+            let latest = Self.latestSelection(targetSelections.filter { $0.claimID == claimID })
+            let probe = VerificationTarget(claimID: claimID, subject: subject, note: note, createdAt: now)
+            if let latest, latest.id == probe.id { return (latest, []) }
+            let at = VerificationFormat.wholeMilliseconds(max(now, (latest?.createdAt ?? .distantPast).addingTimeInterval(0.001)))
+            let target = VerificationTarget(claimID: claimID, subject: subject, note: note, createdAt: at)
+            guard target.isWellFormed else { throw Failure.invalid("That target isn't well formed, so it wasn't saved.") }
+            return (target, [.verificationTarget(target)])
+        }
+    }
+
+    /// Records an imported check result against the target now in force. The ledger
+    /// stamps when it was recorded; the producer's own finish time is kept as stated and
+    /// never decides the order of events. The same result imported twice is one receipt.
+    @discardableResult
+    public func addVerificationReceipt(_ receipt: VerificationReceipt, now: Date = Date()) throws -> VerificationReceipt {
+        guard VerificationFormat.isPlausible(now) else { throw Failure.invalid("The clock gave a date the ledger can't use.") }
+        return try write { () throws -> (VerificationReceipt, [Entry]) in
+            guard claims[receipt.claimID] != nil else { throw Failure.unknownClaim }
+            guard let latest = Self.latestSelection(targetSelections.filter { $0.claimID == receipt.claimID }) else {
+                throw Failure.invalid("Set a verification target for this claim before importing a result.")
+            }
+            guard receipt.targetID == latest.id else {
+                throw Failure.invalid("This result was prepared for a different target than the one now in force.")
+            }
+            if let existing = receiptsByID[receipt.id] { return (existing, []) }
+            var stored = receipt
+            stored.recordedAt = VerificationFormat.wholeMilliseconds(max(now, latest.createdAt))
+            guard stored.hasMatchingID else { throw Failure.invalid("The result's ID doesn't match its contents.") }
+            guard stored.hasPlausibleTimes else { throw Failure.invalid("The result's finish time is missing, out of range, or later than now.") }
+            guard stored.isWellFormed else { throw Failure.invalid("The result's build, environment, check or standard binding is missing or malformed.") }
+            return (stored, [.verificationReceipt(stored)])
+        }
+    }
+
+    private static func latestSelection(_ selections: [VerificationTarget]) -> VerificationTarget? {
+        selections.max { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
+    }
+
     private func append(_ entry: Entry) throws {
         try write { () throws -> (Void, [Entry]) in ((), [entry]) }
     }
 
-    /// Reads state and appends under one lock. Entries reach memory only after they
-    /// are on disk, so a failed write never shows as saved.
+    /// Reads state and appends under one in-process lock plus an exclusive file lock, so
+    /// a second writer (a second window, or `bridge verify`) can't interleave with this
+    /// one, and what it appended is read first. Entries reach memory only after they are
+    /// on disk, so a failed write never shows as saved.
     private func write<T>(_ build: () throws -> (T, [Entry])) throws -> T {
         lock.lock()
-        loadIfNeeded()
-        guard !unreadable else { lock.unlock(); throw Failure.unreadable }
-        let result: T, entries: [Entry]
-        do { (result, entries) = try build() } catch { lock.unlock(); throw error }
-        guard entryCount + entries.count <= Self.maximumEntries else { lock.unlock(); throw Failure.full }
-        if let url {
-            do {
-                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-                var lines = Data()
-                for entry in entries { lines.append(try BridgeJSON.compactEncoder.encode(entry)); lines.append(10) }
-                if !FileManager.default.fileExists(atPath: url.path) {
-                    FileManager.default.createFile(atPath: url.path, contents: nil, attributes: [.posixPermissions: 0o600])
-                }
-                let handle = try FileHandle(forWritingTo: url)
-                defer { try? handle.close() }
-                try handle.seekToEnd(); try handle.write(contentsOf: lines)
-            } catch { lock.unlock(); throw error }
-        }
-        for entry in entries { apply(entry); entryCount += 1 }
+        let result: T
+        do { result = try writeLocked(build) } catch { lock.unlock(); throw error }
         lock.unlock()
         NotificationCenter.default.post(name: Self.didChange, object: nil)
+        return result
+    }
+
+    private func writeLocked<T>(_ build: () throws -> (T, [Entry])) throws -> T {
+        loadIfNeeded()
+        guard !unreadable else { throw Failure.unreadable }
+        guard let url else {
+            let (result, entries) = try build()
+            guard entryCount + entries.count <= Self.maximumEntries else { throw Failure.full }
+            for entry in entries { apply(entry); entryCount += 1 }
+            return result
+        }
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        // One open that creates the file if it is absent and never truncates it, so a writer that
+        // arrives while another is creating or writing a brand-new ledger gets the same file and
+        // then waits for the lock; there is no gap between "does it exist" and "create it".
+        let descriptor = open(url.path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        guard descriptor >= 0 else { throw Failure.unreadable }
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: false)
+        defer { try? handle.close() }
+        guard flock(handle.fileDescriptor, LOCK_EX) == 0 else { throw Failure.unreadable }
+        defer { _ = flock(handle.fileDescriptor, LOCK_UN) }
+        try syncTail(handle)
+        guard !unreadable else { throw Failure.unreadable }
+        let (result, entries) = try build()
+        guard !entries.isEmpty else { return result }
+        guard entryCount + entries.count <= Self.maximumEntries else { throw Failure.full }
+        var lines = Data()
+        let end = try handle.seekToEnd()
+        // A line cut short by a crash must not swallow the next entry.
+        if end > 0 {
+            try handle.seek(toOffset: end - 1)
+            if try handle.read(upToCount: 1) != Data([10]) { lines.append(10) }
+        }
+        for entry in entries { lines.append(try BridgeJSON.compactEncoder.encode(entry)); lines.append(10) }
+        guard end + UInt64(lines.count) <= UInt64(Self.maximumBytes) else { throw Failure.full }
+        try handle.write(contentsOf: lines)
+        readOffset = end + UInt64(lines.count)
+        for entry in entries { apply(entry); entryCount += 1 }
         return result
     }
 
     // MARK: Storage
 
     private func apply(_ entry: Entry) {
+        revision += 1
         switch entry {
+        case .verificationTarget(let value):
+            // A selection names its scope by hash; one whose ID doesn't match its contents was edited by hand.
+            guard value.isWellFormed else { skippedLines += 1; return }
+            if !targetSelections.contains(value) { targetSelections.append(value) }
+        case .verificationReceipt(let value):
+            // The first receipt with an ID is the one recorded; a later line can't replace it.
+            if receiptsByID[value.id] == nil { receiptsByID[value.id] = value }
         case .claim(let value): claims[value.id] = value
         case .evidence(let value): evidence[value.id] = value
         case .change(let value): changes[value.id] = value
@@ -499,16 +711,38 @@ public final class OutcomeLedger: @unchecked Sendable {
     private func loadIfNeeded() {
         guard !loaded else { return }
         loaded = true
-        guard let url, FileManager.default.fileExists(atPath: url.path) else { return }
-        guard let handle = try? FileHandle(forReadingFrom: url) else { unreadable = true; return }
+        var isDirectory: ObjCBool = false
+        guard let url, FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) else { return }
+        guard !isDirectory.boolValue, let handle = try? FileHandle(forReadingFrom: url) else { unreadable = true; return }
         defer { try? handle.close() }
-        guard let data = try? handle.read(upToCount: Self.maximumBytes + 1), data.count <= Self.maximumBytes else { unreadable = true; return }
+        _ = flock(handle.fileDescriptor, LOCK_SH)
+        defer { _ = flock(handle.fileDescriptor, LOCK_UN) }
+        do { try syncTail(handle) } catch { unreadable = true }
+    }
+
+    private func resetState() {
+        claims = [:]; evidence = [:]; changes = [:]; decisionsByID = [:]; forecastsByID = [:]
+        targetSelections = []; receiptsByID = [:]
+        entryCount = 0; skippedLines = 0; unreadable = false; readOffset = 0
+        revision += 1
+    }
+
+    /// Applies whatever was appended after what is already read. A file that is now shorter
+    /// than what was read was replaced, so it is read again in full.
+    private func syncTail(_ handle: FileHandle) throws {
+        let size = try handle.seekToEnd()
+        if size < readOffset { resetState() }
+        guard size > readOffset else { return }
+        guard size <= UInt64(Self.maximumBytes) else { unreadable = true; return }
+        try handle.seek(toOffset: readOffset)
+        guard let data = try handle.read(upToCount: Int(size - readOffset)) else { return }
         let lines = data.split(separator: 10, omittingEmptySubsequences: true)
-        guard lines.count <= Self.maximumEntries else { unreadable = true; return }
+        guard entryCount + lines.count <= Self.maximumEntries else { unreadable = true; return }
         for line in lines {
             guard let entry = try? BridgeJSON.decoder.decode(Entry.self, from: Data(line)) else { skippedLines += 1; continue }
             apply(entry); entryCount += 1
         }
+        readOffset = size
     }
 
     static func clean(_ text: String, _ limit: Int) -> String {

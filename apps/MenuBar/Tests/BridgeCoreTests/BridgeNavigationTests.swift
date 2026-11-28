@@ -4,41 +4,60 @@ import XCTest
 final class BridgeNavigationTests: XCTestCase {
     func testTokenHistoryIsRestorableWithoutActivityFilters() {
         XCTAssertEqual(BridgePage.restored("token history"), .tokenHistory)
-        XCTAssertEqual(BridgePage.tokenHistory.group, .activity)
+        XCTAssertEqual(BridgePage.tokenHistory.destination, .usage)
         XCTAssertTrue(BridgePage.tokenHistory.needsActivityCollection, "It reads the collected activity, so opening it first must collect")
         XCTAssertFalse(BridgePage.tokenHistory.showsActivityFilters)
     }
     func testSidebarCatalogIncludesEachPageExactlyOnce() {
-        let pages = BridgePageGroup.allCases.flatMap(\.pages)
+        let pages = BridgeDestination.allCases.flatMap(\.pages)
         XCTAssertEqual(Set(pages), Set(BridgePage.allCases))
         XCTAssertEqual(pages.count, BridgePage.allCases.count)
         XCTAssertEqual(Set(pages.map(\.id)).count, pages.count)
         XCTAssertTrue([BridgePage.teamChat, .logs, .settings, .accounts].allSatisfy { pages.contains($0) })
     }
-    func testShortcutNumbersFollowSidebarOrderAndStopAtNine() {
-        let pages = BridgePageGroup.allCases.flatMap(\.pages)
-        XCTAssertEqual(pages.compactMap(\.shortcutNumber), Array(1...9))
-        XCTAssertEqual(BridgePage.overview.shortcutNumber, 1)
-        XCTAssertEqual(pages.prefix(9).map(\.shortcutNumber), (1...9).map(Optional.some))
-        XCTAssertTrue(pages.dropFirst(9).allSatisfy { $0.shortcutNumber == nil })
+    func testSidebarHasFourJobsThenToolsAndUtilities() {
+        XCTAssertEqual(BridgeDestination.primary.map(\.rawValue), ["Today", "Projects", "Activity", "Usage"])
+        XCTAssertEqual(BridgeDestination.utility, [.settings, .diagnostics])
+        XCTAssertEqual(BridgePage.resume.destination, .projects)
+        XCTAssertEqual(BridgeDestination.projects.pages.first, .resume, "The project brief is the Projects home")
+        XCTAssertEqual(BridgePage.resume.title, "Project brief")
+        XCTAssertEqual(Set(BridgeDestination.activity.pages), [.overview, .now, .team, .goals])
+        XCTAssertEqual(Set(BridgeDestination.usage.pages), [.models, .skills, .tokenHistory, .accounts, .credits])
+        XCTAssertEqual(BridgeDestination.tools.pages, [.teamChat, .glmChat])
+        XCTAssertEqual(BridgePage.providerProof.destination, .diagnostics)
+        XCTAssertEqual(BridgePage.providerProof.title, "Which provider answered?")
+        for destination in BridgeDestination.allCases { XCTAssertTrue(destination.pages.allSatisfy { $0.destination == destination }) }
+    }
+    func testShortcutNumbersKeepTheirPagesAfterRegrouping() {
+        let numbered: [BridgePage] = [.overview, .now, .goals, .team, .projects, .models, .skills, .journal, .providerProof]
+        XCTAssertEqual(numbered.map(\.shortcutNumber), (1...9).map(Optional.some))
+        XCTAssertEqual(BridgePage.allCases.compactMap(\.shortcutNumber).sorted(), Array(1...9))
+        XCTAssertNil(BridgePage.today.shortcutNumber)
+        XCTAssertNil(BridgePage.resume.shortcutNumber)
     }
     func testRestoresLegacyAndCurrentNamesWithSafeFallback() {
         XCTAssertEqual(BridgePage.restored("Team"), .team)
         XCTAssertEqual(BridgePage.restored("Agents"), .team)
         XCTAssertEqual(BridgePage.restored("team-chat"), .teamChat)
-        XCTAssertEqual(BridgePage.restored("unknown-future-page"), .overview)
-        XCTAssertEqual(BridgePage.restored(nil), .overview)
+        XCTAssertEqual(BridgePage.restored("unknown-future-page"), .today)
+        XCTAssertEqual(BridgePage.restored(nil), .today)
+        // Old saved pages and titles still open the same page.
+        XCTAssertEqual(BridgePage.restored("Resume"), .resume)
+        XCTAssertEqual(BridgePage.restored("resume"), .resume)
+        XCTAssertEqual(BridgePage.restored("Provider Proof"), .providerProof)
+        XCTAssertEqual(BridgePage.restored("Overview"), .overview)
+        XCTAssertEqual(BridgePage.restored("projects"), .projects)
     }
     func testHistoryIgnoresReselectionAndBranchesAfterBack() {
         var state = BridgeNavigationState()
         state.navigate(to: .logs); state.navigate(to: .logs); state.navigate(to: .settings)
-        XCTAssertEqual(state.backHistory, [.overview, .logs])
+        XCTAssertEqual(state.backHistory, [.today, .logs])
         state.goBack(); XCTAssertEqual(state.page, .logs)
         state.goForward(); XCTAssertEqual(state.page, .settings)
         state.goBack(); state.navigate(to: .teamChat)
         XCTAssertFalse(state.canGoForward)
         state.goBack(); state.goBack(); state.goBack()
-        XCTAssertEqual(state.page, .overview)
+        XCTAssertEqual(state.page, .today)
     }
     func testSessionSelectionSurvivesPageNavigationWithoutLeakingInspector() {
         var state = BridgeNavigationState()
@@ -72,7 +91,7 @@ final class BridgeNavigationTests: XCTestCase {
 
     func testCreditReportsShareFrameWithoutRenumberingExistingActivityShortcuts() {
         XCTAssertEqual(BridgePage.restored("credits"),.credits)
-        XCTAssertEqual(BridgePage.credits.group,.app)
+        XCTAssertEqual(BridgePage.credits.destination, .usage)
         XCTAssertTrue(BridgePage.credits.needsActivityCollection)
         XCTAssertTrue(BridgePage.credits.showsActivityFilters)
         XCTAssertFalse(BridgePage.credits.supportsSessionInspector)
@@ -80,8 +99,8 @@ final class BridgeNavigationTests: XCTestCase {
     }
 
     func testSkillsIsAReportingPageBesideModels() {
-        let activity = BridgePageGroup.activity.pages
-        XCTAssertEqual(activity.firstIndex(of: .skills), activity.firstIndex(of: .models).map { $0 + 1 })
+        let usage = BridgeDestination.usage.pages
+        XCTAssertEqual(usage.firstIndex(of: .skills), usage.firstIndex(of: .models).map { $0 + 1 })
         XCTAssertEqual(BridgePage.restored("skills"), .skills)
         XCTAssertTrue(BridgePage.skills.showsActivityFilters)
         XCTAssertTrue(BridgePage.skills.supportsSessionInspector)

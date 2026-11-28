@@ -76,9 +76,11 @@ enum ShippedPresentation {
                         ? "Delivery evidence out of date · \(scanLine(totals, now: Date()).lowercased())"
                         : "\(totals.commits.formatted()) \(totals.commits == 1 ? "commit" : "commits") · \(totals.filesChanged.formatted()) files" + (generated >= 10 ? " · \(generated)% lock files" : ""),
                        info: "Lines added and removed in commits from the last scan, in \(periodPhrase): \(totals.lines.additions.formatted()) added and \(totals.lines.deletions.formatted()) removed. Lock and generated files are included" + (totals.generatedLines.total > 0 ? " (\(ShippedCodeReport.linesLabel(totals.generatedLines)))." : ".")),
-            MetricItem(title: "Linked to agents", icon: "link",
-                       value: totals.commits > 0 ? "\(totals.linkedCommits) of \(totals.commits)" : "—",
-                       footnote: totals.linkedLines.total > 0 ? ShippedCodeReport.linesLabel(totals.linkedLines) + " lines" : "No linked commits",
+            MetricItem(title: "Tied to agents", icon: "link",
+                       value: totals.commits > 0 ? "\(totals.strongLinkedCommits) of \(totals.commits)" : "—",
+                       footnote: totals.linkedCommits > totals.strongLinkedCommits
+                        ? "By co-author or files · \(totals.linkedCommits - totals.strongLinkedCommits) more only by timing"
+                        : (totals.linkedLines.total > 0 ? "By co-author or files · " + ShippedCodeReport.linesLabel(totals.linkedLines) + " lines" : "No linked commits"),
                        info: result.notes.dropFirst().first ?? ""),
             MetricItem(title: "Tokens per line", icon: "circle.hexagongrid",
                        value: ShippedPresentation.tokensPerLine(totals.tokensPerLine),
@@ -164,7 +166,7 @@ struct ShippedOverviewCard: View {
                             Text("no commits found").font(BridgeFont.secondary).foregroundStyle(BridgeTheme.textTertiary)
                         }
                     }
-                    Text("\(totals.commits.formatted()) \(totals.commits == 1 ? "commit" : "commits") in \(periodPhrase) · \(totals.linkedCommits) linked to agent sessions · \(ShippedPresentation.scanLine(totals, now: now).lowercased())")
+                    Text("\(totals.commits.formatted()) \(totals.commits == 1 ? "commit" : "commits") in \(periodPhrase) · \(ShippedCodeReport.linkPhrase(strong: totals.strongLinkedCommits, linked: totals.linkedCommits)) · \(ShippedPresentation.scanLine(totals, now: now).lowercased())")
                         .font(BridgeFont.caption).foregroundStyle(BridgeTheme.textTertiary).lineLimit(1)
                 }
                 Spacer(minLength: 8)

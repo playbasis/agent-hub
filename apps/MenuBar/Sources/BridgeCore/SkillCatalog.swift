@@ -43,7 +43,9 @@ public struct InstalledSkill: Codable, Equatable, Identifiable, Sendable {
     public init(key: String, name: String, summary: String, provider: AgentName, scope: Scope, owner: String? = nil, path: String,
                 bytes: Int, modifiedAt: Date? = nil, fingerprint: String, supportingFiles: Int = 0) {
         self.key = key; self.name = name; self.summary = summary; self.provider = provider; self.scope = scope
-        self.owner = owner; self.path = path; self.bytes = bytes; self.modifiedAt = modifiedAt
+        self.owner = owner; self.path = path; self.bytes = bytes
+        // A packaged zero/epoch time isn't an edit date; it stays unknown.
+        self.modifiedAt = modifiedAt.flatMap { $0 >= ContextFileHistory.earliestPlausibleEdit ? $0 : nil }
         self.fingerprint = fingerprint; self.supportingFiles = supportingFiles
     }
 
@@ -229,7 +231,7 @@ public actor SkillCatalogReader {
             key: SkillReference.key(folder), name: name,
             summary: TraceRedactor.redact(front.description ?? "", maximumCharacters: 600),
             provider: root.provider, scope: root.scope, owner: root.owner, path: file.path,
-            bytes: data.count, modifiedAt: modified, fingerprint: TraceCrypto.digest(data),
+            bytes: data.count, modifiedAt: modified.flatMap { ContextFileHistory.isPlausibleEditDate($0, observedAt: Date()) ? $0 : nil }, fingerprint: TraceCrypto.digest(data),
             supportingFiles: supportingFileCount(file.deletingLastPathComponent()))
         files[file.path] = CachedFile(signature: signature, skill: skill)
         return skill

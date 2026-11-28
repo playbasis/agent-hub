@@ -31,7 +31,7 @@ final class ResumeBriefTests: XCTestCase {
             CheckSummary(key: "cmd:swift test", runs: 20, failed: 1, passed: 19, lastRunAt: at(-1), lastFailed: false, medianSeconds: 40),
         ], sessionsConsidered: 5, sessionsAnalysed: 4, sessionsWithoutTranscript: 1, codexSessions: 12, isPartial: false, analysedAt: now)
         let brief = ResumeBrief.build(project: "/p", name: "acme-web", claims: ledger.statuses(project: "/p"), decisions: ledger.decisions(project: "/p"), analysis: analysis, repository: nil, now: now)
-        XCTAssertTrue(brief.markdown.contains("# Before you resume: acme-web"))
+        XCTAssertTrue(brief.markdown.contains("# Project brief: acme-web"))
         XCTAssertTrue(brief.verified.isEmpty, "The deployment was measured against criterion 1; nothing yet stands at version 2")
         XCTAssertTrue(brief.open.contains("Draft events reach Northwind: claimed, no passing evidence yet (criterion revised 1×)"))
         // The deployment evidence was gathered against criterion 1, so after the change nothing stands at version 2.
@@ -40,8 +40,8 @@ final class ResumeBriefTests: XCTestCase {
         XCTAssertTrue(brief.decisions.first!.contains("Ship the release separately from the server move"))
         XCTAssertEqual(brief.nextCheck?.hasPrefix("Rerun tools/laps-test.mjs: its last recorded run failed"), true, "A failing check is the first thing to recheck")
         XCTAssertTrue(brief.nextCheck?.contains("about 28 s") ?? false)
-        XCTAssertTrue(brief.coverage.contains("4 of 5 Claude Code sessions analysed"))
-        XCTAssertTrue(brief.coverage.contains("0 of 12 Codex sessions analysed"), "What isn't covered is said, not hidden")
+        XCTAssertTrue(brief.coverage.contains("4 of 5 Claude Code sessions analyzed"))
+        XCTAssertTrue(brief.coverage.contains("0 of 12 Codex sessions analyzed"), "What isn't covered is said, not hidden")
         XCTAssertTrue(brief.markdown.contains("Evidence here is what the records show, not a verdict"))
     }
 
@@ -52,7 +52,9 @@ final class ResumeBriefTests: XCTestCase {
         ], sessionsConsidered: 1, sessionsAnalysed: 1, sessionsWithoutTranscript: 0, codexSessions: 0, isPartial: false, analysedAt: now)
         let brief = ResumeBrief.build(project: "/p", name: "p", claims: [], decisions: [], analysis: analysis, repository: nil, now: now)
         XCTAssertEqual(brief.nextCheck, "Run tools/i18n-test.mjs: it has passed 5 of 5 recorded runs and takes about 3 s")
-        XCTAssertTrue(brief.markdown.contains("Nothing is recorded as verified yet."))
+        XCTAssertTrue(brief.markdown.contains("_Not recorded yet: nothing is recorded as verified; no decisions are recorded._"))
+        XCTAssertFalse(brief.markdown.contains("## Verified"), "An empty section is left out of the copy, as on the page")
+        XCTAssertFalse(brief.markdown.contains("## Open"))
         XCTAssertFalse(brief.isEmpty)
     }
 
@@ -114,6 +116,6 @@ final class ResumeBriefTests: XCTestCase {
         XCTAssertEqual(analysis.checks.map(\.name), ["swift test"])
         XCTAssertEqual(analysis.checks.first?.passed, 1)
         XCTAssertEqual(analysis.checks.first?.medianSeconds, 40)
-        XCTAssertEqual(analysis.coverage, "1 of 2 Claude Code sessions analysed · 0 of 1 Codex sessions analysed · 1 without a transcript on this Mac")
+        XCTAssertEqual(analysis.coverage, "1 of 2 Claude Code sessions analyzed · 0 of 1 Codex sessions analyzed · 1 without a transcript on this Mac")
     }
 }

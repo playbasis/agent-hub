@@ -18,12 +18,21 @@ your Mac: no account to create, no server, and no API key needed.
 
 ## What you see
 
+The sidebar has four jobs: **Today** (live work, what changed since you last
+looked, what needs a decision, and a plan-capacity warning when one matters),
+**Projects** (the project brief, shipped code and the journal), **Activity**
+(overview, sessions, agents and goals down to each turn) and **Usage** (models,
+skills, tokens, plan limits and credits). Team Chat and GLM Chat sit under
+optional tools; Settings and Diagnostics at the bottom.
+
 | Page | What it answers |
 | --- | --- |
+| **Today** | The first page: what is live now, what changed in each project since you last looked, what needs a decision, and a plan-capacity warning when one matters. Account-wide. |
 | **Overview** | How much got done today, this week or this month: active time, sessions, model steps and tokens, agents at work by day and by hour, where the tokens went (context re-read versus text written), what shipped, and highlights for anything surprising, such as a weekly limit on pace to run out before it resets. |
 | **Sessions** | Every Claude Code and Codex session, live and past, side by side. Open any request to see its model, effort, tokens, tools, skills and sub-agents. |
 | **Goals** | Each goal replayed as swimlanes across the sessions that worked on it, with the evidence of what it produced. |
-| **Resume** | What to read before you return to a long goal: what changed, what was verified and how far (from claimed to confirmed by others), which decisions still hold, and the cheapest useful check. It also shows patterns worth a look (a check that passed after its own threshold moved, the same failure repeated on unchanged inputs, files re-read after a compaction), what each request read, what helper agents left behind, frozen goal forecasts scored against what happened, and like-for-like comparisons. Worktrees of one repository are one project. See [docs/OUTCOMES.md](docs/OUTCOMES.md). |
+| **Project brief** (Projects) | Pick a project (worktrees and clones of one repository are one project; the choice carries to Activity and Usage), then read what to check before you return to a long goal: what changed, what was verified and how far (from claimed to confirmed by others), which decisions still hold, and the cheapest useful check. It also shows patterns worth a look (a check that passed after its own threshold moved, the same failure repeated on unchanged inputs, files re-read after a compaction), what each request read, what helper agents left behind, frozen goal forecasts scored against what happened, and like-for-like comparisons. Worktrees of one repository are one project. Briefs can be saved to the journal and compared over time. See [docs/OUTCOMES.md](docs/OUTCOMES.md). |
+| **Verification receipts** | Imported check results shown as evidence only when they match the claim's exact standard, build and environment; the Hub never runs a check or accepts a bare "it passes". See [docs/VERIFICATION-RECEIPTS.md](docs/VERIFICATION-RECEIPTS.md). |
 | **Agents** | Every agent and sub-agent that worked, as a team roster. |
 | **Projects** | Trends per project, and **shipped code**: commits linked to the sessions that wrote them (by co-author trailer, the same files, or timing), lines changed and tokens per line. |
 | **Models** | Each model's share of the work, how it works (context sent and text written per step), and the effort levels you used. |

@@ -19,6 +19,18 @@ public struct ProjectAnalysis: Equatable, Sendable {
     public var contexts: [ContextProfile] = []
     /// Sessions that had enough requests to draw; `contexts` shows the largest few.
     public var contextSessions = 0
+    /// Every file change the analysed sessions show, with the session it came from. The route
+    /// uses these because the activity records fill a turn's changed files only for a few tools.
+    public var edits: [SessionEdit] = []
+    /// The sessions whose transcripts were read, so a caller can say what the edits cover.
+    public var analysedSessionIDs: Set<String> = []
+
+    public struct SessionEdit: Equatable, Sendable {
+        public var sessionID: String
+        public var at: Date
+        public var file: String
+        public init(sessionID: String, at: Date, file: String) { self.sessionID = sessionID; self.at = at; self.file = file }
+    }
     public var helpers: HelperAccounting.Result? = nil
     public var sessionStats: [SessionOutcomeStats] = []
 
@@ -29,8 +41,8 @@ public struct ProjectAnalysis: Equatable, Sendable {
     }
 
     public var coverage: String {
-        var parts = ["\(sessionsAnalysed) of \(sessionsConsidered) Claude Code sessions analysed"]
-        if codexAnalysed > 0 || codexSessions > 0 { parts.append("\(codexAnalysed) of \(codexAnalysed + codexSessions) Codex sessions analysed") }
+        var parts = ["\(sessionsAnalysed) of \(sessionsConsidered) Claude Code sessions analyzed"]
+        if codexAnalysed > 0 || codexSessions > 0 { parts.append("\(codexAnalysed) of \(codexAnalysed + codexSessions) Codex sessions analyzed") }
         if sessionsWithoutTranscript > 0 { parts.append("\(sessionsWithoutTranscript) without a transcript on this Mac") }
         if isPartial { parts.append("some long sessions were only partly read") }
         return parts.joined(separator: " · ")
@@ -96,6 +108,8 @@ public enum ProjectAnalyzer {
         value.codexAnalysed = codexAnalysed.count
         let profiles = all.compactMap { analysis in analysis.context.map { profile -> ContextProfile in var p = profile; p.partial = analysis.isPartial; return p } }
         value.contextSessions = profiles.count
+        value.analysedSessionIDs = Set(all.map(\.sessionID))
+        value.edits = all.flatMap { analysis in analysis.edits.map { ProjectAnalysis.SessionEdit(sessionID: analysis.sessionID, at: $0.at, file: $0.file) } }
         value.contexts = Array(profiles.sorted { $0.totalRead > $1.totalRead }.prefix(4))
         // Token figures come from the activity accounting, as on every other page.
         let accounting = ActivityAccounting.build(overview: ActivityOverview(generatedAt: now, sessions: mine), sessionIDs: Set(mine.map(\.id)), from: nil, to: now).bySession()

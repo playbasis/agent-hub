@@ -24,7 +24,7 @@ struct DailyBriefView: View {
             }
 
             if !journal.isConnected {
-                Label("Connecting to saved briefs…", systemImage: "network")
+                Label("Connecting to saved summaries…", systemImage: "network")
                     .font(BridgeFont.secondary).foregroundStyle(BridgeTheme.textSecondary)
             }
 
@@ -39,11 +39,11 @@ struct DailyBriefView: View {
                     .accessibilityIdentifier("hub.brief.notice")
             }
             if journal.isLoading && !journal.hasLoaded {
-                HStack { ProgressView().controlSize(.small); Text("Loading saved briefs…") }
+                HStack { ProgressView().controlSize(.small); Text("Loading saved summaries…") }
                     .font(BridgeFont.secondary).padding(20)
             } else if journal.hasLoaded && journal.entries.isEmpty {
-                HubEmptyState(icon: "book.closed", title: "No briefs yet",
-                              message: "A brief keeps a day's work, progress and follow-ups in one place. It's built on this Mac; nothing is sent to an AI model.")
+                HubEmptyState(icon: "book.closed", title: "No daily summaries yet",
+                              message: "A daily summary keeps a day's work, progress and follow-ups in one place. It's built on this Mac; nothing is sent to an AI model.")
             }
             ForEach(groups, id: \.day) { group in
                 if let latest = group.entries.first {
@@ -76,7 +76,7 @@ struct DailyBriefView: View {
     private var introduction: some View {
         VStack(alignment: .leading, spacing: 3) {
             Text("Your days at a glance").font(BridgeFont.heading).foregroundStyle(BridgeTheme.textPrimary)
-            Text(hasActivity ? "Each brief is saved. Updating today's adds a new version and keeps the old ones."
+            Text(hasActivity ? "Each daily summary is saved. Updating today's adds a new version and keeps the old ones."
                              : "Refresh activity first so there's work to summarise.")
                 .font(BridgeFont.caption).foregroundStyle(hasActivity ? BridgeTheme.textSecondary : BridgeTheme.warning)
         }
@@ -102,10 +102,10 @@ struct DailyBriefView: View {
             .buttonStyle(BridgeIconButtonStyle(size: 28))
             .disabled(journal.isLoading || journal.isPublishing || !journal.isConnected)
             .keyboardShortcut("r", modifiers: .command)
-            .help("Reload saved briefs (⌘R)").accessibilityLabel("Reload saved briefs")
+            .help("Reload saved summaries (⌘R)").accessibilityLabel("Reload saved summaries")
             .accessibilityIdentifier("hub.brief.refresh")
             Button(action: create) {
-                Label(journal.isPublishing ? "Saving…" : hasTodaysBrief ? "Update today's brief" : "Create today's brief",
+                Label(journal.isPublishing ? "Saving…" : hasTodaysBrief ? "Update today's summary" : "Create today's summary",
                       systemImage: hasTodaysBrief ? "arrow.triangle.2.circlepath" : "plus")
             }
             .buttonStyle(BridgePrimaryButtonStyle(compact: true))
@@ -126,8 +126,8 @@ struct DailyBriefView: View {
                 Spacer(minLength: 4)
                 Button { export(entry) } label: { Image(systemName: "square.and.arrow.up") }
                     .buttonStyle(BridgeIconButtonStyle(size: 28))
-                    .accessibilityLabel("Export brief for \(entry.date), version \(entry.revision)")
-                    .help("Save this brief as a Markdown file")
+                    .accessibilityLabel("Export summary for \(entry.date), version \(entry.revision)")
+                    .help("Save this summary as a Markdown file")
             }
             if digest.hasFigures {
                 figures(digest)
@@ -148,14 +148,14 @@ struct DailyBriefView: View {
                     }
                     DisclosureGroup("Sources · \(entry.evidenceIDs.count) records") {
                         VStack(alignment: .leading, spacing: 14) {
-                            Text("Saved as a snapshot in \(entry.timezone). These records back the brief up; they don't prove that work shipped.")
+                            Text("Saved as a snapshot in \(entry.timezone). These records back the summary up; they don't prove that work shipped.")
                                 .font(BridgeFont.caption).foregroundStyle(BridgeTheme.textTertiary)
                             ForEach(sections.filter(\.isTechnical)) { documentSection($0) }
                             Text("Snapshot \(entry.snapshotDigest)").font(BridgeFont.mono).textSelection(.enabled)
                         }.padding(.top, 8)
                     }.font(BridgeFont.secondary)
                 }.padding(.top, 12)
-            } label: { Text("Full brief").font(BridgeFont.secondaryMedium).foregroundStyle(BridgeTheme.textSecondary) }
+            } label: { Text("Full summary").font(BridgeFont.secondaryMedium).foregroundStyle(BridgeTheme.textSecondary) }
         }
         .frame(maxWidth: .infinity, alignment: .leading).bridgeCard(padding: 18)
         .accessibilityElement(children: .contain)
@@ -179,7 +179,7 @@ struct DailyBriefView: View {
                                help: "Saved requests (native records) that finished that day"))
         } else if let steps = digest.stepsFinished {
             items.append(.init(value: steps.formatted(), label: "requests finished", icon: "checkmark.circle",
-                               help: "Finished steps, as counted by the older brief format this version was saved with"))
+                               help: "Finished steps, as counted by the older summary format this version was saved with"))
         }
         if let tools = digest.toolUses { items.append(.init(value: tools.formatted(), label: "tool uses", icon: "wrench.and.screwdriver")) }
         if let files = digest.fileChanges {
@@ -206,7 +206,7 @@ struct DailyBriefView: View {
                 }
             }
             if projects.count > 6 {
-                Text("+\(projects.count - 6) more in the full brief").font(BridgeFont.caption).foregroundStyle(BridgeTheme.textTertiary)
+                Text("+\(projects.count - 6) more in the full summary").font(BridgeFont.caption).foregroundStyle(BridgeTheme.textTertiary)
             }
         }
     }

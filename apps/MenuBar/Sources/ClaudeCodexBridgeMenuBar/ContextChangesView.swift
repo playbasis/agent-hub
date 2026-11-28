@@ -90,6 +90,7 @@ struct ContextChangesView: View {
         if let id = change.commitID { parts.append(String(id.prefix(7)) + (change.commitSubject.map { " " + $0 } ?? "")) }
         else if change.isFirstSeen { parts.append("First seen" + (change.lines.map { " · \($0) lines" } ?? "")) }
         else if let lines = change.lines { parts.append("\(lines) lines") }
+        if change.version != nil, !change.editDateKnown { parts.append(change.isFirstSeen ? "edit date unavailable" : "seen \(change.date.formatted(.dateTime.day().month(.abbreviated))) · edit date unavailable") }
         return parts.joined(separator: " · ")
     }
 
@@ -97,7 +98,8 @@ struct ContextChangesView: View {
         var parts: [String] = []
         if let version = change.version { parts.append("Version \(version), seen by the Hub") }
         if let id = change.commitID { parts.append("Git commit \(id.prefix(12))" + (change.commitSubject.map { ": \($0)" } ?? "")) }
-        parts.append("Changed \(change.date.formatted(.dateTime.day().month(.abbreviated).hour().minute()))")
+        let when = change.date.formatted(.dateTime.day().month(.abbreviated).hour().minute())
+        parts.append(change.editDateKnown ? "Changed \(when)" : "Edit date unavailable; first seen by the Hub \(when)")
         if change.isFirstSeen, change.commitID == nil { parts.append("Changes before this aren't known unless Git shows them") }
         if let count = usage(change) { parts.append("\(count) \(usageNoun(count)) while it was in effect, in this period") }
         return parts.joined(separator: "\n")

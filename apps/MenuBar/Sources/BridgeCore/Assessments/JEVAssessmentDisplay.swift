@@ -13,6 +13,7 @@ public struct JEVAssessmentDisplay: Equatable, Sendable {
     public var currentEvidence = 0
     public var agreedKinds: [String: Int] = [:]
     public var singleJudge = 0
+    public var singleKind = 0
     public var disagreements = 0
     /// Includes a specific label versus unknown; unlike a conflict between two
     /// specific labels, an abstention is not evidence that either is wrong.
@@ -21,15 +22,14 @@ public struct JEVAssessmentDisplay: Equatable, Sendable {
     public var insufficient = 0
     public var stale = 0
     public var unavailable = 0
-    public var flaggedRetry = 0
-    public var flaggedCorrection = 0
-    public var flaggedClarification = 0
-    public var flaggedClaim = 0
     public var items: [Item] = []
 
     public init() {}
 
-    public static func build(receipts: [JEVAssessmentReceipt], currentDigests: [String: String], sessionIDs: Set<String>) -> Self {
+    /// This projection is for the v1 turn-metadata store. Neither receipt tags
+    /// nor a model's evidence-level field can promote an import to tool/check
+    /// evidence. Historical tool pages have a separate source and projection.
+    public static func build(receipts: [JEVAssessmentReceipt], currentDigests: [String: String], currentProviders: [String: String], sessionIDs: Set<String>) -> Self {
         let allowedKinds = Set(["implementation", "debugging", "research", "review", "verification", "planning", "coordination"])
         var result = Self()
         let selected = receipts.filter { sessionIDs.contains($0.sessionID) }
@@ -38,7 +38,7 @@ public struct JEVAssessmentDisplay: Equatable, Sendable {
             // An imported file may carry inconsistent identities. Never join
             // or open another session merely because its digest matches.
             let linked = rows.filter { row in
-                guard let turnID = row.turnID else { return false }
+                guard let turnID = row.turnID, currentProviders[evidenceID] == row.provider else { return false }
                 return JEVAssessmentEvidence.evidenceID(sessionID: row.sessionID, turnID: turnID) == evidenceID
             }
             guard !linked.isEmpty else { result.unavailable += 1; continue }
@@ -77,8 +77,8 @@ public struct JEVAssessmentDisplay: Equatable, Sendable {
                     if ambiguousModels.contains(model) { return "\(model): conflicting latest assessments" }
                     guard let row = perModel[model] else { return nil }
                     guard let opinion = row.result else { return nil }
-                    let outcome = opinion.tags.contains("metadata_only") ? "outcome not established" : "unverified: \(opinion.outcomeSupport)"
-                    return "\(row.model): \(opinion.workKind), \(outcome)"
+                    let kind = allowedKinds.contains(opinion.workKind) ? opinion.workKind : "unknown"
+                    return "\(row.model): \(kind), outcome not established"
                 }
                 result.items.append(Item(id: evidenceID, sessionID: newest.sessionID, turnID: newest.turnID,
                                          assessedAt: newest.assessedAt, modelOpinions: labels))
@@ -99,16 +99,11 @@ public struct JEVAssessmentDisplay: Equatable, Sendable {
             let specific = kinds.subtracting(["unknown"])
             if specific.count > 1 { result.disagreements += 1 }
             else if kinds.contains("unknown") { result.insufficient += 1 }
-            else if let kind = specific.first { result.agreedKinds[kind, default: 0] += 1 }
+            else if let kind = specific.first {
+                if opinions.count > 1 { result.agreedKinds[kind, default: 0] += 1 }
+                else { result.singleKind += 1 }
+            }
             else { result.insufficient += 1 }
-            // Aggregate-only metadata cannot establish a retry, correction or
-            // claim. Preserve the raw judgment in its receipt but never surface
-            // it as a review candidate without richer evidence.
-            let contentOpinions = perModel.values.filter { $0.result?.tags.contains("metadata_only") == false }.compactMap(\.result)
-            if contentOpinions.contains(where: { $0.retry == .yes }) { result.flaggedRetry += 1 }
-            if contentOpinions.contains(where: { $0.correction == .yes }) { result.flaggedCorrection += 1 }
-            if contentOpinions.contains(where: { $0.clarification == .yes }) { result.flaggedClarification += 1 }
-            if contentOpinions.contains(where: { $0.claimNeedsReview == .yes }) { result.flaggedClaim += 1 }
         }
         result.items.sort { $0.assessedAt == $1.assessedAt ? $0.id < $1.id : $0.assessedAt > $1.assessedAt }
         return result

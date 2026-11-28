@@ -126,13 +126,23 @@ public enum ShellEdits {
     public enum Verdict: Equatable, Sendable { case failed, passed, unknown }
 
     public static func verdict(output: String, isError: Bool) -> Verdict {
-        if isError { return .failed }
         let tail = String(output.suffix(8_000))
-        let failed = [#"(?m)^\s*(?:FAIL|FAILED|✗|✘|not ok|ERROR)\b"#, #"\b\d+\s+(?:\w+\s+){0,2}(?:check|test|spec)s?(?:\(s\))?\s+failed\b"#, #"\b(?:tests?|checks?)\s+failed\b"#,
+        // An empty selection can exit zero and print a green suite banner,
+        // or exit nonzero because no tests matched. Neither is a check result.
+        let empty = [
+            #"(?im)^\s*(?:warn(?:ing)?:\s*)?no (?:matching )?tests? (?:found|ran|were (?:run|executed|collected|selected)|to run|matched)\b"#,
+            #"(?i)\b(?:executed|ran|collected|selected)\s+0\s+(?:tests?|checks?|specs?)\b"#,
+            #"(?i)\b0\s+(?:tests?|checks?|specs?)\s+(?:executed|ran|collected|selected)\b"#,
+            #"(?im)^\s*(?:#\s*)?tests?\s*:?\s*0\s*$"#,
+        ].contains { tail.range(of: $0, options: .regularExpression) != nil }
+        if empty { return .unknown }
+        if isError { return .failed }
+        let failed = [#"(?m)^\s*(?:FAIL|FAILED|✗|✘|not ok|ERROR)\b"#, #"\b[1-9]\d*\s+(?:\w+\s+){0,2}(?:check|test|spec)s?(?:\(s\))?\s+failed\b"#, #"(?im)^\s*(?:tests?|checks?)\s+failed\b"#,
                       #"(?i)\bfailures?:\s*[1-9]"#, #"(?i)\b[1-9]\d*\s+failed\b"#, #"(?m)^\s*Test Suite .* failed"#, #"(?i)\bAssertionError\b"#].contains { tail.range(of: $0, options: .regularExpression) != nil }
         if failed { return .failed }
-        let passed = [#"(?i)\b(?:checks?|tests?|specs?)\s+passed\b"#, #"(?i)\ball\s+(?:\w+\s+)?(?:checks?|tests?)\s+passed\b"#, #"(?i)\b0\s+failures?\b"#,
-                      #"(?m)^\s*Test Suite 'All tests' passed"#, #"(?i)\b\d+\s+passed\b"#, #"(?i)\bpassed,?\s+0\s+failed\b"#].contains { tail.range(of: $0, options: .regularExpression) != nil }
+        if tail.range(of: #"(?i)\b0\s+(?:tests?|checks?|specs?)\s+passed\b"#, options: .regularExpression) != nil { return .unknown }
+        let passed = [#"(?i)\b(?:checks?|tests?|specs?)\s+passed\b"#, #"(?i)\b(?:executed|ran)\s+[1-9]\d*\s+tests?[^\r\n]*\b0\s+failures?\b"#,
+                      #"(?m)^\s*Test Suite 'All tests' passed"#, #"(?i)\b[1-9]\d*\s+passed\b"#].contains { tail.range(of: $0, options: .regularExpression) != nil }
         return passed ? .passed : .unknown
     }
 }

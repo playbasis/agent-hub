@@ -37,16 +37,21 @@ public enum EvidenceCoverage {
     /// finishing is not the task succeeding, and a share of a few opened turns
     /// says nothing about the goal.
     public static func tools(success: Int, failed: Int, unknown: Int, interrupted: Int, inspectedTurns: Int, totalTurns: Int) -> ToolHeadline {
-        let measured = success + failed
-        guard measured > 0 else {
+        guard inspectedTurns > 0 || success > 0 || failed > 0 || unknown > 0 || interrupted > 0 else {
             return ToolHeadline(headline: "No tool results opened", detail: "Open a turn to read what its tools reported")
         }
-        var parts = ["\(success.formatted()) \(success == 1 ? "tool" : "tools") completed"]
-        if failed > 0 { parts.append("\(failed.formatted()) failed") }
-        var detail = "Goal outcome not assessed"
         let scope = totalTurns > 0 ? "from \(inspectedTurns.formatted()) of \(totalTurns.formatted()) turns" : "from the turns opened"
-        detail += " · \(scope)"
-        if unknown + interrupted > 0 { detail += " · \(unknown + interrupted) without a result" }
+        let unresolved = unknown + interrupted
+        if success == 0 && failed == 0 {
+            if unresolved > 0 {
+                return ToolHeadline(headline: "No finished tool results recorded", detail: "\(unresolved.formatted()) without a result · \(scope)")
+            }
+            return ToolHeadline(headline: "No tools recorded in opened turns", detail: "Goal outcome not assessed · \(scope)")
+        }
+        var parts = success > 0 ? ["\(success.formatted()) \(success == 1 ? "tool" : "tools") completed"] : []
+        if failed > 0 { parts.append("\(failed.formatted()) failed") }
+        var detail = "Goal outcome not assessed · \(scope)"
+        if unresolved > 0 { detail += " · \(unresolved.formatted()) without a result" }
         return ToolHeadline(headline: parts.joined(separator: " · "), detail: detail)
     }
 

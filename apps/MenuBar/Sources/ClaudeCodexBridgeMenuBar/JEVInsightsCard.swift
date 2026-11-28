@@ -95,8 +95,10 @@ final class JEVInsightsModel: ObservableObject {
             let relevantMetadata = (metadataRecords ?? []).filter { sessionIDs.contains($0.sessionID) }
             let relevantTools = (toolRecords ?? []).filter { sessionIDs.contains($0.sessionID) }
             let referencedIDs = Set(relevantMetadata.map(\.evidenceID)).union(relevantTools.map(\.evidenceID))
-            let digests = JEVAssessmentEvidence.currentDigests(overview: overview, restrictingTo: referencedIDs)
-            let metadata = metadataRecords.map { JEVAssessmentDisplay.build(receipts: $0, currentDigests: digests, sessionIDs: sessionIDs) }
+            let snapshots = JEVAssessmentEvidence.snapshots(overview: overview, restrictingTo: referencedIDs)
+            let digests = Dictionary(uniqueKeysWithValues: snapshots.map { ($0.evidenceID, $0.snapshotDigest) })
+            let providers = Dictionary(uniqueKeysWithValues: snapshots.map { ($0.evidenceID, $0.metadata.provider) })
+            let metadata = metadataRecords.map { JEVAssessmentDisplay.build(receipts: $0, currentDigests: digests, currentProviders: providers, sessionIDs: sessionIDs) }
             let historical = toolRecords.map { records in
                 JEVHistoricalData(pages: JEVToolPageGroup.build(records, sessionIDs: sessionIDs),
                                   summary: JEVHistoricalToolSummary.build(receipts: records, sessionIDs: sessionIDs),
@@ -289,11 +291,6 @@ struct JEVInsightsCard: View {
                     }
                 }
                 HStack(spacing: 6) {
-                    let flagged = value.flaggedRetry + value.flaggedCorrection + value.flaggedClarification + value.flaggedClaim
-                    if flagged > 0 {
-                        Tag(text: "\(flagged) to review", color: BridgeTheme.warning)
-                            .help("Review candidates: \(value.flaggedRetry) retry · \(value.flaggedCorrection) correction · \(value.flaggedClarification) clarification · \(value.flaggedClaim) unsupported claim")
-                    }
                     if value.differingLabels > 0 {
                         Tag(text: "\(value.differingLabels) labels differ").help("Models gave different labels, including one model saying unknown")
                     }
@@ -455,6 +452,11 @@ struct WorkSignalPart: Identifiable, Equatable {
             let style = style(kind)
             return Self(id: kind, title: kind.capitalized, count: count, symbol: style.symbol, color: style.color,
                         help: "Models agreed this turn was \(kind)")
+        }
+        if value.singleKind > 0 {
+            parts.append(Self(id: "single-label", title: "One model’s label", count: value.singleKind,
+                              symbol: "bubble.left", color: BridgeTheme.textTertiary,
+                              help: "One model gave a work label. See each turn under Inspect assessments."))
         }
         if value.insufficient > 0 {
             parts.append(Self(id: "unclear", title: "Unclear", count: value.insufficient, symbol: "questionmark.circle",

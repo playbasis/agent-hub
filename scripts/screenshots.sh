@@ -91,17 +91,26 @@ if selected tokens-import; then
 fi
 
 # The Resume shot needs an invented outcome ledger (claims, evidence, a decision).
-if selected resume || selected resume-lower; then
-  python3 - "$WORK/resume-ledger.jsonl" "$NOW" <<'PY'
+if selected resume || selected resume-lower || selected resume-route; then
+  python3 - "$WORK/resume-ledger.jsonl" "$NOW" "$WORK/demo.json" <<'PY'
 import json, sys, datetime
-out, now = sys.argv[1], int(sys.argv[2])
+out, now, demo = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+# The merged revision is one of the invented project's own commits, so the route can trace its chain.
+merged = "4f2a91c"
+try:
+    overview = json.load(open(demo))
+    repo = next(r for r in overview["repositories"] if r["name"] == "ledger-api")
+    commit = next(c for c in sorted(repo["commits"], key=lambda c: len(c.get("paths", [])), reverse=True) if "app/payments.py" in c.get("paths", []))
+    merged = commit["id"][:12]
+except Exception:
+    pass
 def iso(days): return datetime.datetime.fromtimestamp(now - days * 86400, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 P = "/Users/example/code/ledger-api"
 rows = [
  {"type": "claim", "claim": {"id": "claim-idem", "project": P, "title": "Idempotency keys protect every payment", "criterion": "A repeated request returns the first result and writes one row; checked on staging and in production", "criterionVersion": 1, "createdAt": iso(9)}},
  {"type": "evidence", "evidence": {"id": "ev1", "claimID": "claim-idem", "rung": "checked_locally", "kind": "check", "result": "pass", "provenance": "observed", "at": iso(8), "criterionVersion": 1, "summary": "Payment tests pass on the branch", "environment": "local"}},
- {"type": "evidence", "evidence": {"id": "ev2", "claimID": "claim-idem", "rung": "merged", "kind": "commit", "result": "pass", "provenance": "observed", "at": iso(7), "criterionVersion": 1, "summary": "Merged to main", "subject": "4f2a91c"}},
- {"type": "evidence", "evidence": {"id": "ev3", "claimID": "claim-idem", "rung": "deployed", "kind": "deploy", "result": "pass", "provenance": "declared", "at": iso(6), "criterionVersion": 1, "summary": "Release live, health check green", "environment": "production", "subject": "4f2a91c"}},
+ {"type": "evidence", "evidence": {"id": "ev2", "claimID": "claim-idem", "rung": "merged", "kind": "commit", "result": "pass", "provenance": "observed", "at": iso(7), "criterionVersion": 1, "summary": "Merged to main", "subject": merged}},
+ {"type": "evidence", "evidence": {"id": "ev3", "claimID": "claim-idem", "rung": "deployed", "kind": "deploy", "result": "pass", "provenance": "declared", "at": iso(6), "criterionVersion": 1, "summary": "Release live, health check green", "environment": "production", "subject": merged}},
  {"type": "claim", "claim": {"id": "claim-retry", "project": P, "title": "Payout retries stay within the rate limit", "criterion": "No more than 16 rejected calls per bot run", "criterionVersion": 2, "createdAt": iso(5)}},
  {"type": "change", "change": {"id": "chg1", "claimID": "claim-retry", "version": 2, "previous": "No more than 8 rejected calls per bot run", "criterion": "No more than 16 rejected calls per bot run", "rationale": "Dense traffic makes some rejections unavoidable", "at": iso(3)}},
  {"type": "evidence", "evidence": {"id": "ev4", "claimID": "claim-retry", "rung": "checked_locally", "kind": "check", "result": "fail", "provenance": "observed", "at": iso(4), "criterionVersion": 1, "summary": "10, 12 and 10 rejected calls"}},
@@ -143,6 +152,7 @@ selected models && shot models Models 0
 selected goals && shot goals Goals 0
 selected resume && LEDGER="$WORK/resume-ledger.jsonl" RESUME_PROJECT=/Users/example/code/ledger-api RESUME_DEMO=1 shot resume Resume 0 1400x2000
 selected resume-lower && LEDGER="$WORK/resume-ledger.jsonl" RESUME_PROJECT=/Users/example/code/ledger-api RESUME_DEMO=1 shot resume-lower Resume 1300 1400x1100
+selected resume-route && LEDGER="$WORK/resume-ledger.jsonl" RESUME_PROJECT=/Users/example/code/ledger-api RESUME_DEMO=1 shot resume-route Resume 640 1400x1500
 selected tokens && FIXTURE="$WORK/tokens.json" shot tokens "Token History" 0 1400x1200
 selected tokens-import && FIXTURE="$WORK/tokens.json" IMPORTFILE="$WORK/token-import.json" shot tokens-import "Token History" 0 1400x1200
 selected live && TRACE=active shot live Sessions 0 1400x900

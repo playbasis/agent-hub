@@ -1,0 +1,18 @@
+{
+  "artifact": "tree:sha256:2222222222222222222222222222222222222222222222222222222222222222",
+  "assertions_executed": 3,
+  "check": {
+    "identity": "ProjectOrderTests/testAFinishesAfterBOpens",
+    "name": "Project A finishes after B opens"
+  },
+  "criterion": {
+    "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+    "version": 1
+  },
+  "environment": "local",
+  "exit_code": 0,
+  "ran_at": "2027-01-15T08:02:00.000Z",
+  "result": "passed",
+  "schema": "verification-result/1",
+  "target_id": "vt-0123456789abcdef01234567"
+}

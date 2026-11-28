@@ -114,6 +114,8 @@ enum BridgeCLI {
                     print("Imported \(count) private historical tool-page assessments")
                 default: throw BridgeError.invalidRequest("Use jev snapshots --output <new-private-file> | jev import --input <private-file> | jev import-tool --input <private-file>")
                 }
+            case "verify":
+                try verify(options)
             case "economics":
                 let request = try EconomicsCLIRequest(arguments: Array(arguments.dropFirst()))
                 print(try await EconomicReportService().execute(request))
@@ -208,6 +210,49 @@ enum BridgeCLI {
         } catch {
             FileHandle.standardError.write(Data("bridge: \(error.localizedDescription)\n".utf8))
             exit(1)
+        }
+    }
+
+    /// Explicit, local and never run by the app: it only reads files you name and writes the
+    /// ledger file you name. The ledger is append-only and locked while written, so running
+    /// this beside the app is safe; the app picks the new lines up when it refreshes.
+    private static func verify(_ options: CLIOptions) throws {
+        let ledger = OutcomeLedger(url: URL(fileURLWithPath: try options.required("--ledger")))
+        func claimStatus() throws -> ClaimStatus {
+            let id = try options.required("--claim")
+            guard let status = ledger.status(claimID: id) else { throw BridgeError.invalidRequest("No claim \(id) in that ledger.") }
+            return status
+        }
+        func report(_ status: ClaimStatus) {
+            let proof = status.verification
+            print(proof.headline)
+            if !proof.detail.isEmpty { print(proof.detail) }
+            if let target = proof.target {
+                print("Target \(target.id): \(target.subject.check.name) [\(target.subject.check.identity)] on \(target.subject.artifact) in \(target.subject.environment), standard v\(target.subject.criterionVersion) \(target.subject.criterionDigest)")
+            }
+            for judged in proof.receipts { print("  \(judged.receipt.id)  \(judged.receipt.result.rawValue)  \(judged.disposition.title): \(judged.reason)") }
+            if !proof.nextCheck.isEmpty { print("Next: \(proof.nextCheck)") }
+        }
+        switch options.positional.first {
+        case "claim":
+            let claim = try ledger.addClaim(project: try options.required("--project"), title: try options.required("--title"), criterion: try options.required("--criterion"))
+            print(claim.id)
+        case "target":
+            let id = try options.required("--claim")
+            let target = try ledger.addVerificationTarget(claimID: id, artifact: try options.required("--artifact"), environment: try options.required("--environment"),
+                                                          checkName: try options.required("--check"), checkIdentity: try options.required("--identity"), note: options.value("--note"))
+            print("target \(target.id)")
+            print("criterion_version \(target.subject.criterionVersion)")
+            print("criterion_digest \(target.subject.criterionDigest)")
+        case "import":
+            let id = try options.required("--claim")
+            let receipt = try VerificationImport.importFile(at: URL(fileURLWithPath: try options.required("--input")), into: ledger, claimID: id, importer: "bridge verify import")
+            print("receipt \(receipt.id)")
+            report(try claimStatus())
+        case "show":
+            report(try claimStatus())
+        default:
+            throw BridgeError.invalidRequest("Use verify claim|target|import|show with --ledger PATH. See docs/VERIFICATION-RECEIPTS.md.")
         }
     }
 
@@ -632,6 +677,7 @@ enum BridgeCLI {
           bridge activity pin [--session PROVIDER:NATIVE_ID]
           bridge jev snapshots --output PRIVATE_NEW_FILE
           bridge jev import|import-tool --input PRIVATE_JSONL
+          bridge verify claim|target|import|show --ledger PATH --claim ID [...]   (see docs/VERIFICATION-RECEIPTS.md)
           bridge metrics [view|export] [--window 24h|14d|all] [--from ISO8601] [--to ISO8601]
             [--provider claude|codex|grok] [--project PATH] [--session PROVIDER:NATIVE_ID]
             export [--output PATH] [--overwrite]

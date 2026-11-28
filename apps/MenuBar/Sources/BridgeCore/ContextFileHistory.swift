@@ -12,8 +12,15 @@ public struct ContextFileVersion: Codable, Equatable, Identifiable, Sendable {
     /// first version seen, whose earlier history isn't known.
     public var added: Int?
     public var removed: Int?
+    /// Whether `changedAt` is a believable file edit date. Nil in archives
+    /// written before this was recorded; `hasKnownEditDate` then judges `changedAt`.
+    public var editDateKnown: Bool?
 
     public var id: String { fingerprint + "@\(changedAt.timeIntervalSince1970)" }
+
+    /// Packaged files often carry a zero/epoch (or DOS 1980) modification time,
+    /// and clocks skew: neither is evidence of when the file was edited.
+    public var hasKnownEditDate: Bool { editDateKnown ?? ContextFileHistory.isPlausibleEditDate(changedAt, observedAt: firstSeen) }
 }
 
 public struct ContextFileRecord: Codable, Equatable, Sendable {
@@ -75,8 +82,9 @@ public final class ContextFileHistory: @unchecked Sendable {
         let hashes = Self.lineHashes(data, salt: stored.salt)
         var record = stored.records[path] ?? ContextFileRecord(path: path, versions: [], lineHashes: [])
         let changes = record.versions.isEmpty ? nil : Self.difference(old: record.lineHashes, new: hashes)
-        record.versions.append(ContextFileVersion(fingerprint: fingerprint, changedAt: modifiedAt ?? now, firstSeen: now, bytes: data.count,
-                                                  lines: hashes.count, added: changes?.added, removed: changes?.removed))
+        let known = modifiedAt.map { Self.isPlausibleEditDate($0, observedAt: now) } ?? false
+        record.versions.append(ContextFileVersion(fingerprint: fingerprint, changedAt: known ? modifiedAt ?? now : now, firstSeen: now, bytes: data.count,
+                                                  lines: hashes.count, added: changes?.added, removed: changes?.removed, editDateKnown: known))
         if record.versions.count > Self.versionLimit { record.versions.removeFirst(record.versions.count - Self.versionLimit) }
         record.lineHashes = hashes
         stored.records[path] = record
@@ -88,6 +96,15 @@ public final class ContextFileHistory: @unchecked Sendable {
         }
         scheduleWrite()
         return record
+    }
+
+    /// 1990-01-01: before any agent skill file; rules out 0, 1970 and the 1980 zip default.
+    static let earliestPlausibleEdit = Date(timeIntervalSince1970: 631_152_000)
+
+    /// A modification date from 1990 on that isn't more than a day after the
+    /// moment it was read.
+    public static func isPlausibleEditDate(_ date: Date, observedAt: Date) -> Bool {
+        date >= earliestPlausibleEdit && date <= observedAt.addingTimeInterval(86_400)
     }
 
     public func records(for paths: [String]) -> [String: ContextFileRecord] {
@@ -175,6 +192,12 @@ public struct ContextFileChange: Identifiable, Equatable, Sendable {
     public var coAuthors: [AgentName]
     /// When this change was in effect (until the next change or now).
     public var validUntil: Date?
+    /// False when the file carried no believable edit date (a packaged epoch
+    /// timestamp, a future date or none): `date` is then when the Hub first saw it.
+    public var editDateKnown = true
+    /// Start of the window whose usage belongs to this version. The first
+    /// version with an unknown edit date also owns usage before it was first seen.
+    public var usageFrom: Date?
 }
 
 public enum ContextFileTimeline {
@@ -199,9 +222,12 @@ public enum ContextFileTimeline {
         var changes: [ContextFileChange] = []
         let versions = record?.versions ?? []
         for (index, version) in versions.enumerated() {
-            changes.append(ContextFileChange(id: "v:\(path):\(version.id)", path: path, date: version.changedAt, added: version.added, removed: version.removed,
+            let known = version.hasKnownEditDate
+            changes.append(ContextFileChange(id: "v:\(path):\(version.id)", path: path, date: known ? version.changedAt : version.firstSeen,
+                                             added: version.added, removed: version.removed,
                                              lines: version.lines, version: index + 1, isCurrent: index == versions.count - 1,
-                                             isFirstSeen: index == 0, commitID: nil, commitSubject: nil, coAuthors: [], validUntil: nil))
+                                             isFirstSeen: index == 0, commitID: nil, commitSubject: nil, coAuthors: [], validUntil: nil,
+                                             editDateKnown: known, usageFrom: known || index > 0 ? nil : .distantPast))
         }
         for (commit, file) in commits(for: path, in: repositories) {
             // The same edit seen twice: an observed version with the commit's line counts, within a day.

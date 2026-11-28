@@ -28,9 +28,29 @@ final class OutcomeLedgerTests: XCTestCase {
         try ledger.addEvidence(claimID: claim.id, rung: .checkedIndependently, kind: .note, result: .pass, provenance: .assessed, summary: "A model thinks it holds", at: at(1))
         let status = try XCTUnwrap(ledger.status(claimID: claim.id))
         XCTAssertEqual(status.highest, .claimed)
+        XCTAssertFalse(status.hasStandingPass)
         XCTAssertEqual(status.rungs[.checkedIndependently], .opinionOnly(at: at(1)))
         XCTAssertFalse(EvidenceProvenance.assessed.canRaiseARung)
         XCTAssertTrue(EvidenceProvenance.observed.canRaiseARung && EvidenceProvenance.declared.canRaiseARung)
+    }
+
+    func testProjectChooserCountsOnlyActualStandingPasses() throws {
+        let ledger = OutcomeLedger(url: nil)
+        let claim = try ledger.addClaim(project: "/p", title: "T", criterion: "C", now: at(0))
+        XCTAssertFalse(try XCTUnwrap(ledger.status(claimID: claim.id)).hasStandingPass)
+        try ledger.addEvidence(claimID: claim.id, rung: .deployed, kind: .deploy, result: .pass,
+                               provenance: .observed, summary: "Deployment observed", at: at(1))
+        XCTAssertTrue(try XCTUnwrap(ledger.status(claimID: claim.id)).hasStandingPass)
+        try ledger.addEvidence(claimID: claim.id, rung: .checkedIndependently, kind: .check, result: .fail,
+                               provenance: .observed, summary: "Independent check failed", at: at(2))
+        let capped = try XCTUnwrap(ledger.status(claimID: claim.id))
+        XCTAssertEqual(capped.highest, .checkedLocally)
+        XCTAssertFalse(capped.hasStandingPass, "The cap does not invent a local pass")
+        try ledger.addEvidence(claimID: claim.id, rung: .checkedLocally, kind: .check, result: .pass,
+                               provenance: .observed, summary: "Local check explicitly passed", at: at(3))
+        XCTAssertTrue(try XCTUnwrap(ledger.status(claimID: claim.id)).hasStandingPass)
+        try ledger.changeCriterion(claimID: claim.id, to: "New criterion", rationale: nil, at: at(4))
+        XCTAssertFalse(try XCTUnwrap(ledger.status(claimID: claim.id)).hasStandingPass)
     }
 
     func testALaterFailureOverturnsAnEarlierPassAndCapsTheRungsAboveIt() throws {

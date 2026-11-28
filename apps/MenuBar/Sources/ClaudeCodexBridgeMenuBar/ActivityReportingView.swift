@@ -309,7 +309,32 @@ struct ActivityInsight: Sendable {
     let goalReport: ActivityAccounting.Report?
     let daily7: [ActivityAccounting.Point]
     let sessionReports: [String: ActivityAccounting.Report]
+    /// The two "What stands out" cards. Plan highlights are filtered out of the
+    /// panel, and the rest depend only on the snapshot, so they are built here.
+    let highlights: [ActivityHighlight]
+    /// The four most recently updated sessions.
+    let recentSessions: [ActivitySession]
+    /// Dated receipt and native-observation evidence, oldest first, so
+    /// "recent" is a window lookup instead of a scan.
+    private let evidence: [(date: Date, sessionID: String)]
+    private let indexByID: [String: [Int]]
+    private let laneCache = LaneCache()
     var asOf: Date { overview.generatedAt }
+
+    struct LaneSummary: Sendable { let lanes: [ActivityAnalytics.Lane]; let activeCount: Int }
+
+    /// The lanes depend on the wall clock, which ticks; keep the latest one.
+    private final class LaneCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var entry: (key: Date, hours: Double, value: LaneSummary)?
+        func value(now: Date, hours: Double, build: () -> LaneSummary) -> LaneSummary {
+            lock.lock(); defer { lock.unlock() }
+            if let entry, entry.key == now, entry.hours == hours { return entry.value }
+            let value = build()
+            entry = (now, hours, value)
+            return value
+        }
+    }
 
     init(_ overview: ActivityOverview, now: Date = Date()) {
         self.overview = overview
@@ -328,6 +353,20 @@ struct ActivityInsight: Sendable {
             goalReport = ActivityAccounting.build(overview: overview, sessionIDs: family,
                 from: pinned.goal?.createdAt ?? pinned.createdAt, to: end)
         } else { goalReport = nil }
+        highlights = Array(ActivityHighlights.make(.init(sessions: overview.sessions, from: weekReport.scope.from, to: weekReport.scope.to,
+                                                         account: overview.accountUsage, accounting: weekReport), limit: 12)
+            .filter { ![.planPace, .planLow, .planHealthy].contains($0.kind) }
+            .prefix(2))
+        recentSessions = Array(overview.sessions.sorted { $0.updatedAt > $1.updatedAt }.prefix(4))
+        var items: [(date: Date, sessionID: String)] = []
+        for receipt in report.receipts { if let date = receipt.timestamp { items.append((date: date, sessionID: receipt.sessionID)) } }
+        for item in report.nativeObservations { if let date = item.timestamp { items.append((date: date, sessionID: item.sessionID)) } }
+        items.sort { $0.date < $1.date }
+        evidence = items
+        var index: [String: [Int]] = [:]
+        for (offset, session) in overview.sessions.enumerated() { index[session.id, default: []].append(offset) }
+        indexByID = index
+        _ = lanes(hours: 6)
     }
 
     func withClock(_ date: Date) -> Self { var value = self; value.now = date; return value }
@@ -344,20 +383,32 @@ struct ActivityInsight: Sendable {
         return ActivityAnalytics.descendants(of: pinned, in: overview.sessions)
     }
 
-    func lanes(hours: Double) -> [ActivityAnalytics.Lane] {
-        guard let pinned else { return [] }
-        return ActivityAnalytics.lanes(for: pinned, in: overview.sessions, from: now.addingTimeInterval(-hours * 3_600), to: now)
+    func lanes(hours: Double) -> [ActivityAnalytics.Lane] { laneSummary(hours: hours).lanes }
+
+    /// Lanes plus the count with activity in the last 15 minutes, built once per clock tick.
+    func laneSummary(hours: Double) -> LaneSummary {
+        laneCache.value(now: now, hours: hours) {
+            guard let pinned else { return LaneSummary(lanes: [], activeCount: 0) }
+            let lanes = ActivityAnalytics.lanes(for: pinned, in: overview.sessions, from: now.addingTimeInterval(-hours * 3_600), to: now)
+            return LaneSummary(lanes: lanes, activeCount: lanes.filter { ActivityPresentationPolicy.isRecent($0.lastActivity, now: now) }.count)
+        }
     }
 
     /// Agents with a turn start or end in the last 15 minutes. This is
     /// recent evidence, not a live process check.
     var recentlyActive: [ActivitySession] {
-        let recentIDs = Set((report.receipts.compactMap { receipt -> String? in
-            ActivityPresentationPolicy.isRecent(receipt.timestamp, now: now) ? receipt.sessionID : nil
-        }) + report.nativeObservations.compactMap { item in
-            ActivityPresentationPolicy.isRecent(item.timestamp, now: now) ? item.sessionID : nil
-        })
-        return overview.sessions.filter { recentIDs.contains($0.id) }
+        // isRecent accepts ages in 0...900 seconds: binary-search that window.
+        var low = 0, high = evidence.count
+        let start = now.addingTimeInterval(-900)
+        while low < high { let mid = (low + high) / 2; if evidence[mid].date < start { low = mid + 1 } else { high = mid } }
+        var indices = Set<Int>()
+        var position = low
+        while position < evidence.count, evidence[position].date <= now {
+            let item = evidence[position]
+            if ActivityPresentationPolicy.isRecent(item.date, now: now) { indices.formUnion(indexByID[item.sessionID] ?? []) }
+            position += 1
+        }
+        return indices.sorted().map { overview.sessions[$0] }
     }
 
 }
@@ -497,11 +548,7 @@ struct ActivityHUDView: View {
 
     @ViewBuilder
     private func highlights(_ insight: ActivityInsight) -> some View {
-        let quotas = Dictionary(uniqueKeysWithValues: AgentName.allCases.compactMap { agent in model.status.quota[agent.rawValue].map { (agent, $0) } })
-        let items = ActivityHighlights.make(.init(sessions: insight.overview.sessions, from: insight.weekReport.scope.from, to: insight.weekReport.scope.to, quotas: quotas,
-                                                  account: insight.overview.accountUsage, accounting: insight.weekReport, providerNow: insight.now), limit: 12)
-            .filter { ![.planPace, .planLow, .planHealthy].contains($0.kind) }
-            .prefix(2)
+        let items = insight.highlights
         if !items.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
@@ -519,12 +566,11 @@ struct ActivityHUDView: View {
     // MARK: Goal
 
     private func goalCard(_ session: ActivitySession, insight: ActivityInsight) -> some View {
-        let lanes = insight.lanes(hours: 6)
+        let summary = insight.laneSummary(hours: 6)
+        let lanes = summary.lanes
         let names = insight.goalReport.map { ActivityReportPresentation.models($0) } ?? []
         let efforts = insight.goalReport.map { ActivityReportPresentation.efforts($0) } ?? []
-        let activeLanes = lanes.filter { lane in
-            ActivityPresentationPolicy.isRecent(lane.lastActivity, now: insight.now)
-        }.count
+        let activeLanes = summary.activeCount
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
                 Image(systemName: insight.overview.pinnedSessionID == session.id ? "pin.fill" : "scope")
@@ -660,7 +706,8 @@ struct ActivityHUDView: View {
 
     @ViewBuilder
     private func recentAgents(_ insight: ActivityInsight) -> some View {
-        let sessions = insight.overview.sessions.sorted { $0.updatedAt > $1.updatedAt }.prefix(4)
+        let sessions = insight.recentSessions
+        let recentIDs = Set(insight.recentlyActive.map(\.id))
         if !sessions.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
@@ -668,8 +715,8 @@ struct ActivityHUDView: View {
                     Spacer()
                     Text("\(insight.overview.sessions.count) in total").font(BridgeFont.micro).foregroundStyle(BridgeTheme.textTertiary)
                 }
-                ForEach(Array(sessions)) { session in
-                    let recent = insight.recentlyActive.contains { $0.id == session.id }
+                ForEach(sessions) { session in
+                    let recent = recentIDs.contains(session.id)
                     let own = insight.sessionReports[session.id]
                     let names = own.map { ActivityReportPresentation.models($0) } ?? []
                     Button { model.openActivityReports(sessionID: session.id) } label: {

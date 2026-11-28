@@ -62,10 +62,17 @@ struct ActivityReportsView: View {
     @State private var project = "all"
     @StateObject private var preparation = ReportScopePreparation()
     @State private var cache = ReportScopeCache()
+    @State private var sessionDerivations = SessionDerivationCache()
     @State private var expandedParents: Set<String> = []
     @State private var aboutExpanded = false
     /// Bumped when the operator confirms or removes a project grouping, so the page re-files.
     @State private var groupingTick = 0
+    /// The tab last open inside each destination, so its sidebar row returns there.
+    @State private var lastTab: [BridgeDestination: BridgePage] = [:]
+    /// When Today was last left; Today shows what changed since then.
+    @AppStorage("bridge.today.lastVisit") private var todayLastVisitRaw: Double = 0
+    @State private var todayOpened = false
+    private var todayLastVisit: Date? { todayLastVisitRaw > 0 ? Date(timeIntervalSince1970: todayLastVisitRaw) : nil }
 
     private var section: BridgePage { navigation.page }
     private var period: ReportPeriod { ReportPeriod(rawValue: periodRaw) ?? .week }
@@ -82,16 +89,19 @@ struct ActivityReportsView: View {
     private var scopeKey: ReportScope.Key {
         .init(generatedAt: incomingOverview.generatedAt, sessionCount: incomingOverview.sessions.count, pinnedSessionID: incomingOverview.pinnedSessionID,
               // The Skills page searches skills, not sessions.
-              provider: section == .credits ? "codex" : provider, project: project, query: section == .skills ? "" : appliedQuery,
-              cutoff: period.cutoff(at: requestedNow), now: requestedNow,
+              // Today is account-wide and covers the last 24 hours, whatever the filters say.
+              provider: section == .credits ? "codex" : section == .today ? "all" : provider, project: section == .today ? "all" : project,
+              query: section == .skills || section == .today ? "" : appliedQuery,
+              cutoff: (section == .today ? .day : period).cutoff(at: requestedNow), now: requestedNow,
               snapshotRevision: model.activityRevision, projectGrouping: ProjectIdentity.shared.revision + groupingTick)
     }
     private var preparationKey: PreparedReportScope.Key? {
         guard navigation.isWindowVisible, section.needsActivityCollection, section != .journal, section != .tokenHistory, section != .resume,
               incomingOverview.generatedAt != .distantPast else { return nil }
         if navigation.replaySelection != nil { return preparation.prepared?.key }
+        let period = section == .today ? ReportPeriod.day : self.period
         return .init(scope: scopeKey, chartCutoff: period.cutoff(at: requestedNow) ?? requestedNow.addingTimeInterval(-30 * 86_400),
-                     hourly: isHourly, period: period, includeCreditEstimates: section == .credits)
+                     hourly: period.granularity == .hour, period: period, includeCreditEstimates: section == .credits)
     }
     private var prepared: PreparedReportScope? {
         preparation.displayed(for: preparationKey)
@@ -123,14 +133,20 @@ struct ActivityReportsView: View {
     private var sessions: [ActivitySession] { scope.sessions }
     private var turns: [ActivityTurn] { scope.turns }
     /// The prepared scope already holds these; recompute only before it exists.
-    private var projects: [String] { prepared?.scope.projects ?? Array(Set(overview.sessions.compactMap { ProjectIdentity.shared.canonical($0.projectPath) })).sorted() }
+    private var projects: [String] { prepared?.scope.projects ?? derivations.canonicalProjects }
+    /// Per-snapshot passes over every session, done once instead of every body.
+    private var derivations: SessionDerivationCache.Values {
+        // The displayed snapshot's revision: a refresh can change sessions without changing their time or count.
+        sessionDerivations.values(overview: overview, revision: prepared?.key.scope.snapshotRevision ?? model.activityRevision,
+                                  grouping: ProjectIdentity.shared.revision + groupingTick)
+    }
     private var selected: ActivitySession? { overview.sessions.first { $0.id == navigation.selectedSessionID } }
     private var quotaMap: [AgentName: QuotaEstimate] {
         Dictionary(uniqueKeysWithValues: AgentName.allCases.compactMap { agent in model.status.quota[agent.rawValue].map { (agent, $0) } })
     }
     private var availableProviders: [AgentName] {
-        let present = Set(overview.sessions.map(\.provider))
-        return [AgentName.claude, .codex, .grok].filter { $0 != .grok || present.contains(.grok) }
+        let hasGrok = derivations.hasGrok
+        return [AgentName.claude, .codex, .grok].filter { $0 != .grok || hasGrok }
     }
 
     var body: some View {
@@ -141,47 +157,7 @@ struct ActivityReportsView: View {
                 header
                 Divider()
                 banners
-                // A closed or minimised window keeps its hosting view; don't
-                // rebuild pages nobody can see.
-                if !navigation.isWindowVisible {
-                    Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if section == .resume {
-                    ResumeView(overview: incomingOverview, isCollecting: model.isRefreshingActivity || incomingOverview.generatedAt == .distantPast, quotas: quotaMap)
-                } else if section == .tokenHistory {
-                    TokenHistoryView(overview: incomingOverview,
-                                     isCollecting: model.isRefreshingActivity || incomingOverview.generatedAt == .distantPast)
-                } else if section == .credits {
-                    CreditHistoryView(model: model, localEstimates: prepared?.creditEstimates,
-                        localUpdating: preparation.isPreparing || prepared == nil,
-                        localScopeLabel: "Local token filters · \(period.phrase) · snapshot \(ActivityFormat.relative(overview.generatedAt))",
-                        sessions: overview.sessions,
-                        openSession: { id in navigation.navigate(to: .goals); navigation.selectedSessionID = id })
-                } else if section.needsActivityCollection {
-                    ZStack {
-                        // Keep the chart/goal view mounted while inspecting so
-                        // Back restores scroll, expansion, range and grouping.
-                        activityContent
-                            .environment(\.activityContentVisible, navigation.replaySelection == nil)
-                            .environment(\.inspectedTurn, navigation.turnInspection.map { InspectedTurn(sessionID: $0.sessionID, turnID: $0.turnID) })
-                            .opacity(navigation.replaySelection == nil ? 1 : 0)
-                            .allowsHitTesting(navigation.replaySelection == nil)
-                            .accessibilityHidden(navigation.replaySelection != nil)
-                        if navigation.replaySelection == nil, let inspection = navigation.turnInspection {
-                            turnDrawer(inspection)
-                        }
-                        if let replay = navigation.replaySelection {
-                            GoalReplayView(selection: replay, model: model, close: { navigation.goBack() })
-                                .id(replay.id).background(BridgeTheme.ink)
-                        }
-                    }
-                    .animation(BridgeTheme.reduceMotion ? .easeOut(duration: 0.12) : .spring(response: 0.32, dampingFraction: 0.9),
-                               value: navigation.turnInspection == nil)
-                    .onChange(of: prepared?.key.scope.snapshotRevision) { revision in
-                        if let revision { navigation.rebaseTurnInspection(on: overview, revision: revision) }
-                    }
-                } else {
-                    workspaceContent
-                }
+                pageContent
                 Divider()
                 footer
             }
@@ -204,6 +180,22 @@ struct ActivityReportsView: View {
             else { preparation.suspend() }
         }
         .onReceive(NotificationCenter.default.publisher(for: ProjectIdentity.didChange)) { _ in groupingTick += 1 }
+        .onChange(of: section) { page in
+            lastTab[page.destination] = page
+            // Leaving Today marks what was seen, so the next visit shows only what changed since.
+            if page != .today, todayOpened { todayLastVisitRaw = Date().timeIntervalSince1970; todayOpened = false }
+            if page == .today { todayOpened = true }
+        }
+        .onChange(of: navigation.isWindowVisible) { visible in
+            // Closing the window on Today counts as having looked.
+            if !visible, section == .today { todayLastVisitRaw = Date().timeIntervalSince1970; todayOpened = false }
+            if visible, section == .today { todayOpened = true }
+        }
+        .onAppear {
+            lastTab[section.destination] = section
+            if section == .today { todayOpened = true }
+            if ProcessInfo.processInfo.environment["BRIDGE_UI_PREVIEW"] == "1", let path = ProcessInfo.processInfo.environment["BRIDGE_RESUME_PROJECT"] { project = path }
+        }
         .onDisappear { preparation.deactivate(); cache.reset() }
         .onReceive(NotificationCenter.default.publisher(for: AcceptanceProbe.command)) { note in
             guard AcceptanceProbe.isActive, AcceptanceProbe.requestScope(note) == "hub" else { return }
@@ -244,6 +236,77 @@ struct ActivityReportsView: View {
             if !query.isEmpty { try? await Task.sleep(for: .milliseconds(220)) }
             guard !Task.isCancelled else { return }
             appliedQuery = query
+        }
+    }
+
+    /// The page itself, by section. Kept apart from `body` so the compiler
+    /// can type-check each part in reasonable time.
+    @ViewBuilder private var pageContent: some View {
+        // A closed or minimised window keeps its hosting view; don't
+        // rebuild pages nobody can see.
+        if !navigation.isWindowVisible {
+            Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if section == .resume {
+            ZStack {
+                ResumeView(overview: incomingOverview, isCollecting: model.isRefreshingActivity || incomingOverview.generatedAt == .distantPast, quotas: quotaMap,
+                           scanCommits: { model.analyzeActivityRepositories() }, isScanningCommits: model.isAnalyzingRepositories,
+                           project: $project,
+                           openTurn: { location in
+                               navigation.inspectTurn(overview: incomingOverview, sessionID: location.sessionID, turnID: location.turnID, focusItemID: location.itemID,
+                                                      snapshotRevision: model.activityRevision)
+                           },
+                           reviewCommits: { navigation.navigate(to: .projects) })
+                    .opacity(navigation.replaySelection == nil ? 1 : 0)
+                    .allowsHitTesting(navigation.replaySelection == nil)
+                if navigation.replaySelection == nil, let inspection = navigation.turnInspection {
+                    turnDrawer(inspection, showSession: { id in navigation.navigate(to: .now); navigation.selectedSessionID = id })
+                }
+                if let replay = navigation.replaySelection {
+                    GoalReplayView(selection: replay, model: model, close: { navigation.goBack() }).id(replay.id).background(BridgeTheme.ink)
+                }
+            }
+            .animation(BridgeTheme.reduceMotion ? .easeOut(duration: 0.12) : .spring(response: 0.32, dampingFraction: 0.9), value: navigation.turnInspection == nil)
+        } else if section == .today {
+            TodayView(overview: overview, prepared: prepared, quotas: quotaMap, lastVisit: todayLastVisit,
+                      isCollecting: model.isRefreshingActivity || incomingOverview.generatedAt == .distantPast,
+                      // Opening one project from Today isn't having looked at the rest.
+                      openProject: { path in todayOpened = false; project = path; navigation.navigate(to: .resume) },
+                      openPage: { navigation.navigate(to: $0) })
+        } else if section == .tokenHistory {
+            accountWideNote("Tokens")
+            TokenHistoryView(overview: incomingOverview,
+                             isCollecting: model.isRefreshingActivity || incomingOverview.generatedAt == .distantPast)
+        } else if section == .credits {
+            CreditHistoryView(model: model, localEstimates: prepared?.creditEstimates,
+                localUpdating: preparation.isPreparing || prepared == nil,
+                localScopeLabel: "This Mac · \(project == "all" ? "all projects" : projectLabels[project] ?? (project as NSString).lastPathComponent) · \(period.phrase) · estimated · snapshot \(ActivityFormat.relative(overview.generatedAt))",
+                sessions: overview.sessions,
+                openSession: { id in navigation.navigate(to: .goals); navigation.selectedSessionID = id })
+        } else if section.needsActivityCollection {
+            ZStack {
+                // Keep the chart/goal view mounted while inspecting so
+                // Back restores scroll, expansion, range and grouping.
+                activityContent
+                    .environment(\.activityContentVisible, navigation.replaySelection == nil)
+                    .environment(\.inspectedTurn, navigation.turnInspection.map { InspectedTurn(sessionID: $0.sessionID, turnID: $0.turnID) })
+                    .opacity(navigation.replaySelection == nil ? 1 : 0)
+                    .allowsHitTesting(navigation.replaySelection == nil)
+                    .accessibilityHidden(navigation.replaySelection != nil)
+                if navigation.replaySelection == nil, let inspection = navigation.turnInspection {
+                    turnDrawer(inspection)
+                }
+                if let replay = navigation.replaySelection {
+                    GoalReplayView(selection: replay, model: model, close: { navigation.goBack() })
+                        .id(replay.id).background(BridgeTheme.ink)
+                }
+            }
+            .animation(BridgeTheme.reduceMotion ? .easeOut(duration: 0.12) : .spring(response: 0.32, dampingFraction: 0.9),
+                       value: navigation.turnInspection == nil)
+            .onChange(of: prepared?.key.scope.snapshotRevision) { revision in
+                if let revision { navigation.rebaseTurnInspection(on: overview, revision: revision) }
+            }
+        } else {
+            workspaceContent
         }
     }
 
@@ -308,17 +371,25 @@ struct ActivityReportsView: View {
             .accessibilityLabel(BridgeBrand.productName)
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 18) {
-                    ForEach(BridgePageGroup.allCases) { group in
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(group.rawValue).font(BridgeFont.captionMedium).foregroundStyle(BridgeTheme.textTertiary)
-                                .padding(.horizontal, SidebarGrid.inset).padding(.bottom, 5)
-                                .accessibilityAddTraits(.isHeader)
-                            ForEach(group.pages) { item in sidebarItem(item) }
+                    VStack(alignment: .leading, spacing: 1) {
+                        ForEach(BridgeDestination.primary) { destination in
+                            destinationItem(destination)
+                            if destination == .projects { chosenProject }
                         }
+                    }
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(BridgeDestination.tools.rawValue).font(BridgeFont.captionMedium).foregroundStyle(BridgeTheme.textTertiary)
+                            .padding(.horizontal, SidebarGrid.inset).padding(.bottom, 5)
+                            .accessibilityAddTraits(.isHeader)
+                        ForEach(BridgeDestination.tools.pages) { sidebarItem($0) }
                     }
                 }
                 .padding(.bottom, 12)
             }
+            .background { numberedShortcuts }
+            VStack(alignment: .leading, spacing: 1) {
+                ForEach(BridgeDestination.utility) { destinationItem($0) }
+            }.padding(.bottom, 6)
             sidebarFooter
         }
         .padding(.horizontal, SidebarGrid.margin)
@@ -353,9 +424,89 @@ struct ActivityReportsView: View {
         .padding(.leading, SidebarGrid.inset).frame(height: SidebarGrid.statusBar)
     }
 
+    /// ⌘1–⌘9 keep their pages after the regrouping; the rows no longer carry them.
+    private var numberedShortcuts: some View {
+        ZStack {
+            ForEach(BridgePage.numberedShortcuts) { page in
+                Button("") { navigation.navigate(to: page) }
+                    .modifier(OptionalShortcut(key: page.shortcutNumber.map { KeyEquivalent(Character(String($0))) }))
+                    .opacity(0).frame(width: 0, height: 0).accessibilityHidden(true)
+            }
+        }
+    }
+
+    /// Said on pages whose figures don't follow the chosen project, so a
+    /// project-filtered visit can't read them as that project's.
+    @ViewBuilder private func accountWideNote(_ page: String) -> some View {
+        if project != "all" {
+            Label("\(page) are account-wide and cover every project, not just \(chosenProjectName).", systemImage: "globe")
+                .font(BridgeFont.caption).foregroundStyle(BridgeTheme.textSecondary)
+                .padding(.horizontal, 22).padding(.vertical, 8).frame(maxWidth: .infinity, alignment: .leading)
+                .background(BridgeTheme.inkRaised)
+                .accessibilityIdentifier("bridge.scope.account-wide")
+        }
+    }
+
+    /// The chosen project's display name; the unattributed bucket says so in words.
+    private var chosenProjectName: String {
+        project == ActivityAccountingQuery.unattributedProjectID ? "No project recorded"
+            : ReportScope.labels(for: [project])[project] ?? (project as NSString).lastPathComponent
+    }
+
+    /// The project every report follows, under Projects, with a way to clear it.
+    @ViewBuilder private var chosenProject: some View {
+        if project != "all" {
+            HStack(spacing: 6) {
+                Text(chosenProjectName)
+                    .font(BridgeFont.caption).foregroundStyle(BridgeTheme.textSecondary).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 2)
+                Button { project = "all" } label: { Image(systemName: "xmark").font(.system(size: 8, weight: .bold)) }
+                    .buttonStyle(.plain).foregroundStyle(BridgeTheme.textTertiary)
+                    .help("Show all projects again").accessibilityLabel("Clear the chosen project")
+            }
+            .padding(.leading, SidebarGrid.inset + SidebarGrid.glyph + SidebarGrid.gap).padding(.trailing, SidebarGrid.inset)
+            .frame(height: 20)
+            .help("The brief, Activity, Models, Skills and Credits follow this project; Tokens and Plans and limits stay account-wide")
+            .accessibilityIdentifier("bridge.sidebar.chosen-project")
+        }
+    }
+
+    /// A destination row opens the tab last used inside it.
+    private func destinationItem(_ destination: BridgeDestination) -> some View {
+        let selected = section.destination == destination
+        let page = selected ? section : (lastTab[destination].flatMap { destination.pages.contains($0) ? $0 : nil } ?? destination.pages[0])
+        return Button { navigation.navigate(to: page) } label: {
+            HStack(spacing: SidebarGrid.gap) {
+                Image(systemName: destination.icon)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(selected ? BridgeTheme.brand : BridgeTheme.textSecondary)
+                    .frame(width: SidebarGrid.glyph)
+                Text(destination.rawValue).font(BridgeFont.body)
+                    .foregroundStyle(selected ? BridgeTheme.textPrimary : BridgeTheme.textPrimary.opacity(0.7))
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                destinationBadge(destination, selected: selected)
+            }
+            .padding(.horizontal, SidebarGrid.inset).frame(height: SidebarGrid.row)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(SidebarRowButtonStyle(selected: selected))
+        .accessibilityLabel(destination.rawValue)
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
+        .accessibilityIdentifier("bridge.sidebar.\(destination.id)")
+        .help(destination.subtitle)
+    }
+
+    @ViewBuilder private func destinationBadge(_ destination: BridgeDestination, selected: Bool) -> some View {
+        switch destination {
+        case .today: sidebarBadge(.now, selected: selected)
+        case .usage: sidebarBadge(.accounts, selected: selected)
+        default: EmptyView()
+        }
+    }
+
     private func sidebarItem(_ item: BridgePage) -> some View {
         let selected = section == item
-        let shortcut = item.shortcutNumber.map { KeyEquivalent(Character(String($0))) }
         return Button { navigation.navigate(to: item) } label: {
             HStack(spacing: SidebarGrid.gap) {
                 Image(systemName: item.icon)
@@ -368,17 +519,39 @@ struct ActivityReportsView: View {
                     .foregroundStyle(selected ? BridgeTheme.textPrimary : BridgeTheme.textPrimary.opacity(0.7))
                     .lineLimit(1)
                 Spacer(minLength: 0)
-                sidebarBadge(item, selected: selected)
             }
             .padding(.horizontal, SidebarGrid.inset).frame(height: SidebarGrid.row)
             .contentShape(Rectangle())
         }
         .buttonStyle(SidebarRowButtonStyle(selected: selected))
-        .modifier(OptionalShortcut(key: shortcut))
         .accessibilityLabel(item.title)
         .accessibilityAddTraits(selected ? [.isSelected] : [])
         .accessibilityIdentifier("bridge.sidebar.\(item.id)")
-        .help(shortcut.map { "\(item.subtitle)  ⌘\($0.character)" } ?? item.subtitle)
+        .help(item.subtitle)
+    }
+
+    /// The pages of the current destination, as tabs under the page title.
+    @ViewBuilder private var destinationTabs: some View {
+        let pages = section.destination.pages
+        if pages.count > 1 && navigation.replaySelection == nil {
+            HStack(spacing: 18) {
+                ForEach(pages) { page in
+                    let selected = page == section
+                    Button { navigation.navigate(to: page) } label: {
+                        VStack(spacing: 5) {
+                            Text(page.tabTitle).font(BridgeFont.secondaryMedium)
+                                .foregroundStyle(selected ? BridgeTheme.textPrimary : BridgeTheme.textSecondary)
+                            Capsule().fill(selected ? BridgeTheme.brand : Color.clear).frame(height: 2)
+                        }.fixedSize().contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(selected ? [.isSelected] : [])
+                    .accessibilityIdentifier("bridge.tab.\(page.id)")
+                    .help(page.shortcutNumber.map { "\(page.subtitle)  ⌘\($0)" } ?? page.subtitle)
+                }
+                Spacer(minLength: 0)
+            }
+        }
     }
 
     @ViewBuilder private func sidebarBadge(_ item: BridgePage, selected: Bool) -> some View {
@@ -442,6 +615,7 @@ struct ActivityReportsView: View {
                         .accessibilityLabel("Forward").keyboardShortcut("]", modifiers: .command).help("Forward (⌘])")
                 }
             }
+            destinationTabs
             if section.showsActivityFilters && navigation.isWindowVisible && navigation.replaySelection == nil {
                 activityFilters
             }
@@ -596,7 +770,7 @@ struct ActivityReportsView: View {
 
     /// The turn drawer overlays the page's trailing edge. Empty space passes
     /// clicks through, so another swimlane block can be chosen while it's open.
-    private func turnDrawer(_ inspection: TurnInspectionSelection) -> some View {
+    private func turnDrawer(_ inspection: TurnInspectionSelection, showSession: ((String) -> Void)? = nil) -> some View {
         GeometryReader { proxy in
             TurnDrawer(selection: inspection,
                        focus: { navigation.focusTurn($0) },
@@ -604,7 +778,7 @@ struct ActivityReportsView: View {
                        openReplay: { session, turn in
                            navigation.openReplay(overview: inspection.overview, sessionID: session, focusTurnIDs: turn.map { [$0] } ?? [])
                        },
-                       showSession: { navigation.selectedSessionID = $0 })
+                       showSession: showSession ?? { navigation.selectedSessionID = $0 })
                 .frame(width: min(460, max(340, proxy.size.width * 0.46)))
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
         }
@@ -633,6 +807,7 @@ struct ActivityReportsView: View {
         case .settings:
             SettingsView(model: model, openAccounts: { model.openPage(.accounts) }).acceptanceProbe("page.settings")
         case .accounts:
+            accountWideNote("Plans and limits")
             ScrollView {
                 AccountsView(model: model, accounts: model.accounts)
                     .padding(22).frame(maxWidth: 880)
@@ -788,7 +963,7 @@ struct ActivityReportsView: View {
         return MetricStrip(items: [
             MetricItem(title: "Active time", icon: "clock", value: ActivityFormat.duration(current.activeSeconds),
                        footnote: summed ?? "At least one agent working",
-                       info: "Time when at least one agent was working, with overlaps counted once. It includes waiting for tools and replies. A Claude request is timed from the prompt or tool result that triggered it to its last record; one with no recorded trigger isn't timed. A single turn longer than 24 hours is left out as suspect." + (timing.sentence.map { " " + $0 } ?? "") + trend + gaps,
+                       info: "Time when at least one agent was working, with overlaps counted once. It includes waiting for tools and replies. " + ActivityAnalytics.TimingMethod.sentence + (timing.sentence.map { " " + $0 } ?? "") + trend + gaps,
                        series: daily.map(\.measuredActiveSeconds), emptyIndices: noRecords),
             MetricItem(title: "Model steps", icon: "bubble.left.and.text.bubble.right", value: ActivityReportPresentation.steps(accounting),
                        footnote: stepPace,
@@ -878,7 +1053,7 @@ struct ActivityReportsView: View {
         return reportCard {
             CardHeader(title: "Agents at work, day by day", icon: "person.2.wave.2",
                        subtitle: peak.flatMap { day in day.averageAgents.map { "Busiest: \(format($0)) agents on average · \(weekdayLabel(day.day))" } } ?? "No timed requests yet",
-                       info: "Average agents working across each day, from saved request start and end times, including waits. 2.5 can mean two agents all day and a third for half of it. Requests overlapping in the same session count once, and copied history is not another agent. Today covers only the hours so far. Claude doesn't save when a request ends, so its time isn't counted yet. A dotted line means requests were saved without usable timing; a dash means no dated requests were saved. Neither proves no work happened.") {
+                       info: "Average agents working across each day, from saved request start and end times, including waits. 2.5 can mean two agents all day and a third for half of it. Requests overlapping in the same session count once, and copied history is not another agent. Today covers only the hours so far. " + ActivityAnalytics.TimingMethod.sentence + " A dotted line means requests were saved without usable timing; a dash means no dated requests were saved. Neither proves no work happened.") {
                 if let typicalHours, typicalHours > 0 {
                     Tag(text: "Busy \(hoursLabel(typicalHours)) a day", color: BridgeTheme.codex)
                         .help("Average hours per full day when at least one agent was working, overlaps counted once")
@@ -1543,8 +1718,8 @@ struct ActivityReportsView: View {
             if sessions.isEmpty {
                 HubEmptyState(icon: "rectangle.stack", title: "No sessions in this view",
                               message: "Try a longer period or clear the filters. Agent Hub picks up new sessions automatically.",
-                              actionTitle: isFiltered || provider != "all" ? "Clear filters" : nil,
-                              action: { query = ""; provider = "all"; project = "all" })
+                              actionTitle: narrowingAction?.title ?? (isFiltered || provider != "all" ? "Clear filters" : nil),
+                              action: narrowingAction?.run ?? { query = ""; provider = "all"; project = "all" })
             } else {
                 TimelineView(.periodic(from: .now, by: 30)) { context in
                   LazyVStack(alignment: .leading, spacing: 4) {
@@ -1695,6 +1870,15 @@ struct ActivityReportsView: View {
         .accessibilityHint("Open session details")
     }
 
+    /// What widens an empty view: a single project, else a short period.
+    private var narrowingAction: (title: String, run: () -> Void)? {
+        // A search or provider filter is cleared with the rest ("Clear filters"), so one click is enough.
+        if !appliedQuery.isEmpty || provider != "all" { return ("Clear filters", { query = ""; appliedQuery = ""; provider = "all"; project = "all" }) }
+        if project != "all" { return ("Show all projects", { project = "all" }) }
+        if period == .day || period == .week { return ("Use 30 days", { periodRaw = ReportPeriod.month.rawValue }) }
+        return nil
+    }
+
     // MARK: Goals
 
     private var goalContent: some View {
@@ -1702,7 +1886,7 @@ struct ActivityReportsView: View {
             let goalSessions = sessions.filter { $0.goal != nil }
             if goalSessions.isEmpty {
                 HubEmptyState(icon: "scope", title: "No goals in this view",
-                              message: "A goal appears when you give Codex a long-running objective. Its agents, timeline and progress show up here.")
+                              message: "A goal appears when a Codex session records a long-running objective. Its agents, timeline and progress show up here.")
             }
             ForEach(goalSessions) { session in
                 GoalDetailCard(session: session, overview: overview, snapshotRevision: readyReport.key.scope.snapshotRevision,
@@ -1714,7 +1898,7 @@ struct ActivityReportsView: View {
 
     // MARK: Projects
 
-    private var projectLabels: [String: String] { prepared?.scope.projectLabels ?? ReportScope.labels(for: Set(projects)) }
+    private var projectLabels: [String: String] { prepared?.scope.projectLabels ?? derivations.labelsForCanonical }
 
     private func projectName(_ path: String?) -> String {
         guard let path else { return ActivityDisplay.project(nil) }
@@ -1765,12 +1949,11 @@ struct ActivityReportsView: View {
             if shipped.hasScan {
                 MetricStrip(items: ShippedPresentation.metrics(shipped, periodPhrase: period.phrase), tint: BridgeTheme.brand)
             }
-            ProjectGroupsView(roots: Set(overview.sessions.compactMap(\.projectPath)),
-                              sessionCounts: Dictionary(overview.sessions.compactMap { $0.projectPath }.map { ($0, 1) }, uniquingKeysWith: +),
-                              labels: ReportScope.labels(for: Set(overview.sessions.compactMap(\.projectPath))))
+            ProjectGroupsView(roots: derivations.rawRoots, sessionCounts: derivations.rawCounts, labels: derivations.rawLabels)
             ForEach(projectGroups, id: \.path) { group in projectCard(group, assignments: assignments) }
             if projectGroups.isEmpty {
-                HubEmptyState(icon: "folder.badge.questionmark", title: "No projects in this view", message: "Sessions show up here once Agent Hub knows which folder they worked in.")
+                HubEmptyState(icon: "folder.badge.questionmark", title: "No projects in this view", message: "Sessions show up here once Agent Hub knows which folder they worked in.",
+                              actionTitle: narrowingAction?.title, action: narrowingAction?.run)
             }
         }
     }
@@ -1887,7 +2070,7 @@ struct ActivityReportsView: View {
     private func shippedTotals(_ project: ShippedCodeReport.Project) -> some View {
         HStack(spacing: 12) {
             LinesChangedLabel(lines: project.lines, font: .system(size: 13, weight: .semibold))
-            Text("\(project.commits) \(project.commits == 1 ? "commit" : "commits") · \(project.linkedCommits) linked")
+            Text("\(project.commits) \(project.commits == 1 ? "commit" : "commits") · \(ShippedCodeReport.linkPhrase(strong: project.strongLinkedCommits, linked: project.linkedCommits))")
                 .font(BridgeFont.caption).foregroundStyle(BridgeTheme.textSecondary)
             if project.coAuthoredCommits > 0 {
                 Tag(text: "\(project.coAuthoredCommits) co-authored", color: BridgeTheme.brand)
@@ -1977,7 +2160,8 @@ struct ActivityReportsView: View {
         let total = max(1, summary.totalObservedSteps)
         return VStack(alignment: .leading, spacing: 14) {
             if rows.isEmpty {
-                HubEmptyState(icon: "cpu", title: "No models in this view", message: "Models appear once a session records which one answered.")
+                HubEmptyState(icon: "cpu", title: "No models in this view", message: "Models appear once a session records which one answered.",
+                              actionTitle: narrowingAction?.title, action: narrowingAction?.run)
             } else {
                 reportCard {
                     CardHeader(title: "Share of the work", icon: "chart.bar.xaxis", subtitle: summary.totalObservedSteps > 0 ? "\(summary.totalObservedSteps.formatted()) observed model steps in \(period.phrase)" : "Step-level details aren't available in this view yet",
@@ -2269,6 +2453,13 @@ struct ActivityReportsView: View {
 
     // MARK: Journal
     private var journalContent: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            SavedBriefsView(project: project == "all" || project == ActivityAccountingQuery.unattributedProjectID ? nil : project, openBrief: { navigation.navigate(to: .resume) })
+            dailyJournal
+        }
+    }
+
+    private var dailyJournal: some View {
         DailyBriefView(journal: model.dailyBrief, hasActivity: !overview.sessions.isEmpty,
                        collectedAt: overview.generatedAt == .distantPast ? nil : overview.generatedAt,
                        create: model.publishActivityJournal)
@@ -2296,7 +2487,7 @@ private struct EvidenceChecksum: View {
     @State private var digest: (revision: UInt64, value: String)?
 
     var body: some View {
-        Text("Evidence checksum \(digest.map { $0.revision == revision ? $0.value : "updating…" } ?? "calculating…")")
+        Text("Report fingerprint (changes when the data does): \(digest.map { $0.revision == revision ? $0.value : "updating…" } ?? "calculating…")")
             .font(BridgeFont.mono).textSelection(.enabled)
             .task(id: revision) {
                 let report = report
@@ -2304,5 +2495,43 @@ private struct EvidenceChecksum: View {
                 guard !Task.isCancelled else { return }
                 digest = (revision, value)
             }
+    }
+}
+
+/// Whole-snapshot derivations the workspace reads in several bodies. Keyed by
+/// snapshot time, session count and project grouping, so a redraw reads it.
+final class SessionDerivationCache {
+    struct Values {
+        let hasGrok: Bool
+        let canonicalProjects: [String]
+        let labelsForCanonical: [String: String]
+        let rawRoots: Set<String>
+        let rawCounts: [String: Int]
+        let rawLabels: [String: String]
+    }
+    private var key: (Date, Int, UInt64, Int)?
+    private var cached: Values?
+
+    func values(overview: ActivityOverview, revision: UInt64, grouping: Int) -> Values {
+        let next = (overview.generatedAt, overview.sessions.count, revision, grouping)
+        if let key, key == next, let cached { return cached }
+        var hasGrok = false
+        var canonical = Set<String>()
+        var counts: [String: Int] = [:]
+        for session in overview.sessions {
+            if session.provider == .grok { hasGrok = true }
+            if let path = session.projectPath {
+                counts[path, default: 0] += 1
+                if let name = ProjectIdentity.shared.canonical(path) { canonical.insert(name) }
+            }
+        }
+        // Matches the previous per-call passes: canonical() sees nil paths too.
+        for session in overview.sessions where session.projectPath == nil {
+            if let name = ProjectIdentity.shared.canonical(nil) { canonical.insert(name) }
+        }
+        let values = Values(hasGrok: hasGrok, canonicalProjects: canonical.sorted(), labelsForCanonical: ReportScope.labels(for: canonical),
+                            rawRoots: Set(counts.keys), rawCounts: counts, rawLabels: ReportScope.labels(for: Set(counts.keys)))
+        key = next; cached = values
+        return values
     }
 }

@@ -3,19 +3,55 @@ import BridgeCore
 import Charts
 import SwiftUI
 
-/// The page to read before resuming a long goal. It judges, verifies and finds
-/// patterns in work done in Claude Code and Codex; it never starts or steers an
-/// agent. Everything shown is read from this Mac's saved records and the
-/// operator's own entries, and says how much of the project it covers.
+/// Analysis results for project briefs, kept per project outside the page so
+/// leaving the page, refreshing or switching projects can't lose or misplace
+/// one. Each result is stored under the project, grouping and records it was
+/// built from (`ProjectBriefKey`).
+@MainActor
+final class ProjectBriefStore: ObservableObject {
+    static let shared = ProjectBriefStore()
+    @Published private(set) var results = ProjectBriefResults<ProjectAnalysis>()
+
+    func lookup(_ key: ProjectBriefKey) -> ProjectBriefResults<ProjectAnalysis>.Lookup? { results.lookup(key) }
+    func isRunning(_ project: String) -> Bool { results.isRunning(project) }
+
+    func analyze(_ key: ProjectBriefKey, sessions: [ActivitySession], repository: ActivityRepository?) {
+        let run = results.begin(key)
+        Task {
+            let value = await Task.detached(priority: .utility) { ProjectAnalyzer.analyze(sessions: sessions, project: key.project, repository: repository) }.value
+            results.publish(value, builtFrom: key, run: run)
+        }
+    }
+
+    /// Screenshots only: an invented analysis shown as current.
+    func seed(_ value: ProjectAnalysis, key: ProjectBriefKey) {
+        let run = results.begin(key); results.publish(value, builtFrom: key, run: run)
+    }
+}
+
+/// The project brief: one project, what changed, what still holds, and one
+/// click to the evidence. It judges, verifies and finds patterns in work done
+/// in Claude Code and Codex; it never starts or steers an agent. Everything
+/// shown is read from this Mac's saved records and the operator's own
+/// entries, and says how much of the project it covers.
 struct ResumeView: View {
     var overview: ActivityOverview
     var isCollecting = false
     /// The plan windows providers report, for the forecast runway line.
     var quotas: [AgentName: QuotaEstimate] = [:]
+    /// Reads commit history from the project folders (an explicit, local Git read).
+    var scanCommits: (() -> Void)? = nil
+    var isScanningCommits = false
+    /// The project chosen for every report ("all" when none is).
+    @Binding var project: String
+    /// Opens the exact turn (and tool call) a finding or route step came from.
+    var openTurn: ((FindingLocator.Location) -> Void)? = nil
+    /// Opens this project's commits.
+    var reviewCommits: (() -> Void)? = nil
 
-    @State private var project: String?
-    @State private var analysis: ProjectAnalysis?
-    @State private var analyzing = false
+    @ObservedObject private var store = ProjectBriefStore.shared
+    /// Values reused across redraws until the ledger, the project or the snapshot changes.
+    @State private var memo = BriefMemo()
     @State private var tick = 0
     @State private var newClaimTitle = ""
     @State private var newClaimCriterion = ""
@@ -24,8 +60,18 @@ struct ResumeView: View {
     @State private var newDecisionReopen = ""
     @State private var evidenceFor: ClaimStatus?
     @State private var criterionFor: ClaimStatus?
+    @State private var targetFor: ClaimStatus?
+    @State private var importFor: ClaimStatus?
     @State private var copied = false
+    @State private var saved = false
+    @State private var journeyDone = false
+    @State private var showAllProjects = false
+    @State private var saveError: String?
     @State private var message: String?
+    /// Forms the operator opened from the brief's "Record" row.
+    @State private var showClaims = false
+    @State private var showDecisions = false
+    @State private var showForecasts = false
 
     @State private var forecastTitle = ""
     @State private var forecastMetric = GoalForecast.Metric.days
@@ -36,74 +82,235 @@ struct ResumeView: View {
     @State private var decisionError: String?
     @State private var forecastError: String?
     @State private var compareByModel = false
+    @State private var proofDays = 7
+    @State private var route: RouteTrace?
+    @State private var proof: ProofDiff?
+    /// What `route` and `proof` were built from; they are used only while it still matches.
+    @State private var builtFrom: String?
+    /// Counts finished rebuilds, so a rebuild for unchanged inputs still refreshes the cached brief.
+    @State private var builds = 0
+    /// A routine refresh isn't part of this, so the brief doesn't blank every minute; it
+    /// is rebuilt in the background and replaced when ready.
+    private var inputs: String { "\(selected ?? "")|\(analysis?.analysedAt.timeIntervalSinceReferenceDate ?? 0)|\(proofDays)|\(tick)" }
+    /// The comparison and route for what is on screen now, or nil while they are rebuilt.
+    private var currentProof: ProofDiff? { builtFrom == inputs ? proof : nil }
+    private var currentRoute: RouteTrace? { builtFrom == inputs ? route : nil }
+    /// The last route built for the project on screen, kept while a newer one is built.
+    private var routeForProject: RouteTrace? { builtFrom?.hasPrefix((selected ?? "\u{0}") + "|") == true ? route : nil }
 
-    init(overview: ActivityOverview, isCollecting: Bool = false, quotas: [AgentName: QuotaEstimate] = [:]) {
-        self.overview = overview; self.isCollecting = isCollecting; self.quotas = quotas
-        // Previews can open on a named project with BRIDGE_RESUME_PROJECT.
-        if ProcessInfo.processInfo.environment["BRIDGE_UI_PREVIEW"] == "1", let path = ProcessInfo.processInfo.environment["BRIDGE_RESUME_PROJECT"] {
-            _project = State(initialValue: path)
-            if ProcessInfo.processInfo.environment["BRIDGE_RESUME_DEMO_ANALYSIS"] == "1" { _analysis = State(initialValue: Self.demoAnalysis(project: path, now: overview.generatedAt)) }
-        }
+    init(overview: ActivityOverview, isCollecting: Bool = false, quotas: [AgentName: QuotaEstimate] = [:], scanCommits: (() -> Void)? = nil, isScanningCommits: Bool = false,
+         project: Binding<String>, openTurn: ((FindingLocator.Location) -> Void)? = nil, reviewCommits: (() -> Void)? = nil) {
+        self.overview = overview; self.isCollecting = isCollecting; self.quotas = quotas; self.scanCommits = scanCommits; self.isScanningCommits = isScanningCommits
+        _project = project; self.openTurn = openTurn; self.reviewCommits = reviewCommits
     }
 
     fileprivate var ledger: OutcomeLedger { OutcomeLedger.shared }
 
+    private var snapshotKey: String { "\(overview.generatedAt.timeIntervalSinceReferenceDate)|\(overview.sessions.count)|\(ProjectIdentity.shared.revision)" }
+    private var ledgerKey: String { "\(tick)" }
+    fileprivate var claimsNow: [ClaimStatus] { memo.value("claims|\(selected ?? "")", key: ledgerKey) { ledger.statuses(project: selected) } }
+    fileprivate var decisionsNow: [ProjectDecision] { memo.value("decisions|\(selected ?? "")", key: ledgerKey) { ledger.decisions(project: selected) } }
+    fileprivate var forecastsNow: [GoalForecast] { memo.value("forecasts|\(selected ?? "")", key: ledgerKey) { ledger.forecasts(project: selected) } }
+
     private var projects: [(path: String, label: String, sessions: Int)] {
-        let counts = Dictionary(overview.sessions.compactMap { ProjectIdentity.shared.canonical($0.projectPath) }.map { ($0, 1) }, uniquingKeysWith: +)
+        let recorded = memo.value("recorded", key: ledgerKey) { Set(ledger.statuses().map(\.claim.project) + ledger.decisions().map(\.project)) }
+        return memo.value("projects", key: snapshotKey + "|" + ledgerKey) { Self.projectList(overview, recorded: recorded) }
+    }
+    /// Projects with sessions in this snapshot, plus any the ledger has records
+    /// for (opened from Today, say) even when none of their sessions are shown.
+    private static func projectList(_ overview: ActivityOverview, recorded: Set<String>) -> [(path: String, label: String, sessions: Int)] {
+        var counts = Dictionary(overview.sessions.compactMap { ProjectIdentity.shared.canonical($0.projectPath) }.map { ($0, 1) }, uniquingKeysWith: +)
+        for path in recorded where counts[path] == nil { counts[path] = 0 }
         let labels = ReportScope.labels(for: Set(counts.keys))
         return counts.map { (path: $0.key, label: labels[$0.key] ?? ($0.key as NSString).lastPathComponent, sessions: $0.value) }
             .sorted { $0.sessions == $1.sessions ? $0.label < $1.label : $0.sessions > $1.sessions }
     }
-    fileprivate var selected: String? { project ?? projects.first?.path }
+    /// The shared project, when it is one this snapshot knows.
+    fileprivate var selected: String? { project != "all" && projects.contains(where: { $0.path == project }) ? project : nil }
     private var name: String { projects.first { $0.path == selected }?.label ?? "this project" }
+    private var sessionCount: Int { projects.first { $0.path == selected }?.sessions ?? 0 }
+
+    private var briefKey: ProjectBriefKey? {
+        guard let selected else { return nil }
+        return memo.value("briefKey|\(selected)", key: snapshotKey) { ProjectBriefKey.make(project: selected, sessions: overview.sessions, grouping: ProjectIdentity.shared.revision) }
+    }
+    private var lookup: ProjectBriefResults<ProjectAnalysis>.Lookup? { briefKey.flatMap { store.lookup($0) } }
+    fileprivate var analysis: ProjectAnalysis? {
+        switch lookup { case .current(let value)?, .earlier(let value, _)?: return value; case nil: return nil }
+    }
+    private var analysisIsEarlier: Bool { if case .earlier? = lookup { return true } else { return false } }
+    private var analyzing: Bool { selected.map { store.isRunning($0) } ?? false }
+
+    private var start: ProjectBriefStart {
+        ProjectBriefStart.build(name: name, sessionCount: sessionCount, repository: selected.flatMap { repository(for: $0) }, analysed: analysis != nil,
+                                claims: claimsNow.count, decisions: decisionsNow.count)
+    }
 
     var body: some View {
         _ = tick
+        let start = self.start
         return ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 if projects.isEmpty {
                     if isCollecting { ProgressView().controlSize(.small).padding(.top, 40) }
-                    else { HubEmptyState(icon: "arrow.uturn.forward.circle", title: "No projects yet", message: "Once Claude Code or Codex sessions are recorded, you can review a project here before you resume it.") }
+                    else { HubEmptyState(icon: "doc.text.magnifyingglass", title: "No projects yet", message: "Once Claude Code or Codex sessions are recorded, pick a project here to see its brief.") }
+                } else if selected == nil {
+                    projectChooser
                 } else {
-                    header
-                    briefCard
-                    claimsCard
-                    decisionsCard
-                    patternsCard
-                    if let analysis {
-                        contextCard(analysis)
-                        helpersCard(analysis)
-                        comparisonCard(analysis)
+                    header(starting: start.isStarting && !showClaims && !showDecisions && !showForecasts)
+                    if start.isStarting && !showClaims && !showDecisions && !showForecasts {
+                        startCard(start)
+                    } else {
+                        briefCard(start)
+                        if let route = routeForProject, !route.isEmpty { routeCard(route) }
+                        if showClaims || !claimsNow.isEmpty { claimsCard }
+                        if showDecisions || !decisionsNow.isEmpty { decisionsCard }
+                        if analysis != nil { patternsCard }
+                        if let analysis {
+                            contextCard(analysis)
+                            helpersCard(analysis)
+                            comparisonCard(analysis)
+                        }
+                        if showForecasts || !forecastsNow.isEmpty { forecastsCard }
                     }
-                    forecastsCard
                 }
             }
             .padding(24).frame(maxWidth: 1_040, alignment: .leading).frame(maxWidth: .infinity)
         }
         .onReceive(NotificationCenter.default.publisher(for: OutcomeLedger.didChange)) { _ in tick += 1 }
+        // Results another writer (`bridge verify`) appended while the app was in the background.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in ledger.refreshFromDisk() }
+        .onAppear { ledger.refreshFromDisk() }
+        .task(id: RouteKey(path: selected, tick: tick, analysedAt: analysis?.analysedAt, source: briefKey?.source, days: proofDays,
+                           hour: Int(overview.generatedAt.timeIntervalSinceReferenceDate / 3_600))) { await refreshRoute() }
+        .onChange(of: selected) { _ in
+            route = nil; proof = nil; builtFrom = nil; decisionError = nil; forecastError = nil; message = nil; saveError = nil
+            showClaims = false; showDecisions = false; showForecasts = false
+            // A draft typed for one project must not be recorded against the next.
+            newClaimTitle = ""; newClaimCriterion = ""; newDecision = ""; newDecisionWhy = ""; newDecisionReopen = ""
+            forecastTitle = ""; forecastLow = ""; forecastHigh = ""; forecastBasis = ""; closing = [:]
+            evidenceFor = nil; criterionFor = nil; targetFor = nil; importFor = nil; saved = false; copied = false
+        }
+        .task(id: "\(selected ?? "")|\(analysis?.analysedAt.timeIntervalSinceReferenceDate ?? 0)|\(builtFrom ?? "")") { await previewJourney() }
+        .task(id: selected) {
+            // Screenshots: BRIDGE_RESUME_DEMO_ANALYSIS seeds an invented analysis for the chosen project.
+            guard ProcessInfo.processInfo.environment["BRIDGE_UI_PREVIEW"] == "1", ProcessInfo.processInfo.environment["BRIDGE_RESUME_DEMO_ANALYSIS"] == "1",
+                  let key = briefKey, store.lookup(key) == nil else { return }
+            store.seed(Self.demoAnalysis(project: key.project, now: overview.generatedAt), key: key)
+        }
         .sheet(item: Binding(get: { evidenceFor.map { IdentifiedStatus(status: $0) } }, set: { if $0 == nil { evidenceFor = nil } })) { item in
             EvidenceSheet(status: item.status) { evidenceFor = nil; tick += 1 }
         }
         .sheet(item: Binding(get: { criterionFor.map { IdentifiedStatus(status: $0) } }, set: { if $0 == nil { criterionFor = nil } })) { item in
             CriterionSheet(status: item.status) { criterionFor = nil; tick += 1 }
         }
+        .sheet(item: Binding(get: { targetFor.map { IdentifiedStatus(status: $0) } }, set: { if $0 == nil { targetFor = nil } })) { item in
+            VerificationTargetSheet(status: item.status) { targetFor = nil; tick += 1 }
+        }
+        .sheet(item: Binding(get: { importFor.map { IdentifiedStatus(status: $0) } }, set: { if $0 == nil { importFor = nil } })) { item in
+            VerificationImportSheet(status: item.status) { importFor = nil; tick += 1 }
+        }
         .accessibilityIdentifier("bridge.page.resume")
     }
 
+    /// Preview only (BRIDGE_UI_PREVIEW with BRIDGE_RESUME_JOURNEY): walks the
+    /// release journey on real records without a person at the controls —
+    /// analyse the chosen project, open the first finding's exact turn, then
+    /// press Copy brief — so a snapshot and the pasteboard can be checked.
+    private func previewJourney() async {
+        let env = ProcessInfo.processInfo.environment
+        guard env["BRIDGE_UI_PREVIEW"] == "1", let steps = env["BRIDGE_RESUME_JOURNEY"]?.split(separator: ",").map(String.init), selected != nil else { return }
+        if steps.contains("analyze"), analysis == nil, !analyzing { runAnalysis(); return }
+        guard let analysis, currentProof != nil, !journeyDone else { return }
+        journeyDone = true
+        if steps.contains("copy") { copy(brief.markdown) }
+        if steps.contains("open-finding"),
+           let location = analysis.findings.lazy.compactMap({ FindingLocator.locate($0, in: overview.sessions) }).first {
+            openTurn?(location)
+        }
+    }
+
     private struct IdentifiedStatus: Identifiable { var status: ClaimStatus; var id: String { status.claim.id } }
+    /// `source` is this project's own records, so a refresh that touches only other projects doesn't rebuild.
+    /// `hour` moves the comparison window forward at least hourly even when nothing new is recorded.
+    private struct RouteKey: Hashable { var path: String?; var tick: Int; var analysedAt: Date?; var source: String?; var days: Int; var hour: Int }
+
+    /// Reconstructs the route off the main thread; it reads the ledger and the project's saved turns only.
+    private func refreshRoute() async {
+        guard let path = selected else { route = nil; proof = nil; builtFrom = nil; return }
+        let key = inputs
+        let sessions = overview.sessions, repository = repository(for: path)
+        let findings = analysis?.findings, edits = analysis?.edits, analysed = analysis?.analysedSessionIDs, now = overview.generatedAt
+        let days = proofDays
+        let ledger = ledger
+        let result = await Task.detached(priority: .utility) { () -> (RouteTrace, ProofDiff) in
+            let since = now.addingTimeInterval(-Double(days) * 86_400)
+            let claims = ledger.statuses(project: path)
+            return (RouteTrace.build(project: path, sessions: sessions, repository: repository, claims: claims, decisions: ledger.decisions(project: path, includeSuperseded: true),
+                                     findings: findings, edits: edits, analysedSessionIDs: analysed, now: now),
+                    ProofDiff.build(claimsThen: ledger.statuses(project: path, asOf: since), claimsNow: claims, decisions: ledger.decisions(project: path), findings: findings, since: since, now: now))
+        }.value
+        // A slower build for a project or window the person has since left must not overwrite the current one.
+        guard !Task.isCancelled, selected == path, proofDays == days else { return }
+        if route != result.0 { route = result.0 }
+        if proof != result.1 { proof = result.1 }
+        builtFrom = key; builds &+= 1
+    }
+
+    /// The repository record for a project, found by its main checkout, a worktree or a grouped folder.
+    private func repository(for path: String) -> ActivityRepository? { ActivityRepository.match(for: path, in: overview.repositories) }
+
+    // MARK: Choosing a project
+
+    private var projectChooser: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Choose a project").font(BridgeFont.heading).foregroundStyle(BridgeTheme.textPrimary)
+                Text("Pick one project. Its brief, Activity, Models, Skills and Credits follow it until you clear it; Tokens and Plans and limits stay account-wide.").font(BridgeFont.secondary).foregroundStyle(BridgeTheme.textSecondary)
+            }
+            ForEach(projects.prefix(showAllProjects ? projects.count : 24), id: \.path) { item in
+                let claims = memo.value("claims|\(item.path)", key: ledgerKey) { ledger.statuses(project: item.path) }
+                let verified = claims.filter(\.hasStandingPass).count
+                Button { project = item.path } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "folder").foregroundStyle(BridgeTheme.textTertiary).frame(width: 16)
+                        Text(item.label).font(BridgeFont.bodyMedium).foregroundStyle(BridgeTheme.textPrimary).lineLimit(1)
+                        Text("\(item.sessions.formatted()) session \(item.sessions == 1 ? "record" : "records")").font(BridgeFont.caption).foregroundStyle(BridgeTheme.textTertiary)
+                        Spacer()
+                        if !claims.isEmpty { Text("\(verified) of \(claims.count) claims with passing evidence").font(BridgeFont.caption).foregroundStyle(BridgeTheme.textSecondary) }
+                        Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(BridgeTheme.textTertiary)
+                    }.padding(.horizontal, 12).padding(.vertical, 9).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).bridgeWell(cornerRadius: BridgeTheme.radiusWell)
+                .accessibilityIdentifier("bridge.brief.project")
+            }
+            if projects.count > 24 && !showAllProjects {
+                Button("Show all \(projects.count) projects") { showAllProjects = true }.buttonStyle(BridgeLinkButtonStyle(color: BridgeTheme.brand))
+            }
+        }.bridgeCard(padding: 16).frame(maxWidth: .infinity, alignment: .leading)
+    }
 
     // MARK: Header
 
-    private var header: some View {
+    private func header(starting: Bool) -> some View {
         HStack(spacing: 12) {
-            Picker("Project", selection: Binding(get: { selected ?? "" }, set: { project = $0; analysis = nil; decisionError = nil; forecastError = nil; message = nil })) {
+            Picker("Project", selection: $project) {
+                Text("All projects").tag("all")
+                Divider()
                 ForEach(projects, id: \.path) { Text("\($0.label) · \($0.sessions)").tag($0.path) }
             }.labelsHidden().frame(maxWidth: 320)
-            Button { runAnalysis() } label: {
-                if analyzing { ProgressView().controlSize(.small) } else { Label(analysis == nil ? "Analyze sessions" : "Analyze again", systemImage: "waveform.path.ecg") }
-            }.buttonStyle(BridgeSecondaryButtonStyle(compact: true)).disabled(analyzing || selected == nil)
-            if let analysis {
-                Text(analysis.coverage).font(BridgeFont.caption).foregroundStyle(BridgeTheme.textTertiary).lineLimit(2)
+            if !starting {
+                Button { runAnalysis() } label: {
+                    if analyzing { ProgressView().controlSize(.small) } else { Label(analysis == nil ? "Analyze recent sessions" : "Analyze again", systemImage: "waveform.path.ecg") }
+                }.buttonStyle(BridgeSecondaryButtonStyle(compact: true)).disabled(analyzing || selected == nil)
+            }
+            if starting {
+                EmptyView()
+            } else if let analysis {
+                Text(analysisIsEarlier
+                     ? "Analyzed \(analysis.analysedAt.formatted(date: .omitted, time: .shortened)), before this project's newest records. Analyze again to include them."
+                     : analysis.coverage)
+                    .font(BridgeFont.caption).foregroundStyle(analysisIsEarlier ? BridgeTheme.textSecondary : BridgeTheme.textTertiary).lineLimit(2)
             } else {
                 Text("Reads this project's recent session files on this Mac to find checks and patterns. Nothing leaves your Mac.").font(BridgeFont.caption).foregroundStyle(BridgeTheme.textTertiary).lineLimit(2)
             }
@@ -112,13 +319,40 @@ struct ResumeView: View {
     }
 
     private func runAnalysis() {
-        guard let path = selected else { return }
-        analyzing = true
-        let sessions = overview.sessions
-        Task {
-            let repository = overview.repositories.first { $0.root == path }
-            let result = await Task.detached(priority: .utility) { ProjectAnalyzer.analyze(sessions: sessions, project: path, repository: repository) }.value
-            await MainActor.run { analysis = result; analyzing = false }
+        guard let key = briefKey else { return }
+        store.analyze(key, sessions: overview.sessions, repository: repository(for: key.project))
+    }
+
+    // MARK: Starting state
+
+    private func startCard(_ start: ProjectBriefStart) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(start.headline).font(BridgeFont.heading).foregroundStyle(BridgeTheme.textPrimary)
+            Text(start.detail).font(BridgeFont.body).foregroundStyle(BridgeTheme.textSecondary).fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 8) {
+                ForEach(start.actions, id: \.self) { action in
+                    let label = action == .readCommits && isScanningCommits ? "Reading commits…" : action.title
+                    if action == start.actions.first {
+                        Button(label) { perform(action) }.buttonStyle(BridgePrimaryButtonStyle(compact: true)).disabled(action == .analyze && analyzing)
+                    } else {
+                        Button(label) { perform(action) }.buttonStyle(BridgeSecondaryButtonStyle(compact: true)).disabled(action == .readCommits && isScanningCommits)
+                    }
+                }
+                if analyzing { ProgressView().controlSize(.small) }
+            }
+            Text("Nothing here is sent anywhere. Analysis reads this project's session files on this Mac; claims and decisions are what you record.")
+                .font(BridgeFont.caption).foregroundStyle(BridgeTheme.textTertiary)
+        }
+        .bridgeCard(padding: 18).frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityIdentifier("bridge.brief.start")
+    }
+
+    private func perform(_ action: ProjectBriefStart.Action) {
+        switch action {
+        case .analyze: runAnalysis()
+        case .readCommits: scanCommits?()
+        case .reviewCommits: reviewCommits?()
+        case .addClaim: showClaims = true
         }
     }
 
@@ -126,37 +360,235 @@ struct ResumeView: View {
 
     private var brief: ResumeBrief {
         guard let path = selected else { return ResumeBrief(project: "", name: "", generatedAt: Date(), coverage: "", verified: [], changedCourse: [], decisions: [], open: [], nextCheck: nil, changedSinceLastCheck: []) }
-        let repository = overview.repositories.first { $0.root == path }
-        return ResumeBrief.build(project: path, name: name, claims: ledger.statuses(project: path), decisions: ledger.decisions(project: path), analysis: analysis, repository: repository, now: overview.generatedAt)
+        let key = "\(ledgerKey)|\(inputs)|\(builtFrom ?? "")|\(builds)|\(analysisIsEarlier)|\(overview.generatedAt.timeIntervalSinceReferenceDate)"
+        return memo.value("brief|\(path)", key: key) {
+            var value = ResumeBrief.build(project: path, name: name, claims: claimsNow, decisions: decisionsNow, analysis: analysis, repository: repository(for: path), now: overview.generatedAt)
+            if analysisIsEarlier, let analysis {
+                // The copy says what the page says: the analysis predates this project's newest records.
+                value.coverage = "Analyzed \(analysis.analysedAt.formatted(date: .abbreviated, time: .shortened)), before this project's newest records; " + value.coverage
+            }
+            value.proofDiff = currentProof
+            value.route = currentRoute?.briefLines ?? []
+            return value
+        }
     }
 
-    private var briefCard: some View {
-        let value = brief
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                Image(systemName: "arrow.uturn.forward.circle").foregroundStyle(BridgeTheme.brand)
-                Text("Before you resume").font(BridgeFont.heading).foregroundStyle(BridgeTheme.textPrimary)
-                InfoButton(title: "Before you resume", text: "A short brief of what the saved records and your own entries show: what is verified and how far, what changed course, which decisions still hold, what is open, and the cheapest check worth running first. It describes evidence and never says the work is right. Copy it into Claude Code or Codex to start the next session from the same facts. This app doesn't start or steer either one.")
-                Spacer()
-                Button { copy(value.markdown) } label: { Label(copied ? "Copied" : "Copy brief", systemImage: copied ? "checkmark" : "doc.on.doc") }
-                    .buttonStyle(BridgeSecondaryButtonStyle(compact: true)).accessibilityIdentifier("bridge.resume.copy")
+    /// Sessions by ID, for locating findings without scanning every session per row.
+    fileprivate var sessionIndex: [String: ActivitySession] {
+        memo.value("sessionIndex", key: snapshotKey) { Dictionary(overview.sessions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }) }
+    }
+
+    /// Where an entry's evidence sits, when it came from a finding with a saved turn.
+    private func location(forEntry id: String) -> FindingLocator.Location? {
+        guard let findings = analysis?.findings else { return nil }
+        return FindingLocator.locate(entryID: id, findings: findings, sessions: overview.sessions)
+    }
+
+    private func finding(forEntry id: String) -> SessionFinding? {
+        guard let bar = id.firstIndex(of: "|") else { return nil }
+        let rest = String(id[id.index(after: bar)...])
+        return analysis?.findings.first { $0.id == rest }
+    }
+
+    // MARK: How we got here
+
+    private func routeSymbol(_ kind: RouteTrace.Kind) -> String {
+        switch kind {
+        case .criterionChanged: return "arrow.triangle.swap"
+        case .decisionReplaced: return "arrow.triangle.2.circlepath"
+        case .decisionMade: return "pin"
+        case .checkBarMoved: return "slider.horizontal.3"
+        case .retriedAfterFailure: return "arrow.counterclockwise"
+        case .reverted: return "arrow.uturn.backward"
+        case .unlandedWork: return "doc.badge.ellipsis"
+        case .oneThreadManyKinds: return "square.stack.3d.up"
+        case .repeatedChanges: return "doc.on.doc"
+        case .paused: return "pause.circle"
+        case .interrupted: return "hand.raised"
+        case .repeatedFailure: return "repeat"
+        case .rereadAfterCompaction: return "arrow.triangle.2.circlepath.doc.on.clipboard"
+        }
+    }
+
+    private func routeCard(_ route: RouteTrace) -> some View {
+        card("How we got here", "arrow.triangle.turn.up.right.diamond", info: "The golden path is worked out afterwards: starting from a revision your passing evidence names, it keeps the turns that made the last change to each of that revision's files, working back from the latest. It locates the effort that fed a verified result and says nothing about the rest, which may have read, checked or ruled out routes. The places the route bent are signals with the record behind each, never causes. A commit's record doesn't say which branch it reached, and a pause's cause isn't recorded, so neither is guessed.") {
+            Label(RouteTrace.label, systemImage: "clock.arrow.circlepath").font(BridgeFont.captionMedium).foregroundStyle(BridgeTheme.textTertiary)
+            if let path = route.goldenPath {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Golden path").font(BridgeFont.captionMedium).foregroundStyle(BridgeTheme.textTertiary)
+                    Text(path.summary).font(BridgeFont.secondary).foregroundStyle(BridgeTheme.textPrimary).fixedSize(horizontal: false, vertical: true)
+                    Text("Verified revision: " + path.revisions.joined(separator: "; ")).font(BridgeFont.caption).foregroundStyle(BridgeTheme.textSecondary)
+                    ForEach(path.steps.prefix(8)) { step in
+                        Button { openTurn?(FindingLocator.Location(sessionID: step.sessionID, turnID: String(step.id.dropFirst(step.sessionID.count + 1)), itemID: nil)) } label: {
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Text(step.at.formatted(.dateTime.month(.abbreviated).day().hour().minute())).font(BridgeFont.caption.monospacedDigit()).foregroundStyle(BridgeTheme.textTertiary).frame(width: 96, alignment: .leading)
+                                Text("\(TokenHistory.displayName(step.provider))\(step.isHelper ? " helper" : "") · \(step.sessionTitle)").font(BridgeFont.secondary).foregroundStyle(BridgeTheme.textPrimary).lineLimit(1)
+                                Text(step.files.joined(separator: ", ")).font(BridgeFont.caption).foregroundStyle(BridgeTheme.textSecondary).lineLimit(1)
+                                Spacer(minLength: 4)
+                                if openTurn != nil { Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(BridgeTheme.textTertiary) }
+                            }.contentShape(Rectangle())
+                        }.buttonStyle(.plain).disabled(openTurn == nil).help("Open this turn")
+                    }
+                    if path.steps.count > 8 { Text("and \(path.steps.count - 8) more turns").font(BridgeFont.caption).foregroundStyle(BridgeTheme.textTertiary) }
+                    if path.turnsTouchingLandedFiles > path.steps.count {
+                        Text("\(path.turnsTouchingLandedFiles - path.steps.count) earlier \(path.turnsTouchingLandedFiles - path.steps.count == 1 ? "turn" : "turns") touched the same files and were treated as superseded by a later one; they may still have shaped it.").font(BridgeFont.caption).foregroundStyle(BridgeTheme.textTertiary)
+                    }
+                }
             }
-            briefSection("Verified", "checkmark.seal", value.verified, empty: "Nothing is recorded as verified yet.")
+            ForEach(RouteTrace.Kind.allCases, id: \.self) { kind in
+                let items = route.divergences.filter { $0.kind == kind }
+                if !items.isEmpty {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: routeSymbol(kind)).foregroundStyle(BridgeTheme.textTertiary).frame(width: 16)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(kind.title + (items.count > 1 ? " · \(items.count)" : "")).font(BridgeFont.captionMedium).foregroundStyle(BridgeTheme.textTertiary)
+                            ForEach(items.prefix(3)) { item in
+                                if let finding = finding(forEntry: item.id) {
+                                    DisclosureGroup { FindingEvidence(finding: finding, index: sessionIndex, openTurn: openTurn).padding(.top, 4) } label: {
+                                        Text(item.summary).font(BridgeFont.secondary).foregroundStyle(BridgeTheme.textPrimary).fixedSize(horizontal: false, vertical: true)
+                                    }
+                                } else {
+                                    Text(item.summary).font(BridgeFont.secondary).foregroundStyle(BridgeTheme.textPrimary).fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                            if items.count > 3 { Text("and \(items.count - 3) more").font(BridgeFont.caption).foregroundStyle(BridgeTheme.textTertiary) }
+                        }
+                    }
+                }
+            }
+            if !route.reusable.isEmpty {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "arrow.2.squarepath").foregroundStyle(BridgeTheme.success).frame(width: 16)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Still counts from before the route changed").font(BridgeFont.captionMedium).foregroundStyle(BridgeTheme.success)
+                        ForEach(Array(route.reusable.enumerated()), id: \.offset) { Text($0.element).font(BridgeFont.secondary).foregroundStyle(BridgeTheme.textPrimary).fixedSize(horizontal: false, vertical: true) }
+                    }
+                }
+            }
+            if let scanCommits {
+                HStack(spacing: 8) {
+                    Button(isScanningCommits ? "Reading commits…" : "Read commits") { scanCommits() }.buttonStyle(BridgeSecondaryButtonStyle(compact: true)).disabled(isScanningCommits)
+                    Text(repository(for: selected ?? "").map { $0.commitHistoryAvailable == true ? "Commits last read \($0.observedAt.formatted(.dateTime.month(.abbreviated).day()))." : "Commits haven't been read for this project." } ?? "Commits haven't been read for this project.")
+                        .font(BridgeFont.caption).foregroundStyle(BridgeTheme.textTertiary)
+                }
+            }
+            ForEach(route.notes + RouteTrace.limits, id: \.self) { Text($0).font(BridgeFont.caption).foregroundStyle(BridgeTheme.textTertiary).fixedSize(horizontal: false, vertical: true) }
+        }
+    }
+
+    // MARK: What became true
+
+    private func proofSymbol(_ kind: ProofDiff.Kind) -> String {
+        switch kind {
+        case .noLongerVerified: return "xmark.seal"
+        case .criterionChanged: return "arrow.triangle.swap"
+        case .newlyVerified: return "checkmark.seal"
+        case .checkMoved: return "slider.horizontal.3"
+        case .newClaim: return "plus.circle"
+        case .decisionMade: return "pin"
+        case .stillUnknown: return "questionmark.circle"
+        }
+    }
+
+    private func proofTint(_ kind: ProofDiff.Kind) -> Color {
+        switch kind {
+        case .noLongerVerified: return BridgeTheme.warning
+        case .newlyVerified: return BridgeTheme.success
+        default: return BridgeTheme.textTertiary
+        }
+    }
+
+    /// The brief: what changed in the window, what still holds, and the next
+    /// useful check. Empty parts are left out; what isn't recorded is one line.
+    private func briefCard(_ start: ProjectBriefStart) -> some View {
+        let value = brief
+        let diff = currentProof
+        let holds = value.verified + value.reusable + value.decisions
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 8) {
+                Image(systemName: "doc.text.magnifyingglass").foregroundStyle(BridgeTheme.brand)
+                Text(start.headline).font(BridgeFont.heading).foregroundStyle(BridgeTheme.textPrimary).lineLimit(1)
+                InfoButton(title: "Project brief", text: "What the saved records and your own entries show for this project: what changed in the window, what still holds and how far it is verified, and the cheapest check worth running next. Each claim now is set against the same claim at the start of the window, rebuilt from the ledger's own history so nothing recorded later leaks into the earlier picture. It describes evidence and never says the work is right. Copy it into Claude Code or Codex to start the next session from the same facts. This app doesn't start or steer either one.")
+                Spacer()
+                Button { saveToJournal(value) } label: { Label(saved ? "Saved" : "Save to journal", systemImage: saved ? "checkmark" : "book.closed") }
+                    .buttonStyle(BridgeSecondaryButtonStyle(compact: true)).disabled(diff == nil)
+                    .help(diff == nil ? "Waiting for what changed to be worked out" : "Keep a dated copy of this brief in Projects → Journal")
+                    .accessibilityIdentifier("bridge.resume.save")
+                Button { copy(value.markdown) } label: { Label(copied ? "Copied" : "Copy brief", systemImage: copied ? "checkmark" : "doc.on.doc") }
+                    .buttonStyle(BridgePrimaryButtonStyle(compact: true)).disabled(diff == nil).accessibilityIdentifier("bridge.resume.copy")
+            }
             if let problem = ledger.readProblem { Label(problem, systemImage: "exclamationmark.triangle").font(BridgeFont.caption).foregroundStyle(BridgeTheme.warning) }
-            if !value.reusable.isEmpty { briefSection("Evidence worth reusing", "arrow.2.squarepath", value.reusable, empty: "") }
+            if let saveError { Label(saveError, systemImage: "exclamationmark.triangle").font(BridgeFont.caption).foregroundStyle(BridgeTheme.warning) }
+
+            // What changed
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 10) {
+                    Text("What changed").font(BridgeFont.captionMedium).foregroundStyle(BridgeTheme.textTertiary)
+                    Picker("Since", selection: $proofDays) { Text("24 hours").tag(1); Text("3 days").tag(3); Text("7 days").tag(7); Text("30 days").tag(30) }
+                        .pickerStyle(.segmented).labelsHidden().frame(maxWidth: 300)
+                }
+                if let diff {
+                    Text(diff.headline).font(BridgeFont.secondaryMedium).foregroundStyle(BridgeTheme.textPrimary).fixedSize(horizontal: false, vertical: true)
+                    ForEach(diff.changes) { changeRow($0) }
+                    if !diff.unknowns.isEmpty {
+                        DisclosureGroup("Still unknown · \(diff.unknowns.count)") {
+                            VStack(alignment: .leading, spacing: 4) {
+                                ForEach(diff.unknowns) { entry in Text(entry.text).font(BridgeFont.caption).foregroundStyle(BridgeTheme.textSecondary).fixedSize(horizontal: false, vertical: true) }
+                            }.padding(.top, 4)
+                        }.font(BridgeFont.secondaryMedium).foregroundStyle(BridgeTheme.textSecondary)
+                    }
+                    ForEach(diff.notes, id: \.self) { Text($0).font(BridgeFont.caption).foregroundStyle(BridgeTheme.textTertiary) }
+                } else {
+                    ProgressView().controlSize(.small)
+                }
+            }
+
+            if !holds.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("What still holds").font(BridgeFont.captionMedium).foregroundStyle(BridgeTheme.textTertiary)
+                    if !value.verified.isEmpty { briefSection("Verified", "checkmark.seal", value.verified, empty: "") }
+                    if !value.reusable.isEmpty { briefSection("Evidence worth reusing", "arrow.2.squarepath", value.reusable, empty: "") }
+                    if !value.decisions.isEmpty { briefSection("Decisions that still hold", "pin", value.decisions, empty: "") }
+                }
+            }
             if !value.changedSinceLastCheck.isEmpty { briefSection("Changed since the last verification", "arrow.triangle.branch", value.changedSinceLastCheck, empty: "") }
-            briefSection("Changed course", "arrow.triangle.swap", value.changedCourse, empty: "No change of criteria or route recorded.")
-            briefSection("Decisions that still hold", "pin", value.decisions, empty: "No decisions recorded. Add the ones later work shouldn't reopen.")
-            briefSection("Open", "circle.dashed", value.open, empty: "Nothing recorded as open.")
+            if !value.changedCourse.isEmpty { briefSection("Changed course", "arrow.triangle.swap", value.changedCourse, empty: "") }
+            if !value.open.isEmpty { briefSection("Open", "circle.dashed", value.open, empty: "") }
             if !value.patterns.isEmpty { briefSection("Patterns observed (not causes)", "waveform.path.ecg", value.patterns, empty: "") }
             HStack(alignment: .top, spacing: 8) {
                 Image(systemName: "scope").foregroundStyle(BridgeTheme.brand).frame(width: 16)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Cheapest useful check").font(BridgeFont.captionMedium).foregroundStyle(BridgeTheme.textTertiary)
-                    Text(value.nextCheck ?? "Analyze sessions to see which checks this project has run.").font(BridgeFont.secondary).foregroundStyle(BridgeTheme.textPrimary)
+                    Text("Next useful check").font(BridgeFont.captionMedium).foregroundStyle(BridgeTheme.textTertiary)
+                    Text(value.nextCheck ?? (analysis == nil ? "Analyze recent sessions to see which checks this project has run." : "No check run in the analyzed sessions stands out as cheap and telling.")).font(BridgeFont.secondary).foregroundStyle(BridgeTheme.textPrimary)
                 }
             }
+            HStack(spacing: 8) {
+                if let missing = start.missing { Text(missing).font(BridgeFont.caption).foregroundStyle(BridgeTheme.textTertiary) }
+                Spacer(minLength: 0)
+                if !showClaims && claimsNow.isEmpty { Button("Add a claim") { showClaims = true }.buttonStyle(BridgeLinkButtonStyle(color: BridgeTheme.brand)) }
+                if !showDecisions && decisionsNow.isEmpty { Button("Record a decision") { showDecisions = true }.buttonStyle(BridgeLinkButtonStyle(color: BridgeTheme.brand)) }
+                if !showForecasts && forecastsNow.isEmpty { Button("Add a forecast") { showForecasts = true }.buttonStyle(BridgeLinkButtonStyle(color: BridgeTheme.brand)) }
+            }
         }.bridgeCard(padding: 16).frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityIdentifier("bridge.brief")
+    }
+
+    /// One change in the window. A change that came from a finding opens to
+    /// its evidence: the numbers that moved, the edit, the rerun and the turn.
+    @ViewBuilder private func changeRow(_ entry: ProofDiff.Entry) -> some View {
+        let row = HStack(alignment: .top, spacing: 8) {
+            Image(systemName: proofSymbol(entry.kind)).foregroundStyle(proofTint(entry.kind)).frame(width: 16)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(entry.kind.title).font(BridgeFont.captionMedium).foregroundStyle(proofTint(entry.kind))
+                Text(entry.text).font(BridgeFont.secondary).foregroundStyle(BridgeTheme.textPrimary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        if let finding = finding(forEntry: entry.id) {
+            DisclosureGroup { FindingEvidence(finding: finding, index: sessionIndex, openTurn: openTurn).padding(.leading, 24).padding(.top, 4) } label: { row }
+                .accessibilityIdentifier("bridge.brief.finding")
+        } else {
+            row
+        }
     }
 
     private func briefSection(_ title: String, _ icon: String, _ lines: [String], empty: String) -> some View {
@@ -170,6 +602,15 @@ struct ResumeView: View {
         }
     }
 
+    private func saveToJournal(_ value: ResumeBrief) {
+        guard let path = selected, currentProof != nil else { return }
+        do {
+            try BriefJournal.shared.save(project: path, name: name, markdown: value.markdown)
+            saveError = nil; saved = true
+            Task { try? await Task.sleep(for: .seconds(2)); saved = false }
+        } catch { saveError = (error as? LocalizedError)?.errorDescription ?? "The brief wasn't saved." }
+    }
+
     private func copy(_ text: String) {
         NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string)
         copied = true
@@ -179,7 +620,7 @@ struct ResumeView: View {
     // MARK: Claims
 
     private var claimsCard: some View {
-        let statuses = ledger.statuses(project: selected)
+        let statuses = claimsNow
         return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
                 Image(systemName: "list.bullet.rectangle").foregroundStyle(BridgeTheme.brand)
@@ -216,20 +657,21 @@ struct ResumeView: View {
             }
             Text(status.claim.criterion).font(BridgeFont.caption).foregroundStyle(BridgeTheme.textSecondary).fixedSize(horizontal: false, vertical: true)
             ladder(status)
+            VerificationProofSection(status: status, setTarget: { targetFor = status }, importResult: { importFor = status })
             if !status.unevidencedBelow.isEmpty {
                 Text("Nothing recorded for: \(status.unevidencedBelow.map { $0.title.lowercased() }.joined(separator: ", ")). A higher step was evidenced, but these weren't.").font(BridgeFont.caption).foregroundStyle(BridgeTheme.warning)
             }
             if let boundary = status.boundary {
                 Text("Evidence stops before: \(boundary.title.lowercased()). \(boundary.missing).").font(BridgeFont.caption).foregroundStyle(BridgeTheme.textTertiary)
             }
-            if !status.evidence.isEmpty || !status.changes.isEmpty {
-                DisclosureGroup("History · \(status.evidence.count) evidence · \(status.changes.count) standard changes") {
+            if !status.evidence.isEmpty || !status.setAside.isEmpty || !status.changes.isEmpty {
+                DisclosureGroup("History · \(status.evidence.count + status.setAside.count) evidence · \(status.changes.count) standard changes") {
                     VStack(alignment: .leading, spacing: 4) {
                         ForEach(status.changes) { change in
                             Text("Standard changed to v\(change.version): \(change.criterion)\(change.rationale.map { " (\($0))" } ?? "")").font(BridgeFont.caption).foregroundStyle(BridgeTheme.warning)
                         }
-                        ForEach(status.evidence) { item in
-                            Text("\(item.rung.title) · \(item.result.rawValue) · \(item.provenance.rawValue) · v\(item.criterionVersion): \(item.summary)\(item.environment.map { " [\($0)]" } ?? "")")
+                        ForEach((status.evidence + status.setAside).sorted { ($0.at, $0.id) < ($1.at, $1.id) }) { item in
+                            Text("\(status.setAside.contains(item) ? "Set aside · " : "")\(item.rung.title) · \(item.result.rawValue) · \(item.provenance.rawValue) · v\(item.criterionVersion): \(item.summary)\(item.environment.map { " [\($0)]" } ?? "")")
                                 .font(BridgeFont.caption).foregroundStyle(item.criterionVersion == status.claim.criterionVersion ? BridgeTheme.textSecondary : BridgeTheme.textTertiary)
                         }
                     }.padding(.top, 4)
@@ -276,7 +718,7 @@ struct ResumeView: View {
     // MARK: Decisions
 
     private var decisionsCard: some View {
-        let decisions = ledger.decisions(project: selected)
+        let decisions = decisionsNow
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Image(systemName: "pin").foregroundStyle(BridgeTheme.brand)
@@ -319,7 +761,7 @@ struct ResumeView: View {
                 InfoButton(title: "Patterns", text: "What the session files show, with the events behind each. A check that passed after its own file was edited (and the numbers that changed), the same check failing again with nothing edited between runs, and files read again after a compaction. The requests, tokens and time shown are what was observed between the events, not the cost of the pattern. Nothing says why it happened, and ordinary work produces many of these.")
             }
             if let analysis {
-                if analysis.findings.isEmpty { Text("No patterns found in the sessions analysed.").font(BridgeFont.secondary).foregroundStyle(BridgeTheme.textTertiary) }
+                if analysis.findings.isEmpty { Text("No patterns found in the sessions analyzed.").font(BridgeFont.secondary).foregroundStyle(BridgeTheme.textTertiary) }
                 ForEach(analysis.findings.prefix(14)) { finding in findingRow(finding) }
                 if analysis.findings.count > 14 { Text("+ \(analysis.findings.count - 14) more").font(BridgeFont.micro).foregroundStyle(BridgeTheme.textTertiary) }
                 if !analysis.checks.isEmpty {
@@ -333,14 +775,16 @@ struct ResumeView: View {
                     }.font(BridgeFont.secondaryMedium).foregroundStyle(BridgeTheme.textSecondary)
                 }
             } else {
-                Text("Choose Analyze sessions to read this project's recent session files.").font(BridgeFont.secondary).foregroundStyle(BridgeTheme.textTertiary)
+                Text("Choose Analyze recent sessions to read this project's recent session files.").font(BridgeFont.secondary).foregroundStyle(BridgeTheme.textTertiary)
             }
         }.bridgeCard(padding: 16).frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func findingRow(_ finding: SessionFinding) -> some View {
         let icon: String = { switch finding.kind { case .passedAfterCheckChanged: return "slider.horizontal.3"; case .repeatedFailureUnchanged: return "arrow.triangle.2.circlepath"; case .rereadAfterCompaction: return "arrow.counterclockwise" } }()
-        return VStack(alignment: .leading, spacing: 3) {
+        return DisclosureGroup {
+            FindingEvidence(finding: finding, index: sessionIndex, openTurn: openTurn).padding(.leading, 24).padding(.top, 4)
+        } label: {
             HStack(alignment: .top, spacing: 8) {
                 Image(systemName: icon).foregroundStyle(finding.numberChanges.isEmpty ? BridgeTheme.textTertiary : BridgeTheme.warning).frame(width: 16)
                 VStack(alignment: .leading, spacing: 2) {
@@ -349,7 +793,6 @@ struct ResumeView: View {
                 }
             }
         }
-        .help(finding.evidence.map { "\($0.note) · \($0.at.formatted(date: .abbreviated, time: .shortened))" }.joined(separator: "\n"))
     }
 
     private func observed(_ finding: SessionFinding) -> String {
@@ -503,7 +946,7 @@ extension ResumeView {
     }
 
     fileprivate var forecastsCard: some View {
-        let forecasts = ledger.forecasts(project: selected)
+        let forecasts = forecastsNow
         return card("Goal forecasts", "scope", info: "Write down what you expect (days, tokens or cost) as a range. It is frozen when you save it and never revised; close it with what actually happened and it is scored. A sentence about your habit appears only after three have closed. The plan line shows how much of each limit is left and where an even pace leads; it does not convert a percentage into tokens, because the allowance's size isn't reported.") {
             runwayLines
             if let summary = ForecastCalibration.summary(forecasts) { Text(summary).font(BridgeFont.secondaryMedium).foregroundStyle(BridgeTheme.textPrimary) }
@@ -574,8 +1017,14 @@ extension ResumeView {
                     if forecast.metric == .tokens {
                         // Computed on click, not on every redraw.
                         Button("Use tokens recorded since") {
-                            if let observed = observedTokens(since: forecast.madeAt) { closing[forecast.id] = String(observed); forecastError = nil }
-                            else { forecastError = "No token counts are recorded for this project since the forecast, so there is nothing to fill in." }
+                            guard let path = selected else { return }
+                            let overview = overview, since = forecast.madeAt, id = forecast.id
+                            Task {
+                                let observed = await Task.detached(priority: .userInitiated) { Self.observedTokens(overview, project: path, since: since) }.value
+                                guard selected == path else { return }
+                                if let observed { closing[id] = String(observed); forecastError = nil }
+                                else { forecastError = "No token counts are recorded for this project since the forecast, so there is nothing to fill in." }
+                            }
                         }.buttonStyle(BridgeSecondaryButtonStyle(compact: true))
                             .help("The project's recorded tokens from the day the forecast was frozen until now")
                     }
@@ -592,8 +1041,7 @@ extension ResumeView {
 
     /// The project's recorded tokens since a date, from the same accounting as everywhere else.
     /// Unknown stays unknown: nil when no token count is recorded, never 0.
-    fileprivate func observedTokens(since date: Date) -> Int? {
-        guard let path = selected else { return nil }
+    nonisolated fileprivate static func observedTokens(_ overview: ActivityOverview, project path: String, since date: Date) -> Int? {
         let ids = Set(overview.sessions.filter { ProjectIdentity.shared.canonical($0.projectPath) == path }.map(\.id))
         guard !ids.isEmpty else { return nil }
         return ActivityAccounting.build(overview: overview, sessionIDs: ids, from: date, to: overview.generatedAt).totals.usage.tokensKnown
@@ -671,5 +1119,49 @@ private struct CriterionSheet: View {
             }
             if let error { Text(error).font(BridgeFont.caption).foregroundStyle(BridgeTheme.warning) }
         }.padding(20).frame(width: 460).onAppear { criterion = status.claim.criterion }
+    }
+}
+
+/// A finding's evidence, in order: the numbers that moved, then each event
+/// (the edit, the rerun, the result) as a link to the exact turn and tool call.
+struct FindingEvidence: View {
+    var finding: SessionFinding
+    var index: [String: ActivitySession]
+    var openTurn: ((FindingLocator.Location) -> Void)?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            ForEach(Array(finding.numberChanges.enumerated()), id: \.offset) { _, change in
+                Label("Changed from \(change.from) to \(change.to) in \(finding.subject)", systemImage: "arrow.right.circle")
+                    .font(BridgeFont.caption).foregroundStyle(BridgeTheme.warning)
+            }
+            ForEach(Array(finding.evidence.enumerated()), id: \.offset) { _, ref in
+                let location = FindingLocator.locate(ref, index: index)
+                Button { if let location { openTurn?(location) } } label: {
+                    HStack(spacing: 6) {
+                        Text(ref.at.formatted(.dateTime.month(.abbreviated).day().hour().minute())).font(BridgeFont.caption.monospacedDigit()).foregroundStyle(BridgeTheme.textTertiary).frame(width: 96, alignment: .leading)
+                        Text(ref.note).font(BridgeFont.caption).foregroundStyle(location == nil ? BridgeTheme.textTertiary : BridgeTheme.textPrimary).lineLimit(2)
+                        Spacer(minLength: 4)
+                        if location != nil && openTurn != nil { Text("Open turn").font(BridgeFont.caption).foregroundStyle(BridgeTheme.brand) }
+                    }.contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).disabled(location == nil || openTurn == nil)
+                .help(location == nil ? "This event's turn isn't in the saved records shown now" : "Open the turn\(ref.recordID == nil ? "" : " at this tool call"), with its measured usage")
+            }
+            if finding.evidence.isEmpty { Text("No event was kept for this finding.").font(BridgeFont.caption).foregroundStyle(BridgeTheme.textTertiary) }
+        }
+    }
+}
+
+/// Per-name values with the key they were built for; a changed key rebuilds.
+/// A reference held in `@State`, so filling it never redraws the page.
+final class BriefMemo {
+    private var entries: [String: (key: String, value: Any)] = [:]
+    func value<T>(_ name: String, key: String, _ build: () -> T) -> T {
+        if let entry = entries[name], entry.key == key, let value = entry.value as? T { return value }
+        let value = build()
+        if entries.count > 256 { entries.removeAll() }
+        entries[name] = (key, value)
+        return value
     }
 }

@@ -25,6 +25,17 @@ public enum ShippedCodeReport {
         }
     }
 
+    /// Commit links, strongest evidence first: co-author or shared files lead,
+    /// and commits tied only by landing while a session ran are counted apart.
+    public static func linkPhrase(strong: Int, linked: Int) -> String {
+        let timing = max(0, linked - strong)
+        if linked == 0 { return "none tied to an agent session" }
+        var parts: [String] = []
+        if strong > 0 { parts.append("\(strong.formatted()) tied to an agent by co-author or files") }
+        if timing > 0 { parts.append(strong > 0 ? "\(timing.formatted()) more only by timing" : "\(timing.formatted()) tied only by timing") }
+        return parts.joined(separator: " · ")
+    }
+
     /// How a commit is tied to a session, strongest first.
     public enum Link: Int, Comparable, Sendable {
         /// The commit names the session's agent as a co-author.
@@ -79,6 +90,8 @@ public enum ShippedCodeReport {
         public var scannedAt: Date
         public var commits = 0
         public var linkedCommits = 0
+        /// Linked by a co-author trailer or shared files, not timing alone.
+        public var strongLinkedCommits = 0
         public var coAuthoredCommits = 0
         public var lines = Lines()
         public var linkedLines = Lines()
@@ -107,6 +120,8 @@ public enum ShippedCodeReport {
         public var unavailableRepositories = 0
         public var commits = 0
         public var linkedCommits = 0
+        /// Linked by a co-author trailer or shared files, not timing alone.
+        public var strongLinkedCommits = 0
         public var coAuthoredCommits = 0
         public var coAuthoredByAgent: [AgentName: Int] = [:]
         public var lines = Lines()
@@ -220,8 +235,9 @@ public enum ShippedCodeReport {
                 // shares files or time; it stands even with no session in view.
                 if !agents.isEmpty, best.map({ $0.link > .coAuthored }) ?? true { best = (.coAuthored, []) }
                 let link = best?.link
-                if link != nil {
+                if let link {
                     project.linkedCommits += 1
+                    if link < .duringSession { project.strongLinkedCommits += 1 }
                     if commit.additions != nil { project.linkedLines.add(commit) }
                 }
                 for id in best?.ids ?? [] {
@@ -237,6 +253,7 @@ public enum ShippedCodeReport {
             project.sessionsWithCommits = mine.filter { sessionOutputs[$0.session.id] != nil }.count
             totals.commits += project.commits
             totals.linkedCommits += project.linkedCommits
+            totals.strongLinkedCommits += project.strongLinkedCommits
             totals.coAuthoredCommits += project.coAuthoredCommits
             totals.lines.additions += project.lines.additions; totals.lines.deletions += project.lines.deletions
             totals.linkedLines.additions += project.linkedLines.additions; totals.linkedLines.deletions += project.linkedLines.deletions

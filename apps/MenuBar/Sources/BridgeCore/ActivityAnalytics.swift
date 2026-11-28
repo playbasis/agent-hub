@@ -1011,6 +1011,14 @@ public enum ActivityAnalytics {
 
     /// How many turns have a usable time, so an active-time figure can say what it
     /// covers. Pending-prompt placeholders aren't turns of work and aren't counted.
+    /// How a turn's time is measured, in the words every label uses, so an
+    /// explanation and the chart beside it can't describe different methods.
+    public enum TimingMethod {
+        public static let claudeRequests = "A Claude request is timed from the prompt or tool result that triggered it to its last record; one with no recorded trigger isn't timed."
+        public static let suspect = "A single turn longer than 24 hours is left out as suspect."
+        public static var sentence: String { claudeRequests + " " + suspect }
+    }
+
     public struct TimingCoverage: Equatable, Sendable {
         public var turns: Int
         public var timed: Int

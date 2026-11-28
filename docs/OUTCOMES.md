@@ -1,8 +1,9 @@
-# Outcomes, patterns and the resume brief
+# Outcomes, patterns and the project brief
 
-The Resume page answers four questions before you spend another turn on a long
-goal: what changed, what was actually verified, which decisions still hold, and
-what the cheapest useful check is. It judges work done in Claude Code and Codex;
+The project brief (Projects → Brief; it was the Resume page) answers four
+questions before you spend another turn on a long goal: what changed, what was
+actually verified, which decisions still hold, and what the cheapest useful
+check is. It judges work done in Claude Code and Codex;
 it never starts or steers an agent.
 
 Everything is read from this Mac's saved session files and your own entries.
@@ -35,6 +36,11 @@ raise a rung. Changing a claim's standard keeps earlier results and marks them
 as measured against the previous standard. The ledger is append-only
 (`outcome-ledger.jsonl` in the app's data folder, owner-only) and is not part of
 `activity/1`.
+
+A claim can also name a **verification target** (build, environment and named
+check) and take imported results as receipts. Once it does, only a matching,
+assertion-bearing result moves the local-check step; your earlier declarations
+and acceptance stay visible as context. See `docs/VERIFICATION-RECEIPTS.md`.
 
 ## Patterns
 
@@ -87,9 +93,71 @@ that can't be read is reported as such and nothing new is appended to it; entrie
 this version can't read are counted and left out. A forecast's range is fixed by
 its first entry and it can be closed once.
 
+## What became true
+
+A proof diff: each claim now, set against the same claim at the start of a window
+(24 hours, 3, 7 or 30 days). The earlier picture is rebuilt from the ledger's own
+history (only the evidence and criterion changes dated by then), so nothing recorded
+later leaks into it and an earlier call is never made to look obvious by what came
+after. It lists what is newly verified, what is no longer verified (a later failure,
+or a standard that moved so earlier results no longer cover it), standards that
+changed, checks whose bar moved, new claims and decisions, and, apart, what is still
+unknown. A pass after the standard changed is a pass of the new standard, never of
+the old one. A model's opinion never counts as newly verified. A project whose
+sessions haven't been analysed says so instead of reporting a quiet window.
+
+## How we got here
+
+The route, worked out afterwards from the evidence and always labelled as such; it
+is not the plan that was followed.
+
+- **Golden path.** Starting from a revision your passing evidence names (record the
+  revision when adding evidence; only evidence that still stands counts, meaning
+  against today's standard and not above a later failure), it keeps the turns that
+  made the last change to each of that revision's files, working back from the
+  latest. Earlier turns that touched the same files are treated as superseded by a
+  later one and counted separately. This is not a proven minimum: an earlier turn
+  may still have shaped a later one. Revisions named by different claims are traced
+  together. It reports what
+  share of the turns recorded before the verification are on the path, which
+  locates effort; it doesn't say the rest was waste, because the rest may have read,
+  checked or ruled out routes. File changes come from the analysed transcripts
+  (editor tools, shell edits, patches), because the activity records name changed
+  files for only a few tools; a path a shell edit records as `../x` can't be placed
+  and is left out.
+- **Where the route bent**, each a signal with the record behind it, never a cause:
+  a standard that changed; a decision replaced by another; a check whose bar moved;
+  the same file changed in many turns (a count, not a verdict on rework);
+  a check that failed and later passed against the same standard; a revert commit;
+  changes no later commit touched (uncommitted, discarded or kept elsewhere; it
+  doesn't say which), judged only inside what the commit scan covers: from the start
+  of its 30-day window until the time it was read; one thread carrying several kinds of work (shown as a mix, not
+  a fault); long pauses with the cause not recorded; turns interrupted; the same
+  failure repeated; files re-read after a compaction.
+- **Still counts from before the route changed:** passing evidence dated before a
+  decision was replaced that was measured against today's standard.
+
+It can't tell abandoned branches from merged work (a commit's record doesn't say
+which branch it reached), it doesn't know why work paused, and corrections appear
+only as turns a person interrupted. With no commits read, no passing evidence naming
+a revision, or a revision outside the commits read, it says so rather than drawing a
+path, and it says how many of the project's sessions the file changes were read from
+and when the commits were last read. The card has a **Read commits** button; the
+read is an explicit local Git read, never run in the background.
+
+### Reading commits
+
+Commit history comes from an explicit scan of the project folders (the Projects
+page's "Scan projects", or Read commits on Resume). It reads each project through
+its own folder (the main checkout), projects with the most sessions first, so a
+project that ran in many worktrees isn't crowded out by newer scratch folders. A
+folder that isn't a Git repository is reported as "Not a Git repository", not as a
+failure, and "retained evidence" is claimed only when an earlier read had commits
+to retain.
+
 ## Context, helpers, forecasts and like-for-like
 
-Four more cards on the Resume page, all from recorded events:
+Four more cards on the project brief, all from recorded events:
 
 - **What each request read.** The context size of every request, as a line per
   session with compactions marked. It reports the share of tokens read by requests
@@ -139,11 +207,68 @@ needs your own key file and records nothing in the repository.
 
 ## Limits
 
-- Not built yet: route changes and the golden path worked out afterwards (item 8
-  of the plan), a stakeholder report from the ledger, importing receipts into
-  it, and linking ledger outcomes to sessions.
+- Not built yet: a stakeholder report from the ledger, importing receipts from
+  other tools' formats (only `verification-result/1` is read), linking ledger outcomes to sessions, detecting a settled question reopened, and
+  telling abandoned branches from merged work or naming the cause of a pause (the
+  records don't carry either).
+- The golden path needs a scanned commit history. On one Mac's saved snapshot the
+  repository scan had failed for 8 of 14 repositories, so only the projects with
+  commits could be traced.
 
 - Codex sessions are analysed up to a read budget; the brief says how many.
 - A token or time figure is an observation between two events, never a price or a cause.
 - A prompt counts as human only when the transcript says so.
 - A single turn longer than 24 hours is left out of time totals as suspect.
+
+## One project, one explanation, one click to the evidence
+
+- **One project selection.** The brief's project is the same filter Activity and
+  Usage use, so choosing Acme in the brief and opening Sessions shows Acme's
+  sessions. With no project chosen, the brief lists projects to pick from.
+  Today stays account-wide.
+- **Results kept per project.** An analysis is stored under the project, the
+  project grouping, a fingerprint of that project's own session records and the
+  analysis window (`ProjectBriefKey`). A slow run for one project can't land on
+  another, an older run can't replace a newer one, and leaving the page or a
+  refresh doesn't lose it. A result from earlier records is labelled as such
+  until it is analysed again; one from another grouping or window isn't shown.
+- **A starting state instead of empty cards.** Before anything is analysed or
+  recorded, the brief shows one line (records, whether Git history is
+  available, what hasn't been done) and the first actions: Analyze recent
+  sessions, Review or Read commits, Add a claim. Once evidence exists the same
+  space becomes the brief; parts with nothing in them are left out and what
+  isn't recorded yet is one line.
+- **Findings open to their evidence.** A change, bend or pattern that came from
+  a finding opens to the numbers that moved and each event behind it (the edit,
+  the rerun, the result); each opens the exact turn, scrolled to that tool
+  call, with its measured usage (`FindingLocator`). Golden-path steps open
+  their turns too. An event whose turn isn't in the records shown is listed but
+  not linked.
+- **Today** compares each project's claims now with the same claims at your
+  last visit (the first visit compares with the last 24 hours), lists failed
+  evidence, standards changed with nothing checked against them, and decisions
+  with a reopen condition, and warns about plan capacity only when a limit is
+  on pace to run out or under 15%. The menu bar's Activity tab previews it.
+- **Saved briefs.** Save to journal keeps a dated copy of the brief exactly as
+  it reads (`BriefJournal`, `brief-journal.jsonl` beside the ledger: append-only,
+  owner-only, 64 KB a brief, 8 MB in all). Projects → Journal lists the chosen
+  project's saved briefs above the daily summaries (the day-by-day records,
+  formerly also called briefs), to read or copy again. Save and Copy wait until
+  what changed has been worked out, so a saved copy is never missing it.
+- **The copy matches the page.** Copy brief and Save to journal use the same
+  order as the page (what changed, what still holds, the route, what's open,
+  the next check), leave empty sections out, and put what isn't recorded in one
+  line. They use the comparison and route only once those are rebuilt for the
+  current project, analysis, window and ledger, so a copy made just after an
+  analysis can't carry the earlier, unanalysed version.
+- **Checking the journey without clicking.** In a preview build,
+  `BRIDGE_RESUME_PROJECT=<path> BRIDGE_RESUME_JOURNEY=analyze,copy,open-finding`
+  analyses that project's real records, presses Copy brief and opens the first
+  finding's turn, so the snapshot and the pasteboard can be checked.
+- **Scope is said, not assumed.** Tokens and Plans and limits are account-wide;
+  with a project chosen they carry a line saying so. Credits' local estimate
+  names the project, period and that it is estimated.
+- **Today.** "Needs a decision" lists failed evidence and standards changed with
+  nothing checked against them; decisions with a reopen condition are listed
+  apart as conditions to watch. Opening one project from Today doesn't mark the
+  others as seen.

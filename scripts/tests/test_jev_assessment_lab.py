@@ -57,6 +57,33 @@ class LabTests(unittest.TestCase):
         with mock.patch.object(lab, 'LOCK', str(path)), self.assertRaises(pilot.PilotError):
             lab.rate_start(lambda: None)
 
+    def test_rate_lock_recovers_after_monotonic_clock_reset(self):
+        path = self.root / 'lock'
+        path.touch(mode=0o600)
+        path.write_text('700000')
+        with mock.patch.object(lab, 'LOCK', str(path)), mock.patch.object(lab.time, 'monotonic', side_effect=[20.0, 20.251]), mock.patch.object(lab.time, 'sleep') as wait:
+            self.assertEqual(lab.rate_start(lambda: 'dispatched'), 'dispatched')
+        self.assertAlmostEqual(wait.call_args.args[0], 0.251)
+        self.assertEqual(float(path.read_text()), 20.251)
+
+    def test_rate_lock_rejects_nonfinite_clock(self):
+        path = self.root / 'lock'
+        path.touch(mode=0o600)
+        path.write_text('nan')
+        send = mock.Mock()
+        with mock.patch.object(lab, 'LOCK', str(path)), self.assertRaisesRegex(pilot.PilotError, 'invalid_rate_lock'):
+            lab.rate_start(send)
+        send.assert_not_called()
+
+    def test_payment_and_rate_limit_stop_without_retry(self):
+        for status, error in ((402, 'payment_required'), (429, 'rate_limited')):
+            send = mock.Mock(return_value=(status, b'{}'))
+            with mock.patch.object(pilot, 'load_key', return_value='offline-fake-key-not-secret'), mock.patch.object(lab, 'LOCK', str(self.root / 'lock')):
+                summary = lab.run_jobs([self.job], self.root / str(status), execute=True, call=send)
+            send.assert_called_once()
+            self.assertTrue(summary['aborted'])
+            self.assertEqual(summary['failure_counts'], {error: 1})
+
     def test_invalid_response_rejected(self):
         with mock.patch.object(pilot, 'load_key', return_value='offline-fake-key-not-secret'), mock.patch.object(lab, 'LOCK', str(self.root / 'lock')):
             summary = lab.run_jobs([self.job], self.root / 'run', True, call=lambda *_: (200, b'{}'))

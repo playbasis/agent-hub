@@ -62,7 +62,10 @@ struct ActivityGitReader: Sendable {
                 if Task.isCancelled { break }
                 // Not every native task folder is a Git checkout. Preserve a
                 // visible unavailable observation instead of fabricated zeros.
-                repositories[path] = ActivityRepository(id: path, name: URL(fileURLWithPath: path).lastPathComponent, root: path, observedAt: now, warning: "Git inspection unavailable here; the folder may not be a repository or may not be accessible.", commitHistoryAvailable: false)
+                let message = Self.isInsideCheckout(path)
+                    ? "Git inspection unavailable here; Git couldn't read this folder or it isn't accessible."
+                    : "Not a Git repository, so there are no commits to read."
+                repositories[path] = ActivityRepository(id: path, name: URL(fileURLWithPath: path).lastPathComponent, root: path, observedAt: now, warning: message, commitHistoryAvailable: false)
             }
         }
         // Then histories, a few at a time: line counts can take seconds on a
@@ -108,6 +111,17 @@ struct ActivityGitReader: Sendable {
             return (value, false, "without line counts (counting them took too long)")
         }
         return (nil, false, "")
+    }
+
+    /// Whether a `.git` entry exists in the folder or one of its parents below home. Only
+    /// existence is checked, so no repository content is read and nothing is touched.
+    static func isInsideCheckout(_ path: String, home: String = FileManager.default.homeDirectoryForCurrentUser.path) -> Bool {
+        var url = URL(fileURLWithPath: path).standardizedFileURL
+        while url.path != "/", url.path != home, url.pathComponents.count > 1 {
+            if FileManager.default.fileExists(atPath: url.appendingPathComponent(".git").path) { return true }
+            url.deleteLastPathComponent()
+        }
+        return false
     }
 
     private static func runGit(_ path: String, _ args: [String]) async throws -> String {

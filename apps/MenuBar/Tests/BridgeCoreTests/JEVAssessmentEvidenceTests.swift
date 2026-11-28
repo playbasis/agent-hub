@@ -94,11 +94,12 @@ final class JEVAssessmentEvidenceTests: XCTestCase {
             sessionID: snapshot.sessionID, turnID: snapshot.turnID, provider: "codex", inputDigest: snapshot.snapshotDigest,
             model: "jev-1.14.0", rubricVersion: "v1", rubricHash: snapshot.snapshotDigest, assessedAt: now,
             status: .assessed, result: result)
-        let report = JEVAssessmentDisplay.build(receipts: [receipt], currentDigests: JEVAssessmentEvidence.currentDigests(overview: overview([original])), sessionIDs: [original.id])
+        let providers = [snapshot.evidenceID: snapshot.metadata.provider]
+        let report = JEVAssessmentDisplay.build(receipts: [receipt], currentDigests: JEVAssessmentEvidence.currentDigests(overview: overview([original])), currentProviders: providers, sessionIDs: [original.id])
         XCTAssertEqual(report.currentEvidence, 1)
         XCTAssertEqual(report.items.first?.turnID, "turn")
         var conflict = original; conflict.turns[0].status = "failed"
-        let uncertain = JEVAssessmentDisplay.build(receipts: [receipt], currentDigests: JEVAssessmentEvidence.currentDigests(overview: overview([original, conflict])), sessionIDs: [original.id])
+        let uncertain = JEVAssessmentDisplay.build(receipts: [receipt], currentDigests: JEVAssessmentEvidence.currentDigests(overview: overview([original, conflict])), currentProviders: [:], sessionIDs: [original.id])
         XCTAssertEqual(uncertain.currentEvidence, 0)
         XCTAssertEqual(uncertain.unavailable, 1)
         XCTAssertTrue(uncertain.items.isEmpty)

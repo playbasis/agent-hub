@@ -292,7 +292,9 @@ final class ActivityDatabase {
                 let prior = retained[value.id] ?? retained.values.first { $0.root == value.root }
                 if try isOlder(value.observedAt, than: prior?.observedAt) { continue }
                 var result = value
-                if value.commitHistoryAvailable == false, let prior {
+                // Only when there was something to retain: a folder that was never readable has no
+                // "last successful observation".
+                if value.commitHistoryAvailable == false, let prior, prior.commitHistoryAvailable == true || !prior.commits.isEmpty {
                     // Preserve the last known evidence without re-dating it as
                     // a successful fresh read. Unknown remains visibly unknown.
                     result.id = prior.id

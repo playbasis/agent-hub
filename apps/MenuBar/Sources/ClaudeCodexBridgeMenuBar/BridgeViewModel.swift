@@ -656,7 +656,7 @@ final class BridgeViewModel: ObservableObject {
     }
 
     func openActivityReports(sessionID: String? = nil) {
-        (workspaceController ?? .shared).show(model: self, page: sessionID == nil ? .overview : nil, sessionID: sessionID)
+        (workspaceController ?? .shared).show(model: self, page: sessionID == nil ? .today : nil, sessionID: sessionID)
     }
 
     func reopenWorkspace() { (workspaceController ?? .shared).show(model: self) }

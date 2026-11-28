@@ -454,6 +454,7 @@ struct MenuContentView: View {
 
     @ViewBuilder
     private var activityTab: some View {
+        TodayPreviewRow { model.openPage(.today) }
         ActivityHUDView(model: model)
         DisclosureGroup("Token history & provider proof", isExpanded: $tokenHistoryExpanded) {
             TokenActivityChart(

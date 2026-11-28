@@ -114,6 +114,26 @@ public actor ActivityReportingService {
         return try database.overview()
     }
 
+    /// The folders to inspect, one per project first. Worktrees and scratch folders of a
+    /// project share its repository, so the project's own folder (the main checkout) is read
+    /// before any raw session folder; otherwise the newest scratch folders crowd the real
+    /// repository out of the limit.
+    static func repositoryPaths(sessions: [ActivitySession], pinned: String?, limit: Int = 24,
+                                canonical: (String?) -> String? = { ProjectIdentity.shared.canonical($0) }) -> [String] {
+        var ordered: [String] = []
+        var seen = Set<String>()
+        func add(_ path: String?) { if let path, !path.isEmpty, seen.insert(path).inserted { ordered.append(path) } }
+        let newestFirst = sessions.sorted { $0.updatedAt > $1.updatedAt }
+        add(pinned.flatMap { canonical($0) } ?? pinned)
+        // Projects with the most sessions first (then the most recent): a project that ran in many folders
+        // is the one whose repository matters most, and it must not lose its slot to newer scratch folders.
+        let projects = Dictionary(grouping: newestFirst.compactMap { session in canonical(session.projectPath).map { ($0, session.updatedAt) } }, by: \.0)
+        for (path, _) in projects.sorted(by: { ($0.value.count, $0.value.map(\.1).max() ?? .distantPast) > ($1.value.count, $1.value.map(\.1).max() ?? .distantPast) }) { add(path) }
+        add(pinned)
+        for session in newestFirst { add(session.projectPath) }
+        return Array(ordered.prefix(limit))
+    }
+
     /// Explicit action only: local Git commands touch observed project folders.
     /// Keeping this out of startup prevents protected-folder permission storms.
     public func inspectRepositories() async throws -> ActivityOverview {
@@ -125,11 +145,8 @@ public actor ActivityReportingService {
         }
         let task = Task { () throws -> ActivityOverview in
             let snapshot = try overview()
-            var seen = Set<String>()
-            var paths = snapshot.sessions.sorted { $0.updatedAt > $1.updatedAt }
-                .compactMap(\.projectPath).filter { seen.insert($0).inserted }
-            if let pinned = snapshot.pinnedSession?.projectPath { paths.removeAll { $0 == pinned }; paths.insert(pinned, at: 0) }
-            let repositories = await ActivityGitReader().read(paths: Array(paths.prefix(12)))
+            let paths = Self.repositoryPaths(sessions: snapshot.sessions, pinned: snapshot.pinnedSession?.projectPath)
+            let repositories = await ActivityGitReader().read(paths: paths)
             try Task.checkCancellation()
             try storage().repositories(repositories)
             return try overview()
