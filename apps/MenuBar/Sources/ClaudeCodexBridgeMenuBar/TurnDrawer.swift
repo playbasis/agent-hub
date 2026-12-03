@@ -15,13 +15,19 @@ struct TurnInspectionSelection: Identifiable, Equatable {
     /// to and open. Cleared when the drawer moves to another turn.
     var focusItemID: String?
     let snapshotRevision: UInt64
+    let outcomeTarget: ProjectMilestoneEvidence.Target?
+    let outcomeOriginProject: String?
 
-    init(overview: ActivityOverview, sessionID: String, turnID: String?, focusItemID: String? = nil, id: UUID = UUID(), snapshotRevision: UInt64 = 0) {
+    init(overview: ActivityOverview, sessionID: String, turnID: String?, focusItemID: String? = nil, id: UUID = UUID(), snapshotRevision: UInt64 = 0,
+         outcomeTarget: ProjectMilestoneEvidence.Target? = nil, outcomeOriginProject: String? = nil) {
         self.id = id; self.overview = overview; self.sessionID = sessionID; self.focusItemID = focusItemID
         self.snapshotRevision = snapshotRevision
+        self.outcomeTarget = outcomeTarget; self.outcomeOriginProject = outcomeOriginProject
         let now = overview.generatedAt
         // Resolve "latest" once, so highlights and the drawer agree.
-        if let turnID {
+        if let outcomeTarget {
+            self.turnID = outcomeTarget.tool.turnID
+        } else if let turnID {
             // Keep the saved turn's own spelling so highlights and stepping match it.
             let records = TurnInspectionRecords(overview.sessions)
             let saved = records.byID[sessionID].flatMap { TurnSequence.resolve(turnID, provider: $0.provider, among: records.turns(in: sessionID)) }
@@ -37,7 +43,7 @@ struct TurnInspectionSelection: Identifiable, Equatable {
     /// The same open drawer on a newer snapshot, still on the same turn. Nil
     /// when that session or turn is no longer present.
     func rebased(on newer: ActivityOverview, revision: UInt64 = 0) -> TurnInspectionSelection? {
-        guard newer.generatedAt >= overview.generatedAt,
+        guard outcomeTarget == nil, newer.generatedAt >= overview.generatedAt,
               newer.generatedAt > overview.generatedAt || revision > snapshotRevision else { return nil }
         let records = TurnInspectionRecords(newer.sessions)
         guard let session = records.byID[sessionID],
@@ -301,6 +307,10 @@ struct TurnDrawer: View {
     @State private var highlightedEntryID: String?
     @State private var focusNote: String?
     @State private var handledFocus: String?
+    @State private var outputCheckID = UUID()
+    @State private var checkingOutput = false
+    @State private var outputNote: String?
+    private static let outcomeReads = ProjectMemoryReadPool(capacity: 1)
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -309,13 +319,14 @@ struct TurnDrawer: View {
                 Hairline()
                 if let turn = context.turn {
                     summary(context, turn: turn)
+                    if let target = selection.outcomeTarget { milestoneOutput(target) }
                     Hairline()
                     timeline(context, turn: turn)
                     Hairline()
                     footer(context, turn: turn)
                 } else {
                     message(selection.turnID == nil ? "No recorded turns in this session yet." : "This turn isn't in the current snapshot.", icon: "tray")
-                    if selection.turnID != nil, let latest = context.turns.last {
+                    if selection.outcomeTarget == nil, selection.turnID != nil, let latest = context.turns.last {
                         Button("Show this session's latest recorded turn") { focus(latest.id) }
                             .buttonStyle(BridgeSecondaryButtonStyle(compact: true)).padding(.horizontal, 20)
                     }
@@ -332,6 +343,7 @@ struct TurnDrawer: View {
         .background(DrawerKeyMonitor { step($0 == .earlier ? -1 : 1) }.allowsHitTesting(false))
         .onAppear { model.resolve(selection); model.load(includeText: includeText) }
         .onChange(of: selection) { value in
+            resetOutputCheck()
             // A newer snapshot of the same turn keeps open rows open.
             if model.context?.turn?.id != value.turnID || model.context?.session.id != value.sessionID { expanded = []; highlightedEntryID = nil; focusNote = nil; handledFocus = nil }
             model.resolve(value); model.load(includeText: includeText)
@@ -340,7 +352,7 @@ struct TurnDrawer: View {
             if !value { model.forgetText() }
             model.load(includeText: value)
         }
-        .onDisappear { model.cancel(); model.forgetText() }
+        .onDisappear { resetOutputCheck(); model.cancel(); model.forgetText() }
         .sheet(item: $review) { WorkEvidenceView(selection: $0) }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("bridge.turn-drawer")
@@ -393,16 +405,16 @@ struct TurnDrawer: View {
             if let index = context.index {
                 HStack(spacing: 4) {
                     Button { step(-1) } label: { Image(systemName: "chevron.left") }
-                        .buttonStyle(BridgeIconButtonStyle(size: 22)).disabled(index == 0)
+                        .buttonStyle(BridgeIconButtonStyle(size: 22)).disabled(selection.outcomeTarget != nil || index == 0)
                         .help("Earlier turn (←)").accessibilityLabel("Earlier turn")
                     Text("Turn \(index + 1) of \(context.turns.count)")
                         .font(BridgeFont.captionMedium.monospacedDigit()).foregroundStyle(BridgeTheme.textSecondary)
                         .frame(minWidth: 86)
                     Button { step(1) } label: { Image(systemName: "chevron.right") }
-                        .buttonStyle(BridgeIconButtonStyle(size: 22)).disabled(index >= context.turns.count - 1)
+                        .buttonStyle(BridgeIconButtonStyle(size: 22)).disabled(selection.outcomeTarget != nil || index >= context.turns.count - 1)
                         .help("Later turn (→)").accessibilityLabel("Later turn")
                     Spacer(minLength: 6)
-                    if index < context.turns.count - 1, let last = context.turns.last {
+                    if selection.outcomeTarget == nil, index < context.turns.count - 1, let last = context.turns.last {
                         Button("Latest") { focus(last.id) }.buttonStyle(BridgeLinkButtonStyle(color: BridgeTheme.brand))
                             .help("Jump to this session's most recent turn")
                     }
@@ -584,6 +596,14 @@ struct TurnDrawer: View {
         guard let item = selection.focusItemID else { highlightedEntryID = nil; focusNote = nil; return }
         let token = "\(selection.id.uuidString)|\(item)|\(model.entries.count)"
         guard handledFocus != token, !model.reading else { return }
+        if let target = selection.outcomeTarget {
+            guard let batch = outcomeBatch(for: target), ProjectMilestoneEvidence.match(target, in: batch) == .matched else {
+                handledFocus = nil
+                highlightedEntryID = nil
+                // The outcome panel explains why this exact result was not used.
+                return
+            }
+        }
         if let place = TurnTimeline.locate(nativeItemID: item, in: model.displayItems) {
             handledFocus = token
             focusNote = nil
@@ -598,6 +618,65 @@ struct TurnDrawer: View {
             highlightedEntryID = nil
             focusNote = "That operation isn't in the page of results read for this turn. Open the full replay for earlier events."
         }
+    }
+
+    private func milestoneOutput(_ target: ProjectMilestoneEvidence.Target) -> some View {
+        let match = outcomeBatch(for: target).map { ProjectMilestoneEvidence.match(target, in: $0) }
+        return VStack(alignment: .leading, spacing: 4) {
+            Text(target.reference.milestoneTitle).font(BridgeFont.captionMedium)
+            Text(Self.milestoneResultMessage(match)).font(BridgeFont.caption)
+                .foregroundStyle(BridgeTheme.textSecondary).fixedSize(horizontal: false, vertical: true)
+            if match == .matched {
+                Button(checkingOutput ? "Checking linked file…" : (target.tool.outputKind == .artifact ? "Reveal linked artifact" : "Reveal linked acceptance receipt")) {
+                    Task { @MainActor in await revealMilestoneOutput(target) }
+                }
+                .buttonStyle(BridgeSecondaryButtonStyle(compact: true))
+                .disabled(checkingOutput || model.reading)
+                .accessibilityIdentifier("bridge.project.milestone-work.output")
+            }
+            if let outputNote {
+                Text(outputNote).font(BridgeFont.caption).foregroundStyle(BridgeTheme.warning)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }.padding(.horizontal, 16).padding(.vertical, 8)
+    }
+
+    static func milestoneResultMessage(_ match: ProjectMilestoneEvidence.ResultMatch?) -> String {
+        switch match {
+        case nil: return "Saved session and exact turn linked. The tool result hasn’t been checked."
+        case .matched: return "The named tool result matches the saved link. This does not establish acceptance."
+        case .notInPage: return "The linked result isn’t in this page of the turn. No file was linked from this read."
+        case .differentResult: return "The saved tool identity or result differs. No file was linked from this read."
+        case .ambiguous: return "More than one result has the same identity. No file was linked from this read."
+        }
+    }
+
+    private func resetOutputCheck() { outputCheckID = UUID(); checkingOutput = false; outputNote = nil }
+
+    private func outcomeBatch(for target: ProjectMilestoneEvidence.Target) -> WorkEvidenceBatch? {
+        guard let context = model.context, context.session.id == target.sessionID,
+              context.session.provider == target.provider, context.turn?.id == target.tool.turnID else { return nil }
+        return model.batch
+    }
+
+    @MainActor private func revealMilestoneOutput(_ target: ProjectMilestoneEvidence.Target) async {
+        guard !checkingOutput, !model.reading, let origin = selection.outcomeOriginProject,
+              let batch = outcomeBatch(for: target), ProjectMilestoneEvidence.match(target, in: batch) == .matched else { return }
+        let id = outputCheckID, savedSessions = selection.overview.sessions
+        checkingOutput = true; outputNote = nil
+        defer { if outputCheckID == id { checkingOutput = false } }
+        let result = await Self.outcomeReads.perform {
+            let profiles = ProjectProfileStore.load()
+            guard let profile = profiles.profiles[ProjectProfileStore.canonical(origin)] else { return false }
+            return ProjectMilestoneEvidence.mayReveal(target, profile: profile, sessions: savedSessions, batch: batch)
+        }
+        guard !Task.isCancelled, outputCheckID == id, !model.reading,
+              let current = outcomeBatch(for: target), ProjectMilestoneEvidence.match(target, in: current) == .matched else { return }
+        guard case .success(true) = result else {
+            outputNote = "The milestone link, linked file, or its fingerprint could not be rechecked."
+            return
+        }
+        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: target.tool.output.path)])
     }
 
     private func binding(_ id: String) -> Binding<Bool> {
@@ -634,6 +713,7 @@ struct TurnDrawer: View {
     }
 
     @discardableResult private func step(_ delta: Int) -> Bool {
+        guard selection.outcomeTarget == nil else { return false }
         guard let context = model.context, let index = context.index else { return false }
         let target = index + delta
         guard context.turns.indices.contains(target) else { return false }

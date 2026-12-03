@@ -37,7 +37,7 @@ public struct ActivityAccountingQuery: Equatable, Sendable {
             window = value
         }
         if let raw = fields["provider"] {
-            guard let value = AgentName(rawValue: raw), value != .none else { throw BridgeError.invalidRequest("Metrics provider must be claude, codex, or grok.") }
+            guard let value = AgentName(rawValue: raw), value != .none else { throw BridgeError.invalidRequest("Metrics provider must be claude, codex, grok, or antigravity.") }
             provider = value
         }
         project = fields["project"]; session = fields["session"]

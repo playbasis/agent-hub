@@ -624,7 +624,7 @@ public enum ActivityAnalytics {
             for turn in turns {
                 guard let start = turn.startedAt, start.timeIntervalSinceReferenceDate.isFinite else { continue }
                 // An invalid recorded ending is corrupt evidence, not an open turn.
-                if turn.completedAt == nil, start >= from, start < to {
+                if session.provider != .antigravity, turn.completedAt == nil, start >= from, start < to {
                     open.append(start)
                 }
             }

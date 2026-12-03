@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Project Memory recurring-run receipt v2",
+  "type": "object",
+  "required": ["schema", "projectID", "workstream", "environment", "runID", "observedAt", "succeeded", "coverage"],
+  "properties": {
+    "schema": { "const": "recurring-run/2" },
+    "projectID": { "$ref": "#/$defs/key" },
+    "workstream": { "$ref": "#/$defs/key" },
+    "runID": { "$ref": "#/$defs/key" },
+    "environment": { "enum": ["practice", "production", "branch", "historical"] },
+    "observedAt": { "type": "string", "format": "date-time" },
+    "succeeded": { "type": "boolean" },
+    "coverage": { "enum": ["complete", "partial", "unknown"] },
+    "listingIDs": { "anyOf": [{ "$ref": "#/$defs/ids" }, { "type": "null" }] },
+    "newCandidateIDs": { "anyOf": [{ "$ref": "#/$defs/ids" }, { "type": "null" }] },
+    "holds": { "type": ["integer", "null"], "minimum": 0 }
+  },
+  "allOf": [{
+    "if": { "properties": { "coverage": { "const": "complete" } } },
+    "then": { "required": ["listingIDs"], "properties": { "listingIDs": { "$ref": "#/$defs/ids" } } }
+  }],
+  "$defs": {
+    "key": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,128}$" },
+    "ids": {
+      "type": "array",
+      "maxItems": 10000,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 256,
+        "pattern": "^\\S(?:[^\\u0000-\\u001f\\u007f]*\\S)?$"
+      }
+    }
+  }
+}

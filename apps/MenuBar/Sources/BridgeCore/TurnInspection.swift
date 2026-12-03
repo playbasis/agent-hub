@@ -484,6 +484,7 @@ public enum ActivityTitles {
         case .claude: return "Claude"
         case .codex: return "Codex"
         case .grok: return "Grok"
+        case .antigravity: return "Google Antigravity"
         case .none: return "Agent"
         }
     }

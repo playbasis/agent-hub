@@ -20,6 +20,16 @@ struct ClaudeCodexBridgeApp: App {
             Task {
                 let fixture = await RefreshAcceptance.loadReplayFixture()
                 model.restoreSavedActivity(fixture)
+                if let config = ProjectRefreshPreview.Configuration.read(ProcessInfo.processInfo.environment) {
+                    // Never silently exercise the fallback fixture when the
+                    // explicitly selected acceptance input is unreadable.
+                    if let exact = await ActivitySnapshotCache(url: URL(fileURLWithPath: config.fixturePath)).load(),
+                       exact == fixture, model.activityOverview.generatedAt == exact.generatedAt {
+                        await ProjectRefreshPreview.run(model: model, fixture: exact, configuration: config)
+                    } else {
+                        ProjectRefreshPreview.trace("fixture-unavailable")
+                    }
+                }
             }
         }
 

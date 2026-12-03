@@ -56,6 +56,27 @@ public enum ActivityAccountingPrecision {
 public enum ActivityAccounting {
     public typealias Scope = ActivityAccountingScope
 
+    /// Use the same observation ordering for reports and raw session inspectors.
+    /// Accounting timestamps are compared at wire precision; equal timestamps
+    /// retain the historical convention that the later array entry wins.
+    public static func prefersObservation(_ candidate: ActivitySession, over prior: ActivitySession) -> Bool {
+        let candidateObserved = ActivityAccountingPrecision.date(candidate.observedAt) ?? candidate.observedAt
+        let priorObserved = ActivityAccountingPrecision.date(prior.observedAt) ?? prior.observedAt
+        let candidateUpdated = ActivityAccountingPrecision.date(candidate.updatedAt) ?? candidate.updatedAt
+        let priorUpdated = ActivityAccountingPrecision.date(prior.updatedAt) ?? prior.updatedAt
+        return candidateObserved > priorObserved || (candidateObserved == priorObserved && candidateUpdated >= priorUpdated)
+    }
+
+    public static func canonicalSession(id: String?, in sessions: [ActivitySession]) -> ActivitySession? {
+        guard let id else { return nil }
+        var result: ActivitySession?
+        for session in sessions where session.id == id {
+            if let prior = result, !prefersObservation(session, over: prior) { continue }
+            result = session
+        }
+        return result
+    }
+
     public struct Breakdown: Codable, Equatable, Sendable {
         public var freshInput: Int
         public var rereadContext: Int
@@ -447,7 +468,7 @@ public enum ActivityAccounting {
         }
         var canonicalSessions: [String: ActivitySession] = [:]
         for session in metadata {
-            if let prior = canonicalSessions[session.id], session.observedAt < prior.observedAt || (session.observedAt == prior.observedAt && session.updatedAt < prior.updatedAt) { continue }
+            if let prior = canonicalSessions[session.id], !prefersObservation(session, over: prior) { continue }
             canonicalSessions[session.id] = session
         }
         let selected = canonicalSessions.values.filter { sessionIDs?.contains($0.id) ?? true }
@@ -519,7 +540,10 @@ public enum ActivityAccounting {
             warnings.append("Some known native usage cannot be placed inside this window; it remains in the receipt ledger, not the totals.")
         }
         if usage.tokenOverflow || usage.outputOverflow { warnings.append("A token aggregate exceeds the supported integer range and is unavailable.") }
-        let sourcePartial = sourceCoverageOverride ?? (sourceHealth.isEmpty || sourceHealth.contains { !["ok", "ready"].contains($0.status.lowercased()) })
+        // The Antigravity index does not feed the token/turn ledger. Its
+        // optional presence or absence cannot change native metric coverage.
+        let quantitativeSources = sourceHealth.filter { $0.id != "antigravity" }
+        let sourcePartial = sourceCoverageOverride ?? (quantitativeSources.isEmpty || quantitativeSources.contains { !["ok", "ready"].contains($0.status.lowercased()) })
         if sourcePartial { warnings.append("Saved native history has partial or unspecified source coverage; it is not an account-wide total.") }
         var report = Report(scope: scope, modelRows: accounting.rows, summary: accounting.summary, receipts: receipts,
                       nativeObservations: native, totals: totals, warnings: warnings, isValid: valid,

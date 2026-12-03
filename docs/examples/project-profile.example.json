@@ -1,0 +1,255 @@
+{
+  "schema": "project-profile/1",
+  "project": "/Users/example/acme-web",
+  "name": "Acme Web",
+  "timeZone": "America/New_York",
+  "migrations": "db/migrations",
+  "historyAliases": [
+    {
+      "path": "/Users/example/old-acme-search-checkout",
+      "workstream": "Search",
+      "note": "Operator-confirmed historical folder; not a current worktree."
+    }
+  ],
+  "sessionAliases": [
+    {
+      "sessionID": "codex:example-session",
+      "workstream": "Search context (related only)",
+      "source": { "path": "/Users/example/acme-web/docs/evidence/related-session.json" },
+      "sourceDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "note": "Illustrative only: replace with the digest of reviewed local evidence; no usage is allocated by this link."
+    }
+  ],
+  "sourceObservers": [
+    {
+      "name": "Recorded release receipt",
+      "path": "/Users/example/acme-web/docs/evidence/release.json",
+      "dateField": "observedAt",
+      "fields": [
+        { "key": "release", "label": "Source revision", "expected": "example123" },
+        { "key": "consumerAcknowledged", "label": "Consumer acknowledgement", "expected": "false" }
+      ]
+    }
+  ],
+  "editorial": [
+    {
+      "title": "Sample intake · November 24",
+      "environment": "Staging",
+      "observedAt": "2026-11-24",
+      "measures": [
+        { "label": "Candidates recorded", "count": 40, "denominator": 100 },
+        { "label": "Partner acknowledgements", "count": null, "note": "Not yet measured." }
+      ],
+      "humanBoundary": "An editor reviews exceptions.",
+      "nextProof": "Match a partner acknowledgement to the saved revision.",
+      "source": { "path": "/Users/example/acme-web/docs/evidence/intake.json" }
+    }
+  ],
+  "production": [
+    {
+      "service": "Reviewer",
+      "revision": "3f9c1ab7d2e04c56a8b1f0e9d7c6b5a4938271ee",
+      "environment": "production",
+      "observedAt": "2026-11-21",
+      "summary": "Reviewer queue with bulk approve and the new audit trail",
+      "migration": "0042",
+      "basis": "deploy-receipt",
+      "source": {
+        "path": "/Users/example/acme-web/docs/releases/2026-11-21-reviewer.md",
+        "line": 3,
+        "label": "Deploy receipt"
+      }
+    },
+    {
+      "service": "Partner API",
+      "revision": "a41d90c2b8e7f6135d0c9b8a7e6f5d4c3b2a1908",
+      "environment": "production",
+      "observedAt": "2026-11-18",
+      "summary": "Partner API v2 with idempotent order import",
+      "migration": "0042",
+      "basis": "deploy-receipt",
+      "source": {
+        "path": "/Users/example/acme-web/docs/releases/2026-11-18-partner-api.md",
+        "line": 5
+      }
+    }
+  ],
+  "facts": [
+    {
+      "title": "Product feed reads back correctly",
+      "detail": "The public feed returned all 1,204 listings after the Reviewer release.",
+      "status": "verified",
+      "basis": "feed-readback",
+      "environment": "production",
+      "observedAt": "2026-11-22",
+      "source": {
+        "path": "/Users/example/acme-web/docs/evidence/feed-readback.md",
+        "line": 12
+      }
+    },
+    {
+      "title": "Partner import not yet acknowledged",
+      "detail": "The partner has not confirmed that their system ingested the November batch.",
+      "status": "unconfirmed",
+      "basis": "partner-ack",
+      "environment": "production",
+      "observedAt": "2026-11-20",
+      "source": {
+        "path": "/Users/example/acme-web/docs/evidence/partner-ack.md",
+        "line": 4
+      }
+    },
+    {
+      "title": "Search rebuild rehearsed on a copy",
+      "detail": "A full index rebuild completed in 41 minutes against a restored snapshot.",
+      "status": "verified",
+      "basis": "practice-run",
+      "environment": "rehearsal",
+      "observedAt": "2026-11-23",
+      "source": {
+        "path": "/Users/example/acme-web/docs/evidence/search-rehearsal.md",
+        "line": 8
+      }
+    }
+  ],
+  "worktrees": [
+    {
+      "name": "main",
+      "path": "/Users/example/acme-web",
+      "workstream": "Release line"
+    },
+    {
+      "name": "search",
+      "path": "/Users/example/acme-web-search",
+      "workstream": "Search rebuild"
+    },
+    {
+      "name": "editorial",
+      "path": "/Users/example/acme-web-editorial",
+      "workstream": "Editorial tools"
+    }
+  ],
+  "milestones": [
+    {
+      "title": "Search demonstration — not a production release",
+      "due": "2026-12-03",
+      "owner": "Priya",
+      "promises": "A walkthrough of the new search on rehearsal data for the partner team.",
+      "notPromised": "Nothing ships to production; the demo runs on a copy.",
+      "missingProof": [
+        "Rebuild completes inside the maintenance window on a fresh snapshot",
+        "Relevance checked against the 50 saved partner queries",
+        "Rollback rehearsed from the search worktree"
+      ],
+      "source": {
+        "path": "/Users/example/acme-web/docs/plans/search-demo.md",
+        "line": 1
+      }
+    },
+    {
+      "title": "Editorial tools beta",
+      "due": "2026-12-15",
+      "owner": "Marcus",
+      "promises": "Editors can draft and schedule listings in the beta environment.",
+      "source": {
+        "path": "/Users/example/acme-web/docs/plans/editorial-beta.md",
+        "line": 2
+      }
+    }
+  ],
+  "risks": [
+    {
+      "title": "Partner acknowledgement is overdue for the November batch",
+      "detail": "Without it, delivery to the partner is unproven.",
+      "owner": "Priya",
+      "observedAt": "2026-11-20",
+      "source": {
+        "path": "/Users/example/acme-web/docs/risks.md",
+        "line": 7
+      }
+    }
+  ],
+  "stages": [
+    {
+      "name": "Discovery",
+      "state": "partial",
+      "environment": "staging",
+      "demonstrated": "Two scheduled sweeps of one source; the repeat added nothing new.",
+      "observedAt": "2026-11-20",
+      "humanBoundary": "One source, read-only access.",
+      "nextProof": "A second source on the same schedule.",
+      "source": {
+        "path": "/Users/example/acme-web/docs/discovery-run.json"
+      }
+    },
+    {
+      "name": "Verification",
+      "state": "not-demonstrated",
+      "environment": "staging",
+      "humanBoundary": "An independent checker, separate from the builder.",
+      "nextProof": "One independently verified decision.",
+      "source": {
+        "path": "/Users/example/acme-web/docs/plan.md",
+        "line": 12
+      }
+    },
+    {
+      "name": "Editorial decision",
+      "state": "human-owned",
+      "environment": "production",
+      "humanBoundary": "The editor approves every change.",
+      "source": {
+        "path": "/Users/example/acme-web/docs/plan.md",
+        "line": 4
+      }
+    },
+    {
+      "name": "Partner acknowledgement",
+      "state": "partial",
+      "environment": "production",
+      "demonstrated": "The partner's scheduled reads succeeded.",
+      "observedAt": "2026-11-21",
+      "humanBoundary": "The partner owns its importer.",
+      "nextProof": "A matching acknowledgement.",
+      "source": {
+        "path": "/Users/example/acme-web/docs/feed-check.json"
+      }
+    }
+  ],
+  "events": [
+    {
+      "date": "2026-11-10",
+      "kind": "backout",
+      "title": "Migration rehearsal backed out",
+      "detail": "Copy verified; deadline exceeded before the switch.",
+      "source": {
+        "path": "/Users/example/acme-web/docs/rehearsal.json"
+      }
+    },
+    {
+      "date": "2026-11-14",
+      "kind": "decision",
+      "title": "Ship the API upgrade separately from the database move",
+      "source": {
+        "path": "/Users/example/acme-web/docs/decision.md",
+        "line": 3
+      }
+    },
+    {
+      "date": "2026-11-18",
+      "kind": "release",
+      "title": "Reviewer and Partner API released",
+      "source": {
+        "path": "/Users/example/acme-web/docs/deploy-receipt.json"
+      }
+    },
+    {
+      "date": "2026-11-21",
+      "kind": "verification",
+      "title": "New records verified in both feeds",
+      "source": {
+        "path": "/Users/example/acme-web/docs/feed-check.json"
+      }
+    }
+  ]
+}

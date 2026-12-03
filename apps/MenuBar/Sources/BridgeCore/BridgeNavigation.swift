@@ -16,7 +16,7 @@ public enum BridgeDestination: String, CaseIterable, Identifiable, Sendable {
     public var pages: [BridgePage] {
         switch self {
         case .today: return [.today]
-        case .projects: return [.resume, .projects, .journal]
+        case .projects: return [.projectOverview, .resume, .projects, .journal]
         case .activity: return [.overview, .now, .team, .goals]
         case .usage: return [.models, .skills, .tokenHistory, .accounts, .credits]
         case .tools: return [.teamChat, .glmChat]
@@ -38,7 +38,7 @@ public enum BridgeDestination: String, CaseIterable, Identifiable, Sendable {
     public var subtitle: String {
         switch self {
         case .today: return "Live work, what changed since you last looked, and what needs a decision"
-        case .projects: return "One project: what changed, what still holds, and the evidence"
+        case .projects: return "One project: what people can use, what moved, what needs proof, and the evidence"
         case .activity: return "Sessions and agents on one timeline, down to each turn"
         case .usage: return "Tokens, models, skills, plan limits and credits"
         case .tools: return "Chats you can use alongside the reports"
@@ -52,6 +52,7 @@ public enum BridgeDestination: String, CaseIterable, Identifiable, Sendable {
 /// Existing Reports titles remain valid preference values.
 public enum BridgePage: String, CaseIterable, Identifiable, Sendable {
     case today = "Today"
+    case projectOverview = "Project Overview"
     case overview = "Overview", now = "Now", goals = "Goals", team = "Team"
     case projects = "Projects", models = "Models", skills = "Skills", journal = "Journal", providerProof = "Provider Proof", tokenHistory = "Token History", resume = "Resume"
     case teamChat = "Team Chat", glmChat = "GLM Chat"
@@ -60,6 +61,7 @@ public enum BridgePage: String, CaseIterable, Identifiable, Sendable {
     public var id: String {
         switch self {
         case .team: return "agents"
+        case .projectOverview: return "project-overview"
         case .providerProof: return "provider-proof"
         case .teamChat: return "team-chat"
         case .glmChat: return "glm-chat"
@@ -71,6 +73,7 @@ public enum BridgePage: String, CaseIterable, Identifiable, Sendable {
         case .team: return "Agents"
         case .now: return "Sessions"
         case .resume: return "Project brief"
+        case .projectOverview: return "Project overview"
         case .projects: return "Shipped code"
         case .providerProof: return "Which provider answered?"
         case .logs: return "Diagnostics"
@@ -82,6 +85,7 @@ public enum BridgePage: String, CaseIterable, Identifiable, Sendable {
     public var tabTitle: String {
         switch self {
         case .resume: return "Brief"
+        case .projectOverview: return "Overview"
         case .providerProof: return "Providers"
         case .logs: return "Logs"
         case .tokenHistory: return "Tokens"
@@ -96,6 +100,7 @@ public enum BridgePage: String, CaseIterable, Identifiable, Sendable {
     public var icon: String {
         switch self {
         case .today: return "sun.max"
+        case .projectOverview: return "square.text.square"
         case .overview: return "square.grid.2x2"
         case .now: return "rectangle.stack"
         case .goals: return "target"
@@ -118,6 +123,7 @@ public enum BridgePage: String, CaseIterable, Identifiable, Sendable {
     public var subtitle: String {
         switch self {
         case .today: return BridgeDestination.today.subtitle
+        case .projectOverview: return "What people can use today, what is in development, and what is due — each with its evidence and date"
         case .overview: return "What your agents did, and what stands out"
         case .now: return "Who is working now, and every session"
         case .goals: return "Long-running objectives and the agents working on them"

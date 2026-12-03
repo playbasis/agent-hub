@@ -14,6 +14,9 @@ public final class BriefJournal: @unchecked Sendable {
         /// The brief's first line of substance, for the list.
         public var headline: String
         public var markdown: String
+        /// Optional, versioned project-overview facts frozen at save time.
+        /// Older journal entries decode without this field.
+        public var overviewSnapshot: OverviewSnapshot?
     }
 
     public enum Failure: LocalizedError, Equatable {
@@ -68,10 +71,10 @@ public final class BriefJournal: @unchecked Sendable {
 
     /// Saves the brief as it stands now. On disk before it shows as saved.
     @discardableResult
-    public func save(project: String, name: String, markdown: String, at date: Date = Date()) throws -> Entry {
+    public func save(project: String, name: String, markdown: String, at date: Date = Date(), overviewSnapshot: OverviewSnapshot? = nil) throws -> Entry {
         let text = Self.capped(markdown.trimmingCharacters(in: .whitespacesAndNewlines))
         guard !text.isEmpty else { throw Failure.empty }
-        let entry = Entry(id: UUID().uuidString, project: project, name: name, savedAt: date, headline: Self.headline(text), markdown: text)
+        let entry = Entry(id: UUID().uuidString, project: project, name: name, savedAt: date, headline: Self.headline(text), markdown: text, overviewSnapshot: overviewSnapshot)
         lock.lock()
         loadIfNeeded()
         guard !unreadable else { lock.unlock(); throw Failure.unreadable }

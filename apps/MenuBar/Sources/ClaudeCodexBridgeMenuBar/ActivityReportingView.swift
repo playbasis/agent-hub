@@ -772,6 +772,7 @@ final class ActivityReportsController: NSObject, ObservableObject, NSWindowDeleg
     /// The project open in the Skills page's instruction view.
     @Published var instructionSelection: String?
     private var forwardReplaySelection: GoalReplaySelection?
+    private var forwardOutcomeInspection: TurnInspectionSelection?
     private var window: NSWindow?
     private weak var model: BridgeViewModel?
     private let defaults: UserDefaults
@@ -785,12 +786,12 @@ final class ActivityReportsController: NSObject, ObservableObject, NSWindowDeleg
         return window.isVisible && !window.isMiniaturized && window.occlusionState.contains(.visible)
     }
     var canGoBack: Bool { turnInspection != nil || replaySelection != nil || navigation.canGoBack }
-    var canGoForward: Bool { forwardReplaySelection != nil || navigation.canGoForward }
+    var canGoForward: Bool { forwardOutcomeInspection != nil || forwardReplaySelection != nil || navigation.canGoForward }
     var selectedSessionID: String? {
         get { navigation.selectedSessionID }
         set {
             // One trailing panel at a time: session details replace the drawer.
-            if newValue != nil { turnInspection = nil }
+            if newValue != nil { turnInspection = nil; forwardOutcomeInspection = nil }
             navigation.selectSession(newValue)
         }
     }
@@ -804,7 +805,7 @@ final class ActivityReportsController: NSObject, ObservableObject, NSWindowDeleg
 
     func navigate(to page: BridgePage) {
         PerfTrace.navigation(page.rawValue)
-        replaySelection = nil; forwardReplaySelection = nil; turnInspection = nil
+        replaySelection = nil; forwardReplaySelection = nil; turnInspection = nil; forwardOutcomeInspection = nil
         navigation.navigate(to: page)
         selectionChanged()
     }
@@ -815,12 +816,23 @@ final class ActivityReportsController: NSObject, ObservableObject, NSWindowDeleg
         navigate(to: .skills)
     }
     func goBack() {
-        if turnInspection != nil { turnInspection = nil; return }
+        if let inspection = turnInspection {
+            if inspection.outcomeTarget != nil { forwardOutcomeInspection = inspection }
+            turnInspection = nil
+            return
+        }
+        forwardOutcomeInspection = nil
         if let replaySelection { forwardReplaySelection = replaySelection; self.replaySelection = nil }
         else { forwardReplaySelection = nil; navigation.goBack() }
         selectionChanged()
     }
     func goForward() {
+        if let saved = forwardOutcomeInspection, page == .projectOverview {
+            forwardOutcomeInspection = nil
+            turnInspection = saved
+            return
+        }
+        forwardOutcomeInspection = nil
         turnInspection = nil
         if let forwardReplaySelection { replaySelection = forwardReplaySelection; self.forwardReplaySelection = nil }
         else { replaySelection = nil; navigation.goForward() }
@@ -831,7 +843,7 @@ final class ActivityReportsController: NSObject, ObservableObject, NSWindowDeleg
         // Replay is a detail route of the current reporting page. Keeping the
         // origin mounted makes Back restore the exact scroll/control state.
         if !navigation.page.needsActivityCollection { navigation.navigate(to: .goals) }
-        forwardReplaySelection = nil; turnInspection = nil
+        forwardReplaySelection = nil; turnInspection = nil; forwardOutcomeInspection = nil
         replaySelection = GoalReplaySelection(overview: overview, rootSessionID: root,
                                              focusSessionID: sessionID, focusTurnIDs: focusTurnIDs)
         selectionChanged()
@@ -841,21 +853,42 @@ final class ActivityReportsController: NSObject, ObservableObject, NSWindowDeleg
     func inspectTurn(overview: ActivityOverview, sessionID: String, turnID: String? = nil, focusItemID: String? = nil, snapshotRevision: UInt64? = nil) {
         guard replaySelection == nil, overview.sessions.contains(where: { $0.id == sessionID }) else { return }
         navigation.selectSession(nil)
+        forwardOutcomeInspection = nil
         turnInspection = TurnInspectionSelection(overview: overview, sessionID: sessionID, turnID: turnID, focusItemID: focusItemID,
                                                 snapshotRevision: snapshotRevision ?? model?.activityRevision ?? 0)
     }
+    @discardableResult
+    func inspectOutcomeTurn(overview: ActivityOverview, target: ProjectMilestoneEvidence.Target,
+                            originProject: String, snapshotRevision: UInt64) -> Bool {
+        guard page == .projectOverview, replaySelection == nil,
+              ProjectMilestoneEvidence.hasSavedTurn(target, in: overview.sessions) else { return false }
+        forwardOutcomeInspection = nil
+        navigation.selectSession(nil)
+        turnInspection = TurnInspectionSelection(overview: overview, sessionID: target.sessionID,
+            turnID: target.tool.turnID, focusItemID: target.tool.nativeItemID, snapshotRevision: snapshotRevision,
+            outcomeTarget: target, outcomeOriginProject: originProject)
+        return true
+    }
+    func invalidateOutcomeInspection() {
+        if turnInspection?.outcomeTarget != nil {
+            turnInspection = nil
+        } else if forwardOutcomeInspection != nil {
+            objectWillChange.send()
+        }
+        forwardOutcomeInspection = nil
+    }
     /// Moves the open drawer to another turn of the same session.
     func focusTurn(_ turnID: String) {
-        guard var current = turnInspection, current.turnID != turnID,
+        guard var current = turnInspection, current.outcomeTarget == nil, current.turnID != turnID,
               current.overview.sessions.contains(where: { $0.id == current.sessionID && $0.turns.contains(where: { $0.id == turnID }) }) else { return }
         current.turnID = turnID
         current.focusItemID = nil
         turnInspection = current
     }
-    func closeTurnInspection() { turnInspection = nil }
+    func closeTurnInspection() { turnInspection = nil; forwardOutcomeInspection = nil }
     /// Keeps an open drawer on its turn as the page's snapshot advances.
     func rebaseTurnInspection(on overview: ActivityOverview, revision: UInt64 = 0) {
-        guard let current = turnInspection, let newer = current.rebased(on: overview, revision: revision) else { return }
+        guard let current = turnInspection, current.outcomeTarget == nil, let newer = current.rebased(on: overview, revision: revision) else { return }
         turnInspection = newer
     }
 
@@ -887,6 +920,7 @@ final class ActivityReportsController: NSObject, ObservableObject, NSWindowDeleg
 
     func show(model: BridgeViewModel, page: BridgePage? = nil, sessionID: String? = nil) {
         self.model = model
+        if sessionID != nil || page != nil { forwardOutcomeInspection = nil }
         if let sessionID {
             replaySelection = nil; forwardReplaySelection = nil; turnInspection = nil
             navigation.openSession(sessionID)
@@ -1021,12 +1055,24 @@ final class ActivityReportsController: NSObject, ObservableObject, NSWindowDeleg
         }
         guard let path = ProcessInfo.processInfo.environment["BRIDGE_REPORTS_SNAPSHOT"], !path.isEmpty else { return }
         let delay = ProcessInfo.processInfo.environment["BRIDGE_UI_SNAPSHOT_DELAY"].flatMap(Double.init) ?? 3
+        let keyboardPreview = OverviewKeyboardPreview.enabled(ProcessInfo.processInfo.environment)
+        let openKeyboardReference = OverviewKeyboardPreview.opensReference(ProcessInfo.processInfo.environment)
+        let captureEvidenceSheet = openKeyboardReference ||
+            ProjectMemoryDeploymentEvidencePreview.isRequested(ProcessInfo.processInfo.environment) ||
+            ProjectMemoryPartnerFeedEvidencePreview.isRequested(ProcessInfo.processInfo.environment)
+        if keyboardPreview, let window {
+            Task { @MainActor [weak window] in
+                guard let window else { return }
+                await OverviewKeyboardPreview.run(window: window, captureDelay: delay, openReference: openKeyboardReference)
+            }
+        }
         // Preview only: scroll the page so long pages can be captured in parts
         // without screen recording. The page is the scroll view with the
         // largest visible frame; nested lists can have taller content.
         if let offset = ProcessInfo.processInfo.environment["BRIDGE_REPORTS_SCROLL"].flatMap(Double.init) {
             DispatchQueue.main.asyncAfter(deadline: .now() + max(0.5, delay - 1)) { [weak self] in
                 guard let root = self?.window?.contentView else { return }
+                root.layoutSubtreeIfNeeded()
                 var found: [NSScrollView] = []
                 var stack: [NSView] = [root]
                 while let view = stack.popLast() {
@@ -1035,20 +1081,45 @@ final class ActivityReportsController: NSObject, ObservableObject, NSWindowDeleg
                 }
                 guard let scroll = found.filter({ ($0.documentView?.frame.height ?? 0) > $0.frame.height })
                         .max(by: { $0.frame.height * $0.frame.width < $1.frame.height * $1.frame.width }) else { return }
-                let flipped = scroll.documentView?.isFlipped ?? true
-                let height = scroll.documentView?.frame.height ?? 0
-                let y = flipped ? offset : max(0, height - scroll.contentView.bounds.height - offset)
-                scroll.contentView.scroll(to: NSPoint(x: 0, y: y))
-                scroll.reflectScrolledClipView(scroll.contentView)
+                let clip = scroll.contentView
+                guard let doc = scroll.documentView,
+                      let y = OverviewSnapshotScrollGeometry.origin(offset: offset, document: clip.documentRect,
+                            viewportHeight: clip.bounds.height, isFlipped: doc.isFlipped) else { return }
+                var target = clip.bounds
+                target.origin.y = y
+                clip.scroll(to: clip.constrainBoundsRect(target).origin)
+                scroll.reflectScrolledClipView(clip)
+                scroll.layoutSubtreeIfNeeded()
             }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             // The frame view includes the traffic lights over the sidebar.
-            guard let content = self?.window?.contentView, case let view = content.superview ?? content,
-                  let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+            guard let self, let window = self.window, let root = window.contentView else { return }
+            let sheet = captureEvidenceSheet ? window.attachedSheet?.contentView : nil
+            let content = sheet ?? root
+            let view = content.superview ?? content
+            // For an offscreen preview, commit layout and pending clip-view
+            // redraw before asking AppKit for the backing bitmap.
+            view.layoutSubtreeIfNeeded()
+            view.displayIfNeeded()
+            if PerfTrace.isActive {
+                var queue = [root]
+                var scrollGeometry: [String] = []
+                while let child = queue.popLast() {
+                    if let scroll = child as? NSScrollView, let document = scroll.documentView {
+                        scrollGeometry.append("viewport=\(scroll.contentView.bounds) document=\(document.frame)")
+                    }
+                    queue += child.subviews
+                }
+                PerfTrace.mark("capture", detail: "mounted=\(self.isWindowVisible) visible=\(window.isVisible) minimized=\(window.isMiniaturized) \(scrollGeometry.joined(separator: " | "))")
+            }
+            guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { NSApp.terminate(nil); return }
             view.cacheDisplay(in: view.bounds, to: rep)
             if let data = rep.representation(using: .png, properties: [:]) {
                 try? data.write(to: URL(fileURLWithPath: path))
+            }
+            if captureEvidenceSheet, let attached = window.attachedSheet {
+                window.endSheet(attached)
             }
             NSApp.terminate(nil)
         }
@@ -1137,7 +1208,8 @@ struct ActivitySessionInspector: View {
                 }
             }
             HStack(spacing: 6) {
-                Tag(text: session.provider == .codex ? "Codex" : session.provider.rawValue.capitalized, color: BridgeTheme.color(for: session.provider))
+                Tag(text: ActivityTitles.providerName(session.provider), color: BridgeTheme.color(for: session.provider))
+                if session.provider == .antigravity { Tag(text: session.turns.isEmpty ? "Summary only" : "Local transcript") }
                 if session.isChild { Tag(text: "Sub-agent") }
                 if recent {
                     Tag(text: "Recent", color: BridgeTheme.success)
@@ -1165,15 +1237,31 @@ struct ActivitySessionInspector: View {
             HStack(spacing: 5) {
                 Text("Own recorded work · all saved dates")
                     .font(BridgeFont.captionMedium).foregroundStyle(BridgeTheme.textSecondary)
-                InfoButton(title: "Own recorded work", text: "Canonical local accounting as of the saved snapshot. Copied parent work is excluded; provider goal counters below use a separate scope.")
+                InfoButton(title: "Own recorded work", text: session.provider == .antigravity
+                    ? "Observed local history, not live activity. Child history stays index-only where step ownership cannot be established."
+                    : "Canonical local accounting as of the saved snapshot. Copied parent work is excluded; provider goal counters below use a separate scope.")
             }
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
-                tile(ActivityReportPresentation.steps(report), "model steps", "bubble.left.and.text.bubble.right")
-                tile(totals.nativeRecords.formatted(), "requests", "doc.text")
-                tile(ActivityFormat.duration(totals.activeSeconds), "active time", "clock")
-                tile(ActivityReportPresentation.tokens(report), "tokens", "circle.hexagongrid")
-                tile(ActivityReportPresentation.tokens(report, output: true), "written tokens", "pencil.line")
-                tile(totals.toolCalls.map { $0.formatted() } ?? "—", "tool uses", "wrench.and.screwdriver")
+            if session.provider == .antigravity {
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+                    tile(session.nativeTrajectorySteps?.formatted() ?? "—", "indexed trajectory steps", "doc.text")
+                    tile(session.turns.isEmpty ? "—" : ActivityReportPresentation.steps(report), "observed model responses", "bubble.left.and.text.bubble.right")
+                    tile(totals.unallocatedNativeCounters.toolCalls?.formatted() ?? "—", "observed tool requests", "wrench.and.screwdriver")
+                    tile(session.antigravityCounters?.reportedOutput?.formatted() ?? "—", "reported output tokens", "pencil.line")
+                    tile(session.antigravityCounters?.reportedInput?.formatted() ?? "—", "input tokens · source field", "arrow.down")
+                    tile(session.antigravityCounters?.reportedCacheRead?.formatted() ?? "—", "cache-read tokens · source field", "clock.arrow.circlepath")
+                }
+                Text(session.turns.isEmpty ? "Index only: models, tokens, tool calls and active time are not measured." :
+                     "Source counters cover the saved transcript, not the report dates or subscription quota. Input and cache overlap is unknown; no combined total or active time is shown.")
+                    .font(BridgeFont.caption).foregroundStyle(BridgeTheme.textSecondary).fixedSize(horizontal: false, vertical: true)
+            } else {
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+                    tile(ActivityReportPresentation.steps(report), "model steps", "bubble.left.and.text.bubble.right")
+                    tile(totals.nativeRecords.formatted(), "requests", "doc.text")
+                    tile(ActivityFormat.duration(totals.activeSeconds), "active time", "clock")
+                    tile(ActivityReportPresentation.tokens(report), "tokens", "circle.hexagongrid")
+                    tile(ActivityReportPresentation.tokens(report, output: true), "written tokens", "pencil.line")
+                    tile(totals.toolCalls.map { $0.formatted() } ?? "—", "tool uses", "wrench.and.screwdriver")
+                }
             }
             if !mix.isEmpty { WorkMixBar(shares: mix, maxLegend: 3) }
             if !models.isEmpty {
@@ -1183,9 +1271,13 @@ struct ActivitySessionInspector: View {
                     ForEach(efforts.prefix(2), id: \.self) { Tag(text: ModelNaming.effort($0)) }
                 }
             }
-            Text("Started \(session.createdAt.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated).hour().minute()))")
+            Text(session.provider == .antigravity
+                 ? "Last indexed \(session.updatedAt.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated).hour().minute()))"
+                 : "Started \(session.createdAt.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated).hour().minute()))")
                 .font(BridgeFont.caption).foregroundStyle(BridgeTheme.textTertiary)
-                .help("Session started: \(ActivityReportPresentation.exactActivityDate(session.createdAt))")
+                .help(session.provider == .antigravity ? "Source timestamp; not session start or proof of live work." :
+                    "Session started: \(ActivityReportPresentation.exactActivityDate(session.createdAt))")
+            if session.provider != .antigravity {
             TimelineView(.periodic(from: .now, by: 30)) { context in
                 let lastActivity = prepared.lastActivityBySession[session.id]
                 Text(ActivityReportPresentation.recordedActivityLabel(lastActivity, now: context.date))
@@ -1196,6 +1288,7 @@ struct ActivitySessionInspector: View {
             if !session.historyComplete {
                 Label("Only part of this session's history was available, so these numbers are minimums.", systemImage: "clock.badge.questionmark")
                     .font(BridgeFont.caption).foregroundStyle(BridgeTheme.textTertiary).fixedSize(horizontal: false, vertical: true)
+            }
             }
         }
     }

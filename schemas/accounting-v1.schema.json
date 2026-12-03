@@ -70,6 +70,7 @@
             "claude",
             "codex",
             "grok",
+            "antigravity",
             "none"
           ]
         },
@@ -92,6 +93,7 @@
             "claude",
             "codex",
             "grok",
+            "antigravity",
             "none"
           ]
         },
@@ -809,6 +811,7 @@
             "claude",
             "codex",
             "grok",
+            "antigravity",
             "none"
           ]
         },
@@ -1067,6 +1070,7 @@
             "claude",
             "codex",
             "grok",
+            "antigravity",
             "none"
           ]
         },

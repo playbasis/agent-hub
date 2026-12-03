@@ -18,16 +18,39 @@ struct TodayView: View {
 
     /// Project display names, built off the main thread with the digest.
     @State private var names: [String: String] = [:]
+    @State private var upcoming: [UpcomingMilestone] = []
+    @State private var width: CGFloat = 0
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                capacity
-                liveCard
-                changedCard
-                attentionCard
+            Group {
+                // Wide windows: live work and what is due in the main column;
+                // capacity and what changed beside it.
+                if width >= BridgePageLayout.wide {
+                    HStack(alignment: .top, spacing: 20) {
+                        VStack(alignment: .leading, spacing: 16) {
+                            liveCard
+                            comingUpCard
+                            attentionCard
+                        }.frame(maxWidth: .infinity, alignment: .topLeading)
+                        VStack(alignment: .leading, spacing: 16) {
+                            capacity
+                            changedCard
+                        }.frame(width: BridgePageLayout.sideWidth(width) + 60, alignment: .topLeading)
+                    }
+                } else {
+                    VStack(alignment: .leading, spacing: 16) {
+                        capacity
+                        liveCard
+                        comingUpCard
+                        changedCard
+                        attentionCard
+                    }
+                }
             }
-            .padding(24).frame(maxWidth: 1_040, alignment: .leading).frame(maxWidth: .infinity)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+            .readWidth($width)
+            .bridgePageContent()
         }
         .onReceive(NotificationCenter.default.publisher(for: OutcomeLedger.didChange)) { _ in tick += 1 }
         // The digest reads the ledger only, so it follows ledger changes and the last visit, not every activity refresh.
@@ -46,6 +69,12 @@ struct TodayView: View {
             let value = await Task.detached(priority: .utility) { ReportScope.labels(for: Set(sessions.compactMap { ProjectIdentity.shared.canonical($0.projectPath) })) }.value
             guard !Task.isCancelled else { return }
             names = value
+        }
+        .task(id: Calendar.current.startOfDay(for: overview.generatedAt)) {
+            // Milestones from private project profiles; read off the main thread, once a day or on open.
+            let value = await Task.detached(priority: .utility) { UpcomingMilestone.list(ProjectProfileStore.load().profiles, now: Date()) }.value
+            guard !Task.isCancelled else { return }
+            upcoming = value
         }
         .accessibilityIdentifier("bridge.page.today")
         .acceptanceProbe("page.today")
@@ -163,6 +192,36 @@ struct TodayView: View {
     }
 
     // MARK: Needs a decision
+
+    @ViewBuilder private var comingUpCard: some View {
+        if !upcoming.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                heading("Coming up", "flag")
+                ForEach(Array(upcoming.prefix(5).enumerated()), id: \.offset) { _, item in
+                    Button { openProject(item.project) } label: {
+                        HStack(alignment: .firstTextBaseline, spacing: 10) {
+                            Text(item.dueText).font(BridgeFont.micro).monospacedDigit()
+                                .foregroundStyle(item.daysLeft < 0 ? BridgeTheme.danger : item.daysLeft <= 7 ? BridgeTheme.warning : BridgeTheme.textSecondary)
+                                .padding(.horizontal, 6).padding(.vertical, 2.5)
+                                .background(RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                    .fill((item.daysLeft <= 7 ? (item.daysLeft < 0 ? BridgeTheme.danger : BridgeTheme.warning) : Color.white).opacity(item.daysLeft <= 7 ? 0.14 : 0.07)))
+                                .frame(minWidth: 84, alignment: .leading)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.milestone.title).font(BridgeFont.secondaryMedium).foregroundStyle(BridgeTheme.textPrimary).fixedSize(horizontal: false, vertical: true)
+                                Text([item.projectName, item.milestone.owner.map { "Owner: \($0)" }, item.milestone.notPromised].compactMap { $0 }.joined(separator: " · "))
+                                    .font(BridgeFont.caption).foregroundStyle(BridgeTheme.textTertiary).fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer(minLength: 0)
+                            Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(BridgeTheme.textTertiary)
+                        }.contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityElement(children: .combine)
+                }
+                if upcoming.count > 5 {
+                    Text("and \(upcoming.count - 5) more in project overviews").font(BridgeFont.caption).foregroundStyle(BridgeTheme.textTertiary)
+                }
+            }.bridgeCard(padding: 16).frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
 
     @ViewBuilder private var attentionCard: some View {
         if let digest, !digest.attention.isEmpty {
