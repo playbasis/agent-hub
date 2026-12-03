@@ -85,6 +85,15 @@ final class ActivityDatabase {
                     let previousByID = Dictionary(previousTurns.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
                     var metadata = session
                     metadata.turns = []
+                    if session.provider == .antigravity, session.source == "antigravity-summary-index/1",
+                       let prior = stored.first, prior.source == "antigravity-transcript/1" {
+                        metadata.createdAt = prior.createdAt
+                        metadata.models = prior.models
+                        metadata.efforts = prior.efforts
+                        metadata.antigravityCounters = prior.antigravityCounters
+                        metadata.source = prior.source
+                        metadata.warnings = ["Previous transcript observations retained; newer detail was unavailable."]
+                    }
                     // A moving transcript window can miss the session's start.
                     if let prior = stored.first?.startContext {
                         metadata.startContext = session.startContext.map { prior.merging($0) } ?? prior

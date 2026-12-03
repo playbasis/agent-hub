@@ -20,6 +20,9 @@ struct ReportScope {
         var snapshotRevision: UInt64 = 0
         /// Which folders are grouped into which project; a change re-files every report.
         var projectGrouping = 0
+        /// An explicit session drill-down is an exact identity, never a title
+        /// search or a project alias. Nil retains normal filter behavior.
+        var targetSessionID: String? = nil
     }
 
     /// Sessions matching provider, project and search, before date scoping, so
@@ -48,15 +51,15 @@ struct ReportScope {
         let owned = ActivityAnalytics.ownedTurnsBySession(in: overview.sessions)
         var projectedByID: [String: ActivitySession] = [:]
         for session in overview.sessions {
-            if let prior = projectedByID[session.id],
-               session.observedAt < prior.observedAt || (session.observedAt == prior.observedAt && session.updatedAt < prior.updatedAt) { continue }
+            if let prior = projectedByID[session.id], !ActivityAccounting.prefersObservation(session, over: prior) { continue }
             var projected = session
             projected.turns = owned[session.id] ?? []
             projectedByID[session.id] = projected
         }
         let projected = Array(projectedByID.values)
         let matching = projected.filter { session in
-            (key.provider == "all" || session.provider.rawValue == key.provider)
+            (key.targetSessionID == nil || session.id == key.targetSessionID)
+                && (key.provider == "all" || session.provider.rawValue == key.provider)
                 && (key.project == "all" || ProjectIdentity.shared.canonical(session.projectPath) == key.project ||
                     (key.project == ActivityAccountingQuery.unattributedProjectID && session.projectPath == nil))
                 && (query.isEmpty || [session.title, session.goal?.objective ?? "", session.projectPath ?? "", session.models.joined(separator: " "),
@@ -101,7 +104,7 @@ struct ReportScope {
         var byID: [String: ActivitySession] = [:]
         for session in sessions {
             if let prior = byID[session.id] {
-                if session.observedAt > prior.observedAt || (session.observedAt == prior.observedAt && session.updatedAt >= prior.updatedAt) {
+                if ActivityAccounting.prefersObservation(session, over: prior) {
                     byID[session.id] = session
                 }
             } else {
@@ -156,7 +159,7 @@ struct PreparedReportScope: @unchecked Sendable {
         func hasSameSelection(as other: Self) -> Bool {
             period == other.period && hourly == other.hourly &&
                 scope.provider == other.scope.provider && scope.project == other.scope.project &&
-                scope.query == other.scope.query
+                scope.query == other.scope.query && scope.targetSessionID == other.scope.targetSessionID
         }
     }
 
@@ -376,7 +379,8 @@ final class ReportScopeCache {
     static func sameSelection(_ lhs: ReportScope.Key, _ rhs: ReportScope.Key) -> Bool {
         // Whole days of the window: steady while the clock moves within a day.
         func span(_ key: ReportScope.Key) -> Int { key.cutoff.map { Int((key.now.timeIntervalSince($0) / 86_400).rounded(.down)) } ?? -1 }
-        return lhs.provider == rhs.provider && lhs.project == rhs.project && lhs.query == rhs.query && span(lhs) == span(rhs)
+        return lhs.provider == rhs.provider && lhs.project == rhs.project && lhs.query == rhs.query &&
+            lhs.targetSessionID == rhs.targetSessionID && span(lhs) == span(rhs)
     }
 
     /// A value that also depends on something outside the scope (a clock, the

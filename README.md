@@ -1,16 +1,18 @@
 # Playbasis AI Agent Hub
 
-**See what your Claude Code and Codex agents actually get done.**
+**See what your coding agents actually get done.**
 
 Agent Hub is a native macOS companion for developers who code with
-Anthropic's Claude Code, OpenAI's Codex, or both. It reads the sessions both
-agents already keep on your Mac and turns them into a dashboard: where the
+Anthropic's Claude Code, OpenAI's Codex, or Google Antigravity. It reads saved
+session evidence on your Mac and turns it into a dashboard: where the
 time and tokens went, which models and skills did the work, which commits
 they shipped, and how fast you are using up your plan. Everything stays on
 your Mac: no account to create, no server, and no API key needed.
 
 > **Status: public preview (0.1).** Built from source, ad-hoc signed, not yet
 > notarized. Open source under the [Apache License 2.0](LICENSE).
+
+See the [changelog](CHANGELOG.md) for the latest source changes and limits.
 
 ![The Overview page: what stands out this week, key figures, agents at work and tokens per day, and what shipped](docs/screenshots/overview.png)
 
@@ -20,7 +22,7 @@ your Mac: no account to create, no server, and no API key needed.
 
 The sidebar has four jobs: **Today** (live work, what changed since you last
 looked, what needs a decision, and a plan-capacity warning when one matters),
-**Projects** (the project brief, shipped code and the journal), **Activity**
+**Projects** (Project Memory, the project brief, shipped code and the journal), **Activity**
 (overview, sessions, agents and goals down to each turn) and **Usage** (models,
 skills, tokens, plan limits and credits). Team Chat and GLM Chat sit under
 optional tools; Settings and Diagnostics at the bottom.

@@ -136,6 +136,14 @@ final class AppLifecycleDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(
         _ sender: NSApplication
     ) -> NSApplication.TerminateReply {
+        // This detached keyboard capture never connects to a runtime. Its
+        // evidence sheet can keep the preview's normal shutdown from
+        // progressing; there is no live session to drain in this mode.
+        if OverviewKeyboardPreview.opensReference(ProcessInfo.processInfo.environment) ||
+            ProjectMemoryDeploymentEvidencePreview.isRequested(ProcessInfo.processInfo.environment) ||
+            ProjectMemoryPartnerFeedEvidencePreview.isRequested(ProcessInfo.processInfo.environment) {
+            return .terminateNow
+        }
         guard let model = Self.model else {
             return .terminateNow
         }

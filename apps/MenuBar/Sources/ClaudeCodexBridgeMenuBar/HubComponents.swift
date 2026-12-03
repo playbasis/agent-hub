@@ -316,7 +316,7 @@ struct ProviderScopeControl: View {
             option("all", label: AnyView(Text("All").font(BridgeFont.secondaryMedium)), help: "All providers")
             ForEach(providers, id: \.self) { provider in
                 option(provider.rawValue, label: AnyView(AgentAvatar(name: provider.rawValue.capitalized, size: 14).frame(width: 20, height: 20)),
-                       help: "Only \(provider.rawValue.capitalized)")
+                       help: "Only \(ActivityTitles.providerName(provider))")
             }
         }
         .padding(2)

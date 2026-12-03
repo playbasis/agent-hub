@@ -100,6 +100,10 @@ enum BridgeTheme {
     static let success = Color(red: 52 / 255, green: 199 / 255, blue: 89 / 255)
     static let warning = Color(red: 255 / 255, green: 159 / 255, blue: 10 / 255)
     static let danger = Color(red: 255 / 255, green: 69 / 255, blue: 58 / 255)
+    static let statusReadySymbol = "checkmark.circle"
+    static let statusUnconfirmedSymbol = "questionmark.circle"
+    static let statusFailedSymbol = "xmark.circle"
+    static let statusUnresolvedSymbol = "exclamationmark.circle"
 
     // Text
     static let textPrimary = Color.white.opacity(0.92)
@@ -146,6 +150,7 @@ enum BridgeTheme {
         case .claude: return claude
         case .codex: return codex
         case .grok: return grok
+        case .antigravity: return brandDeep
         case .none: return textSecondary
         }
     }
@@ -227,6 +232,7 @@ enum BridgeTheme {
         case "codex": return codex
         case "gemini": return gemini
         case "grok": return grok
+        case "antigravity": return brandDeep
         case "glm", "z.ai": return glm
         default: return Color.white.opacity(0.28)
         }
@@ -331,6 +337,7 @@ struct AgentAvatar: View {
         } else {
         switch name.lowercased() {
         case "you": Image(systemName: "person.fill").font(.system(size: size * 0.42, weight: .semibold)).foregroundStyle(.white)
+        case "antigravity": Image(systemName: "sparkle").font(.system(size: size * 0.54, weight: .semibold)).foregroundStyle(tint)
         case "room", "team", "lead": Image(systemName: "sparkles").font(.system(size: size * 0.42, weight: .semibold)).foregroundStyle(.white)
         default:
             Text(String(name.prefix(1)).uppercased())
@@ -642,5 +649,110 @@ struct SegmentedTabs<Tab: Hashable & Identifiable & CaseIterable>: View where Ta
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .strokeBorder(BridgeTheme.wellBorder, lineWidth: 1)
         )
+    }
+}
+
+// MARK: Page layout
+
+/// Page content fills the window and lines up with the page title (22 pt,
+/// the header's inset). Very wide windows stop at `pageMaxWidth` so lines
+/// stay readable; the content stays leading-aligned under the title.
+enum BridgePageLayout {
+    static let inset: CGFloat = 22
+    static let pageMaxWidth: CGFloat = 1_680
+    /// Content widths at which pages switch to more columns.
+    static let wide: CGFloat = 1_120
+    static let medium: CGFloat = 640
+    /// The side column of a two-column page.
+    static func sideWidth(_ total: CGFloat) -> CGFloat { min(520, max(380, total * 0.34)) }
+}
+
+private struct BridgePageWidthKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
+extension View {
+    func bridgePageContent(maxWidth: CGFloat = BridgePageLayout.pageMaxWidth) -> some View {
+        padding(.horizontal, BridgePageLayout.inset).padding(.top, 18).padding(.bottom, 32)
+            .frame(maxWidth: maxWidth, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// Reports this view's laid-out width, for choosing a column layout.
+    func readWidth(_ width: Binding<CGFloat>) -> some View {
+        background(GeometryReader { Color.clear.preference(key: BridgePageWidthKey.self, value: $0.size.width) })
+            .onPreferenceChange(BridgePageWidthKey.self) { value in
+                if abs(width.wrappedValue - value) > 0.5 { width.wrappedValue = value }
+            }
+    }
+}
+
+/// One look for every inline disclosure: a rotating chevron and a quiet
+/// medium-weight label, with the whole row as the hit target. Keyboard and
+/// VoiceOver keep the native expand/collapse behaviour.
+struct BridgeDisclosureStyle: DisclosureGroupStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                if BridgeTheme.reduceMotion { configuration.isExpanded.toggle() }
+                else { withAnimation(.easeInOut(duration: 0.15)) { configuration.isExpanded.toggle() } }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(BridgeTheme.textTertiary)
+                        .rotationEffect(.degrees(configuration.isExpanded ? 90 : 0))
+                        .frame(width: 10)
+                    configuration.label
+                        .font(BridgeFont.captionMedium)
+                        .foregroundStyle(BridgeTheme.textSecondary)
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(configuration.isExpanded ? "Expanded" : "Collapsed")
+            if configuration.isExpanded {
+                configuration.content.padding(.leading, 16)
+            }
+        }
+    }
+}
+
+/// A collapsed secondary section on a page: the same disclosure, framed as a
+/// card row so a stack of them reads as one group instead of loose links.
+struct BridgeSectionDisclosureStyle: DisclosureGroupStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                if BridgeTheme.reduceMotion { configuration.isExpanded.toggle() }
+                else { withAnimation(.easeInOut(duration: 0.15)) { configuration.isExpanded.toggle() } }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(BridgeTheme.textTertiary)
+                        .rotationEffect(.degrees(configuration.isExpanded ? 90 : 0))
+                        .frame(width: 12)
+                    configuration.label
+                        .font(BridgeFont.bodyMedium)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 14).padding(.vertical, 11)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(configuration.isExpanded ? "Expanded" : "Collapsed")
+            if configuration.isExpanded {
+                Divider().overlay(BridgeTheme.separator)
+                configuration.content
+                    .disclosureGroupStyle(BridgeDisclosureStyle())
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 14).padding(.vertical, 12)
+            }
+        }
+        .background(RoundedRectangle(cornerRadius: BridgeTheme.radiusCard, style: .continuous).fill(BridgeTheme.surface))
+        .overlay(RoundedRectangle(cornerRadius: BridgeTheme.radiusCard, style: .continuous).strokeBorder(BridgeTheme.surfaceBorder, lineWidth: 1))
     }
 }

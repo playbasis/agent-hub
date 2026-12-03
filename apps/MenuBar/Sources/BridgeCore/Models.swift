@@ -11,7 +11,12 @@ public enum AgentName: String, Codable, CaseIterable, Sendable {
     case claude
     case codex
     case grok
+    case antigravity
     case none
+
+    public var canExecuteBridgeTurns: Bool {
+        self == .claude || self == .codex || self == .grok
+    }
 
     /// Deterministic fallback order used when the coordinator is unavailable.
     /// The decision engine still considers live capacity across every agent.
@@ -20,7 +25,7 @@ public enum AgentName: String, Codable, CaseIterable, Sendable {
         case .claude: return .codex
         case .codex: return .grok
         case .grok: return .claude
-        case .none: return .none
+        case .antigravity, .none: return .none
         }
     }
 }
@@ -218,7 +223,7 @@ public struct Decision: Codable, Equatable, Sendable {
                 throw BridgeError.invalidDecision("terminal decisions require next_agent=none")
             }
         } else {
-            guard nextAgent != .none, !refinedPrompt.trimmingCharacters(in: .whitespaces).isEmpty
+            guard nextAgent.canExecuteBridgeTurns, !refinedPrompt.trimmingCharacters(in: .whitespaces).isEmpty
             else {
                 throw BridgeError.invalidDecision("action requires an agent and refined prompt")
             }
@@ -314,7 +319,7 @@ public struct SessionRequest: Codable, Equatable, Sendable {
         else {
             throw BridgeError.invalidRequest("goal must contain 1–20,000 characters")
         }
-        guard (5 ... 1_440).contains(durationMinutes), startingAgent != .none else {
+        guard (5 ... 1_440).contains(durationMinutes), startingAgent.canExecuteBridgeTurns else {
             throw BridgeError.invalidRequest("invalid duration or starting agent")
         }
         self.projectPath = path

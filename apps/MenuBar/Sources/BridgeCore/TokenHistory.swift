@@ -287,6 +287,7 @@ public struct TokenHistory: Equatable, Sendable {
         case .claude: return "Claude Code"
         case .codex: return "Codex"
         case .grok: return "Grok"
+        case .antigravity: return "Google Antigravity"
         case .none: return "Other"
         }
     }

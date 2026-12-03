@@ -272,3 +272,110 @@ needs your own key file and records nothing in the repository.
   nothing checked against them; decisions with a reopen condition are listed
   apart as conditions to watch. Opening one project from Today doesn't mark the
   others as seen.
+
+## Project overview
+
+The optional `sourceObservers` profile field names operator-selected local
+JSON receipts, each receipt's date field, and explicit top-level scalar fields
+with curated reference values. On refresh, the Hub compares each source with
+the reference and offers changed or unavailable sources for review. It never
+updates a profile, infers deployment or acknowledgement, or sends source
+content to a provider. Observation timestamps come from the receipt; a match is
+not a fresh live health check. See the synthetic example profile.
+
+[Recovery rehearsal evidence](PROJECT-MEMORY-RECOVERY-EVIDENCE.md) shows what
+the retained synthetic restore tested without inferring production recovery.
+[Editorial readback](PROJECT-MEMORY-EDITORIAL-EVIDENCE.md) checks retained cohort counts without combining them or inferring approvals.
+
+The **Project overview** page (Projects, first tab) answers three questions: what
+can people use today, what moved or is in development, and what needs attention
+before the next milestone. It is read-only and reads a private profile file that
+you write; nothing is inferred from activity.
+
+- **Where profiles live.** One `*.json` file per project in
+  `~/Library/Application Support/ClaudeCodexBridge/project-profiles/` (the empty
+  state shows the exact path; its "Reveal folder" button creates the folder
+  owner-only, mode 0700, if it is missing). Files that don't validate are listed with the reason,
+  never silently skipped. Profiles are read on this Mac and never sent anywhere.
+- **Format** (`schema: "project-profile/1"`): `project` (absolute path),
+  `name`, optional `timeZone` and `migrations` (a folder, relative to each
+  worktree, whose files start with a migration number), then `production`,
+  `facts`, `worktrees`, `milestones` and `risks`. Every statement carries a
+  `source` (`path` absolute, optional `line`) and a date: `observedAt` for
+  releases, facts and risks, `due` for milestones. Dates are `2026-11-24` (that
+  day in the profile's time zone) or ISO 8601. See
+  `docs/examples/project-profile.example.json`.
+- **Production only comes from `production` releases.** A newer worktree, a
+  passing local check or a refresh never changes it. Worktrees are compared
+  against the recorded revisions with read-only Git (`merge-base --is-ancestor`)
+  and are labelled "Built on the production commit", "Not built on the production
+  commit (<services>)" or "Can't compare with production yet". These are Git
+  ancestry statements: a branch may carry the same changes without descending
+  from the release. A worktree whose newest migration is behind production's
+  is flagged.
+- **What each `basis` proves.** `deploy-receipt`: what was deployed, from the
+  deploy record. `feed-readback`: that a published feed returned the expected
+  content. `partner-ack`: that the partner confirmed receipt or import.
+  `practice-run`: that a procedure worked on a copy, not in production.
+  `local-check`: that a check passed on a developer machine. `git`: ancestry
+  only. `report` and `plan`: someone's statement, not an observation.
+  A fact's `status` is `verified`, `unconfirmed`, `contradicted` or `held`; the
+  page always shows the word, not only a colour.
+- **Dates are when each statement was observed**, not when the page refreshed.
+  A source file that has been edited after its observed date shows "Source edited
+  since"; a missing one shows "Source file missing" and can't be opened.
+  Evidence lines reveal the source in Finder. Dated replay opens the
+  admitted bytes in a read-only viewer in the Hub.
+- **Refresh worktrees** re-reads the profile file and runs read-only Git
+  (refs and ancestry only; no worktree filters or dirty count). Results are kept per project, so switching projects
+  during a read never shows another project's rows.
+- **Historical workstream folders:** optional `historyAliases` map an
+  explicitly confirmed absolute folder path to a workstream and may include a
+  short evidence `note`. They match saved session folder paths (including
+  descendants) even after a checkout is removed, but do not create current
+  worktree cards, establish Git ancestry or prove that every task in the
+  folder contributed to a particular outcome. Conflicting mappings or
+  contradictory session-folder observations stay ambiguous and excluded.
+- **Related sessions:** optional `sessionAliases` name an exact
+  provider-prefixed session ID and a locally reviewed source file plus its
+  SHA-256 digest. The Hub checks those bytes and the ID when refreshing and
+  again before opening. This checks neither the source's interpretation nor
+  the scope of individual turns: related links **do not allocate usage** and
+  are not frozen into workstream-accounting snapshots. Changed or missing
+  sources and unavailable sessions remain visible but cannot be opened.
+- **Approved transcript inspection** is an explicit action under **Workstreams
+  → Transcript notes**, or in the CLI, on a separate profile opt-in. It shows
+  local message locations and advisory labels only; it cannot change what the
+  overview says was deployed, accepted, or imported. See
+  [the inspection guide](PROJECT-MEMORY-TRANSCRIPT-INSPECTION.md).
+- **Recurring runs** can be observed under **Workstreams** using opt-in local,
+  reviewed receipts. Genuine zero, silence, changed bytes and unreadable files
+  are different readings. See [the receipt guide](PROJECT-MEMORY-RECURRING-RUNS.md).
+
+For dated pilot comparisons and the uncoached first-visit test, see the
+[Project Memory acceptance replay protocol](PROJECT-MEMORY-ACCEPTANCE.md).
+See [exact decision acceptance receipts](PROJECT-MEMORY-ACCEPTANCE-RECEIPTS.md) for optional local proof of one scoped decision.
+An opted-in project can also show
+[reviewed decision changes and exact-resolution evidence](PROJECT-MEMORY-REVIEWED-CHANGES.md).
+Milestone rows can [open exact or explicitly related saved work](PROJECT-MEMORY-MILESTONE-EVIDENCE.md).
+The decision preview can [copy scoped context and project-relative evidence links](PROJECT-MEMORY-CONTEXT.md).
+[Document wording](PROJECT-MEMORY-DOCUMENT-WORDING.md) inspects exact approved decision references without treating them as proof.
+
+### Autonomy by stage and how we got here
+
+`stages` lists the work pipeline in order (for example discovery, ranking,
+verification, editorial decision, publication, partner acknowledgement). Each
+has a `state` — `demonstrated`, `partial`, `human-owned` or
+`not-demonstrated` — with what was shown, the person's boundary and the next
+missing proof. There is no overall "percent autonomous": a stage a person owns
+by design is a decision, not unfinished automation.
+
+`events` (release, backout, decision, verification, incident, milestone) form
+"How we got here": one time axis with the Hub's own agent sessions per day
+underneath. Sessions near an event are labelled *nearby work*; being close in
+time doesn't mean they caused it.
+
+"What changed" filters releases, facts, events and risks by their own observed
+dates: since the last saved brief, today, or this week (Monday start) in the
+profile's time zone. Later evidence appears as a change; nothing earlier is
+rewritten.

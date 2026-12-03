@@ -158,6 +158,7 @@ public enum LiveWork {
     /// to matter now.
     public static func agent(_ session: ActivitySession, now: Date, accounting: ActivityAccounting.Report? = nil,
                              ownershipContext: [ActivitySession]? = nil, goalAssociation: GoalWorkMapping.Association? = nil) -> Agent? {
+        guard session.provider != .antigravity else { return nil }
         guard let clock = ActivityAccountingPrecision.date(now), valid(session.createdAt, at: clock), valid(session.observedAt, at: clock) else { return nil }
         let report = accounting ?? ActivityAccounting.build(overview: ActivityOverview(generatedAt: clock, sessions: ownershipContext ?? [session]),
             sessionIDs: [session.id], from: clock.addingTimeInterval(-finishedWindow), to: clock.addingTimeInterval(0.001))

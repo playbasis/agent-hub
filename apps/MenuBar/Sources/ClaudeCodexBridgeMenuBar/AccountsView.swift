@@ -12,6 +12,7 @@ struct AccountsView: View {
         VStack(alignment: .leading, spacing: 10) {
             AccountCard(provider: .claude, model: model, accounts: accounts, quota: model.status.quota["claude"])
             AccountCard(provider: .codex, model: model, accounts: accounts, quota: model.status.quota["codex"])
+            AntigravityQuotaCard(source: model.activityOverview.sources.first { $0.id == "antigravity" })
             TimelineView(.periodic(from: .now, by: 30)) { context in
                 CreditBalanceView(estimate: model.status.quota["codex"], account: accounts.status(.codex), now: context.date,
                     onRefresh: { model.refreshCodexCredits() }, refreshing: model.isRefreshingCodexCredits || !model.isReady,
@@ -32,6 +33,62 @@ struct AccountsView: View {
             AcceptanceProbe.handleSafe(note, scope: "accounts", state: {
                 ["supportReason": "No safe local-only account control; authentication and keys were not touched."]
             }, exercise: { false })
+        }
+    }
+}
+
+/// Keep a screenshot observation out of the live Plan Usage store and out
+/// of the routing quota. It remains useful even after the limit resets.
+struct AntigravityQuotaCard: View {
+    var source: ActivitySourceHealth?
+    @State private var observation: AntigravityQuotaObservation?
+    @State private var reload = UUID()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                AgentAvatar(name: "Antigravity", size: 24)
+                Text("Google Antigravity").font(BridgeFont.heading)
+                Tag(text: "Reporting only")
+                Spacer()
+                Button { reload = UUID() } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .buttonStyle(.plain)
+                .help("Reload the saved Antigravity quota reading; does not contact Google.")
+                .accessibilityLabel("Reload saved Antigravity quota reading")
+            }
+            if let observation, let date = observation.date {
+                HStack {
+                    Text("\(observation.plan) · \(observation.modelGroup)").font(BridgeFont.secondaryMedium)
+                    Spacer()
+                    Text("\(observation.remainingPercent)% left at capture")
+                        .foregroundStyle(observation.remainingPercent == 0 ? BridgeTheme.warning : BridgeTheme.textPrimary)
+                        .font(BridgeFont.secondaryMedium.monospacedDigit())
+                }
+                Text("Saved \(observation.period) reading · \(date.formatted(date: .abbreviated, time: .shortened)) · Not live")
+                    .font(BridgeFont.caption).foregroundStyle(BridgeTheme.textSecondary)
+                if let reset = observation.resetShown {
+                    Text("Reset shown at capture: \(reset)").font(BridgeFont.caption).foregroundStyle(BridgeTheme.textSecondary)
+                }
+                if let model = observation.selectedModel {
+                    let setting = [model, observation.selectedEffort].compactMap { $0 }.joined(separator: " · ")
+                    Text("Selected: \(setting). Model used by saved turns is not verified.")
+                        .font(BridgeFont.caption).foregroundStyle(BridgeTheme.textSecondary)
+                }
+            } else {
+                Text("No saved quota reading. Check View Usage in Antigravity for live limits.")
+                    .font(BridgeFont.caption).foregroundStyle(BridgeTheme.textSecondary)
+            }
+            if let source {
+                Text(source.message).font(BridgeFont.caption).foregroundStyle(BridgeTheme.textTertiary)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .bridgeCard()
+        .task(id: reload) {
+            let reading = await Task.detached(priority: .utility) { AntigravityQuotaObservation.read() }.value
+            if !Task.isCancelled { observation = reading }
         }
     }
 }

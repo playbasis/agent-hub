@@ -123,6 +123,9 @@ public actor Orchestrator {
     }
 
     public func start(_ request: SessionRequest) async throws -> RuntimeSession {
+        guard request.startingAgent != .antigravity else {
+            throw BridgeError.invalidRequest("Antigravity is available for local reporting only.")
+        }
         if let existing = session,
            ![SessionState.complete, .stopped, .error].contains(existing.state)
         {
@@ -471,6 +474,9 @@ public actor Orchestrator {
     }
 
     public func forceHandoff(_ request: ForceHandoffRequest) throws {
+        guard request.agent != .antigravity else {
+            throw BridgeError.invalidRequest("Antigravity is available for local reporting only.")
+        }
         guard var runtime = session else {
             throw BridgeError.noActiveSession
         }
@@ -741,7 +747,7 @@ public actor Orchestrator {
         case .claude: runner = claudeRunner
         case .codex: runner = codexRunner
         case .grok: runner = grokRunner
-        case .none:
+        case .antigravity, .none:
             runtime.state = .paused
             runtime.lastError = "Cannot dispatch a turn without an agent."
             session = runtime
@@ -920,7 +926,7 @@ public actor Orchestrator {
         case .claude: .claude
         case .codex: .codex
         case .grok: .grok
-        case .none: .rules
+        case .antigravity, .none: .rules
         }
     }
 
@@ -929,7 +935,7 @@ public actor Orchestrator {
         case .claude: .claude
         case .codex: .codex
         case .grok: .grok
-        case .none: .bridge
+        case .antigravity, .none: .bridge
         }
     }
 
@@ -938,7 +944,7 @@ public actor Orchestrator {
         case .claude: "claude-cli/1"
         case .codex: "codex-jsonl/1"
         case .grok: "grok-build-jsonl/1"
-        case .none: "rules/1"
+        case .antigravity, .none: "rules/1"
         }
     }
 

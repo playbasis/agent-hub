@@ -165,6 +165,10 @@ public struct ActivitySession: Codable, Equatable, Identifiable, Sendable {
     public var warnings: [String]
     /// Instruction files and skill list the session started with; nil until read.
     public var startContext: ActivityStartContext?
+    /// Native index count, not a turn, model request, or tool-call count.
+    public var nativeTrajectorySteps: Int? = nil
+    /// Raw Antigravity transcript counters. They are not a reconciled total.
+    public var antigravityCounters: AntigravityCounters? = nil
     public init(id: String, provider: AgentName, nativeID: String, title: String, projectPath: String? = nil, createdAt: Date, updatedAt: Date, observedAt: Date = Date(), runtimeState: String = "unknown", parentSessionID: String? = nil, models: [String] = [], efforts: [String] = [], goal: ActivityGoal? = nil, turns: [ActivityTurn] = [], historyComplete: Bool = false, source: String, warnings: [String] = [], startContext: ActivityStartContext? = nil) {
         self.id = id; self.provider = provider; self.nativeID = nativeID; self.title = title
         self.projectPath = projectPath; self.createdAt = createdAt; self.updatedAt = updatedAt

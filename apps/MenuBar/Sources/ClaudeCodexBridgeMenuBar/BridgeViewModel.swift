@@ -222,6 +222,7 @@ final class BridgeViewModel: ObservableObject {
             case .claude: "c.circle.fill"
             case .codex: "terminal.fill"
             case .grok: "bolt.horizontal.circle.fill"
+            case .antigravity: "sparkle"
             case .none: "point.3.connected.trianglepath.dotted"
             }
         case .paused: "pause.circle.fill"
@@ -276,6 +277,7 @@ final class BridgeViewModel: ObservableObject {
             case .claude: .orange
             case .codex: .blue
             case .grok: .pink
+            case .antigravity: .secondary
             case .none: .secondary
             }
         case .paused: .yellow

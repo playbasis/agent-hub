@@ -1,0 +1,55 @@
+# Google Antigravity reporting
+
+Activity lists Google Antigravity as a host alongside Claude Code and Codex.
+The local App summary index is read-only and optional. An exact conversation
+UUID and one unique local workspace URI establish the displayed session and
+project path. No project is inferred from titles, model names, contents or
+nearby commits. Parent IDs are native and remain inside the same harness.
+
+The adapter reads a bounded, checkpointed SQLite summary; this is an observed
+local storage format, not a public compatibility guarantee. Missing, changed
+or uncheckpointed sources don't erase previously observed activity. Only titles,
+IDs, source timestamps, unique local workspace paths and native step counts
+enter the normal local ledger from this index. For up to 24 recent sessions
+it also projects dated completed planner responses, explicit submissions,
+model labels and tool-call names from the matching local transcript JSONL.
+It ignores prompt text, arguments, results and private reasoning, and
+does not read the trajectory database, search text, credentials or browser
+profile. The per-file budget is 2 MiB, with 8 MiB per collection.
+Child conversations stay index-only because copied step ownership is not
+verified. No saved transcript is treated as proof of live execution.
+
+A native index step is **not** a model request. Observed planner responses
+enter the same model accounting as other providers; tool calls are requests,
+not proof that a command ran or succeeded. Transcript input and cache-read
+counters stay separate until their overlap is verified, so there is no
+reconciled total. Reported output can be shown on its own. It does not
+infer active duration, credits or a Git contribution. On a clean checkout,
+`bridge activity antigravity` inspects just this source without contacting
+the runtime or writing its ledger. There is no
+Antigravity authentication, execution, live-tail or subscription API in this
+integration. Google describes the interactive quota panel in its
+[/usage documentation](https://antigravity.google/docs/cli/commands/usage/).
+
+Usage → Plans & limits can show a local, manually recorded observation from
+`antigravity-quota-observation.json` in the Hub's Application Support folder.
+The reading is never live or a routing quota, and a selected model never
+becomes an executed model in the accounting ledger. Example:
+
+```json
+{"schema":"antigravity-quota-observation/1","observedAt":"2026-01-12T13:00:00Z","plan":"Example plan","modelGroup":"Example group","remainingPercent":12,"period":"weekly","resetShown":"2d 4h","selectedModel":"Example model","selectedEffort":"High"}
+```
+
+Use the reload button in that card after replacing the local reading. Do not
+commit snapshots, screenshots or profile data. Quota is not token volume
+or subscription credits. No automatic quota refresh is implied.
+
+Older Hub builds might not read activity saved by a build that knows the
+Antigravity provider. Keep a backup of the Hub's local activity database
+before upgrading if you may need to roll back. Use that backup with the
+older build; keep the newer database separately.
+
+`scripts/jev_antigravity_attribution.py` (and its `--quota` option) exercises
+fixed, invented cases against Jev. It accepts no native telemetry inputs and
+does not run in the Hub. JEV is advisory only; it cannot set an identity,
+assign a project, or turn a menu selection into an execution receipt.

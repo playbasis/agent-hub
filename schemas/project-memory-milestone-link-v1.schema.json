@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Project Memory milestone work link v1",
+  "type": "object",
+  "required": ["schema", "id", "projectID", "milestoneTitle", "milestoneDue", "milestoneSourceSHA256", "provider", "nativeSessionID"],
+  "properties": {
+    "schema": { "const": "project-memory-milestone-link/1" },
+    "id": { "$ref": "#/$defs/token" },
+    "projectID": { "$ref": "#/$defs/token" },
+    "milestoneTitle": { "type": "string" },
+    "milestoneDue": { "type": "string" },
+    "milestoneSourceSHA256": { "$ref": "#/$defs/digest" },
+    "provider": { "enum": ["codex", "claude"] },
+    "nativeSessionID": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,320}(/[A-Za-z0-9._-]{1,320})?$" },
+    "toolResult": {
+      "type": ["object", "null"],
+      "required": ["turnID", "nativeItemID", "callID", "payloadSHA256", "output", "outputKind"],
+      "properties": {
+        "turnID": { "$ref": "#/$defs/token" },
+        "nativeItemID": { "$ref": "#/$defs/token" },
+        "callID": { "$ref": "#/$defs/token" },
+        "payloadSHA256": { "$ref": "#/$defs/digest" },
+        "output": { "$ref": "#/$defs/pin" },
+        "outputKind": { "enum": ["artifact", "acceptanceReceipt"] }
+      }
+    }
+  },
+  "allOf": [{
+    "if": { "properties": { "provider": { "const": "codex" } } },
+    "then": { "properties": { "nativeSessionID": { "pattern": "^[A-Za-z0-9._-]{1,320}$" } } }
+  }],
+  "$defs": {
+    "token": { "type": "string", "pattern": "^[A-Za-z0-9.:_-]{1,320}$" },
+    "digest": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "pin": {
+      "type": "object",
+      "required": ["path", "sha256"],
+      "properties": {
+        "path": { "type": "string", "minLength": 2, "maxLength": 4096, "pattern": "^/" },
+        "sha256": { "$ref": "#/$defs/digest" }
+      }
+    }
+  }
+}

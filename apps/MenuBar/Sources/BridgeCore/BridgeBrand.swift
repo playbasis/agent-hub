@@ -114,6 +114,7 @@ public enum ModelNaming {
         case .claude: return "Claude"
         case .codex: return "ChatGPT"
         case .grok: return "Grok"
+        case .antigravity: return "Google Antigravity"
         case .none: return "Unknown"
         }
     }

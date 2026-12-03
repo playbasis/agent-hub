@@ -75,16 +75,18 @@ enum BridgeCLI {
                 try await credits(options)
             case "activity":
                 let action = options.positional.first ?? "view"
-                let configuration = try ConfigurationStore.load()
                 let service = ActivityReportingService.shared
                 switch action {
-                case "refresh": printJSON(try await service.refresh(configuration: configuration.agents, force: true))
+                case "refresh": printJSON(try await service.refresh(configuration: ConfigurationStore.load().agents, force: true))
+                case "antigravity":
+                    let collected = await AntigravityActivityCollector().collect()
+                    printJSON(ActivityOverview(sessions: collected.sessions, sources: [collected.health]))
                 case "repositories": printJSON(try await service.inspectRepositories())
                 case "pin": printJSON(try await service.pin(sessionID: options.value("--session")))
                 case "journal": printJSON(try await service.journal())
                 case "publish": printJSON(try await service.publishJournal())
                 case "view": printJSON(try await service.overview())
-                default: throw BridgeError.invalidRequest("Use activity view|refresh|repositories|pin|journal|publish")
+                default: throw BridgeError.invalidRequest("Use activity view|refresh|antigravity|repositories|pin|journal|publish")
                 }
             case "metrics":
                 let request = try ActivityAccountingCLIRequest(arguments: Array(arguments.dropFirst()))
@@ -116,6 +118,24 @@ enum BridgeCLI {
                 }
             case "verify":
                 try verify(options)
+            case "project-memory":
+                if options.positional.first == "inspect-transcript" {
+                    try inspectProjectMemoryTranscript(options)
+                } else {
+                    let request = try ProjectMemorySeedImporter.Request(arguments: Array(arguments.dropFirst()))
+                    printJSON(try ProjectMemorySeedImporter.execute(request))
+                }
+            case "overview":
+                // Read-only: the private profile plus local Git; nothing is written or sent.
+                let directory = options.value("--profiles").map { URL(fileURLWithPath: $0) } ?? ProjectProfileStore.directory
+                let loaded = ProjectProfileStore.load(from: directory)
+                for (file, problem) in loaded.problems.sorted(by: { $0.key < $1.key }) { FileHandle.standardError.write(Data("skipped \(file): \(problem)\n".utf8)) }
+                let project = try options.required("--project")
+                guard let profile = loaded.profiles[ProjectProfileStore.canonical(project)] else {
+                    throw BridgeError.invalidRequest("No project profile for \(project) in \(directory.path)")
+                }
+                let readings = await WorktreeReader().read(profile)
+                print(ProjectOverview.build(profile: profile, readings: readings, now: Date()).text)
             case "economics":
                 let request = try EconomicsCLIRequest(arguments: Array(arguments.dropFirst()))
                 print(try await EconomicReportService().execute(request))
@@ -656,6 +676,40 @@ enum BridgeCLI {
         printJSON(JSONValue.object(values))
     }
 
+    private static func inspectProjectMemoryTranscript(_ options: CLIOptions) throws {
+        guard options.positional == ["inspect-transcript"],
+              Set(options.values.keys).isSubset(of: ["--profiles", "--project", "--approval"]),
+              options.flags.isSubset(of: ["--resume"]) else {
+            throw BridgeError.invalidRequest("Use project-memory inspect-transcript --project ABS --approval ID [--profiles ABS] [--resume]")
+        }
+        let project = try options.required("--project")
+        let approval = try options.required("--approval")
+        guard project.hasPrefix("/"), options.value("--profiles").map({ $0.hasPrefix("/") }) ?? true else {
+            throw BridgeError.invalidRequest("Project and profiles paths must be absolute.")
+        }
+        let directory = options.value("--profiles").map { URL(fileURLWithPath: $0) } ?? ProjectProfileStore.directory
+        let profiles = ProjectProfileStore.load(from: directory)
+        guard let profile = profiles.profiles[ProjectProfileStore.canonical(project)] else {
+            throw BridgeError.invalidRequest("No valid private project profile matches that project path.")
+        }
+        let previous: ProjectMemoryTranscriptInspection.Cursor?
+        if options.has("--resume") {
+            let limit = 262_144
+            let input = FileHandle.standardInput
+            var bytes = Data()
+            while bytes.count <= limit, let chunk = try input.read(upToCount: min(16_384, limit + 1 - bytes.count)), !chunk.isEmpty {
+                bytes.append(chunk)
+            }
+            guard bytes.count <= limit,
+                  let reading = try? BridgeJSON.decoder.decode(ProjectMemoryTranscriptInspection.Reading.self, from: bytes),
+                  let cursor = reading.cursor else {
+                throw BridgeError.invalidRequest("Pass the previous local reading with a cursor on standard input.")
+            }
+            previous = cursor
+        } else { previous = nil }
+        printJSON(ProjectMemoryTranscriptInspection.inspect(profile: profile, approvalID: approval, after: previous))
+    }
+
     private static func printJSON<T: Encodable>(_ value: T) {
         guard let data = try? BridgeJSON.encoder.encode(value) else { return }
         print(String(decoding: data, as: UTF8.self))
@@ -673,16 +727,18 @@ enum BridgeCLI {
           bridge credits history|verify [--window 24h|7d|all] [--scope ID] [--offline]
           bridge credits refresh
           bridge credits export --output PATH [--window 24h|7d|all]
-          bridge activity view|refresh|repositories|journal|publish
+          bridge activity view|refresh|antigravity|repositories|journal|publish
           bridge activity pin [--session PROVIDER:NATIVE_ID]
           bridge jev snapshots --output PRIVATE_NEW_FILE
           bridge jev import|import-tool --input PRIVATE_JSONL
           bridge verify claim|target|import|show --ledger PATH --claim ID [...]   (see docs/VERIFICATION-RECEIPTS.md)
+          bridge project-memory import --manifest ABS --manifest-sha256 SHA256 --store-dir ABS [--apply]
+          bridge project-memory inspect-transcript --project ABS --approval ID [--profiles ABS] [--resume < prior-reading.json]
           bridge metrics [view|export] [--window 24h|14d|all] [--from ISO8601] [--to ISO8601]
-            [--provider claude|codex|grok] [--project PATH] [--session PROVIDER:NATIVE_ID]
+            [--provider claude|codex|grok|antigravity] [--project PATH] [--session PROVIDER:NATIVE_ID]
             export [--output PATH] [--overwrite]
           bridge economics [view|briefing|candidates] [--period 24h|7d|30d|day|week|month|year|all] [--previous]
-            [--from ISO8601] [--to ISO8601] [--provider claude|codex|grok] [--project PATH]
+            [--from ISO8601] [--to ISO8601] [--provider claude|codex|grok|antigravity] [--project PATH]
           bridge economics export --output FOLDER [--sanitized] [--receipts] [selectors]
           bridge economics accept|reject --candidate ID [--title T] [--standard prototype|internal_tool|production] [--hands-on 1.5-3]
           bridge economics accept --commits HASH,HASH --repository ID|PATH --title T [...]

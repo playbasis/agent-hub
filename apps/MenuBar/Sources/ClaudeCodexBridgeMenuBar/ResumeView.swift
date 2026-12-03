@@ -175,7 +175,7 @@ struct ResumeView: View {
                     }
                 }
             }
-            .padding(24).frame(maxWidth: 1_040, alignment: .leading).frame(maxWidth: .infinity)
+            .bridgePageContent()
         }
         .onReceive(NotificationCenter.default.publisher(for: OutcomeLedger.didChange)) { _ in tick += 1 }
         // Results another writer (`bridge verify`) appended while the app was in the background.
