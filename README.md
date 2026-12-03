@@ -3,16 +3,27 @@
 **See what your coding agents actually get done.**
 
 Agent Hub is a native macOS companion for developers who code with
-Anthropic's Claude Code, OpenAI's Codex, or Google Antigravity. It reads saved
-session evidence on your Mac and turns it into a dashboard: where the
-time and tokens went, which models and skills did the work, which commits
-they shipped, and how fast you are using up your plan. Everything stays on
-your Mac: no account to create, no server, and no API key needed.
+Anthropic's Claude Code, OpenAI's Codex, or Google Antigravity. It turns
+local session evidence into a dashboard for model activity, token use,
+project progress, and the decisions that still need proof. Coverage varies
+by harness. The core reports stay on your Mac and need no Agent Hub account,
+hosted service, or API key.
 
 > **Status: public preview (0.1).** Built from source, ad-hoc signed, not yet
 > notarized. Open source under the [Apache License 2.0](LICENSE).
 
 See the [changelog](CHANGELOG.md) for the latest source changes and limits.
+
+### New in this checkpoint
+
+- **Project Memory:** Open **Projects → Overview** to see the last recorded
+  deployment, decisions that need rechecking, and the evidence behind them.
+  Dated replays let you inspect a past checkpoint without confusing it with
+  current state. Try the [fictional project](docs/PROJECT-MEMORY-ACCEPTANCE.md).
+- **Google Antigravity:** Open **Activity → Sessions** to see saved
+  conversations, recorded workspaces, observed model responses, and requested
+  tools. **Usage → Plans & limits** can show a manually saved reading, always
+  labeled **Not live**. See [Antigravity reporting](docs/ANTIGRAVITY-REPORTING.md).
 
 ![The Overview page: what stands out this week, key figures, agents at work and tokens per day, and what shipped](docs/screenshots/overview.png)
 
@@ -31,16 +42,17 @@ optional tools; Settings and Diagnostics at the bottom.
 | --- | --- |
 | **Today** | The first page: what is live now, what changed in each project since you last looked, what needs a decision, and a plan-capacity warning when one matters. Account-wide. |
 | **Overview** | How much got done today, this week or this month: active time, sessions, model steps and tokens, agents at work by day and by hour, where the tokens went (context re-read versus text written), what shipped, and highlights for anything surprising, such as a weekly limit on pace to run out before it resets. |
-| **Sessions** | Every Claude Code and Codex session, live and past, side by side. Open any request to see its model, effort, tokens, tools, skills and sub-agents. |
+| **Sessions** | Claude Code and Codex work alongside saved Antigravity conversations. Inspect models, effort, tokens, tools, skills, and sub-agents where the source provides them. |
 | **Goals** | Each goal replayed as swimlanes across the sessions that worked on it, with the evidence of what it produced. |
+| **Project Memory** (Projects → Overview) | Last recorded deployment, current decisions, and the sources that support them. Historical evidence opens against its saved checkpoint; missing evidence remains unknown. |
 | **Project brief** (Projects) | Pick a project (worktrees and clones of one repository are one project; the choice carries to Activity and Usage), then read what to check before you return to a long goal: what changed, what was verified and how far (from claimed to confirmed by others), which decisions still hold, and the cheapest useful check. It also shows patterns worth a look (a check that passed after its own threshold moved, the same failure repeated on unchanged inputs, files re-read after a compaction), what each request read, what helper agents left behind, frozen goal forecasts scored against what happened, and like-for-like comparisons. Worktrees of one repository are one project. Briefs can be saved to the journal and compared over time. See [docs/OUTCOMES.md](docs/OUTCOMES.md). |
 | **Verification receipts** | Imported check results shown as evidence only when they match the claim's exact standard, build and environment; the Hub never runs a check or accepts a bare "it passes". See [docs/VERIFICATION-RECEIPTS.md](docs/VERIFICATION-RECEIPTS.md). |
 | **Agents** | Every agent and sub-agent that worked, as a team roster. |
-| **Projects** | Trends per project, and **shipped code**: commits linked to the sessions that wrote them (by co-author trailer, the same files, or timing), lines changed and tokens per line. |
+| **Projects** | Trends per project, and **shipped code**: commits, related sessions, evidence strength, lines changed, and tokens per line where supported. |
 | **Models** | Each model's share of the work, how it works (context sent and text written per step), and the effort levels you used. |
 | **Skills** | Which skills each agent can load and actually loads, at what context cost, plus the instruction files every session started with (`AGENTS.md`, `CLAUDE.md`, rules and memory), with their history so you can see when they changed. |
-| **Accounts and Credits** | Claude and ChatGPT plan limits and reset times as gauges, Codex credits kept separate from plan allowance, and credit history with cautious forecasts. |
-| **Token History** | Dated token counts from both providers, plus optional [local history imports](docs/TOKEN-HISTORY-IMPORT.md). Imports never count twice toward a provider's daily total. |
+| **Accounts and Credits** | Claude and ChatGPT plan limits, Codex credit history, and separately labeled, manually saved Antigravity quota observations. |
+| **Token History** | Dated token counts from Claude Code and Codex, plus optional [local history imports](docs/TOKEN-HISTORY-IMPORT.md). Imports never count twice toward a provider's daily total. |
 | **Journal** | A daily brief of what your agents did, written from the day's records. |
 | **Verification and Logs** | Per-request receipts (model, effort, tokens, tools), hash-chained so a later edit shows, and a searchable live log. |
 
@@ -58,7 +70,8 @@ today's totals and the agents at work.
 
 ![The Models page: share of the work, context sent and written per step, and a table per model](docs/screenshots/models.png)
 
-**What shipped.** Commits linked to the sessions that wrote them, with lines changed, tokens per line and which commits were co-authored by an agent.
+**What shipped.** See commits, recorded co-authorship, and related sessions.
+Shared files or nearby timing can suggest a link; they don't prove authorship.
 
 ![The Projects page: shipped code with commits linked to agent sessions, and per-project activity](docs/screenshots/projects.png)
 
@@ -72,38 +85,38 @@ today's totals and the agents at work.
 
 ## Numbers you can trust
 
-- **Measured, not guessed.** Every figure comes from one versioned accounting
-  pass in tested code. Missing data shows as "—", never as zero, and a total
-  built from partial records is marked "≥".
-- **Both agents counted the same way.** Claude Code and Codex sit side by side
-  under the same definitions, so comparisons are fair.
+- **Measured, not guessed.** Shared activity totals use one versioned
+  accounting pass. Source counters and saved quota are labeled separately.
+  Missing measurements show as "—", and partial totals are marked "≥".
+- **The same definitions, separate coverage.** Observed model responses use
+  the same accounting definitions. No Antigravity combined token total, active
+  duration, live quota, or Git authorship is inferred.
 - **The method is one click away.** Each card leads with the figure; how it
   was measured sits behind an ⓘ.
 - **Fast on large histories.** Built and measured against hundreds of
   sessions and more than a hundred thousand model steps. Reports are prepared
   off the main thread, and the app sits near zero CPU when idle.
 
-## Built for Claude Code and Codex
+## What each harness reports
 
 GPT-6.2 Sol and Astra are available as presets alongside manual model IDs.
 Local credit estimates use [OpenAI’s Standard Codex rates](https://learn.chatgpt.com/docs/pricing#token-rates),
 not the amount charged to your account. The turn inspector shows speed when
 Codex reports it; reasoning effort is not used to guess it.
 
-Agent Hub works with each agent through its own official CLI and files, the
-way you would in a terminal. It never touches their credential files.
+Agent Hub uses the Claude Code and Codex CLIs for sign-in and reads saved
+Antigravity data directly. It does not read provider credential files.
 
-| | Claude Code (`claude`) | Codex (`codex`) |
-| --- | --- | --- |
-| **Session history** | Reads your transcripts in `~/.claude/projects` | Asks `codex app-server` for your threads and goals |
-| **Each request** | Model, effort, tokens, tools, skills and sub-agents from the transcript | The same, from the thread and its rollout |
-| **Skills and instructions** | Skill loads, `CLAUDE.md`, rules, imports and memory | `SKILL.md` reads and the `AGENTS.md` chain |
-| **Plan limits** | Claude Code's own `/usage` | `codex app-server` rate limits and credits |
-| **Sign in** | Runs `claude auth login` for you | Codex's own `app-server` sign-in (ChatGPT plans) |
-| **Live events** | Optional hooks (`bridge install-hooks`) | From `codex exec --json` |
+| | Claude Code (`claude`) | Codex (`codex`) | Google Antigravity |
+| --- | --- | --- | --- |
+| **Session history** | Local transcripts in `~/.claude/projects` | Threads and goals via `codex app-server`, plus local history | Local conversation index and a bounded set of recent transcripts |
+| **Recorded work** | Models, effort, tokens, tools, skills and sub-agents where recorded | Models, effort, tokens, tools, skills and sub-agents where recorded | Observed model responses, reported output, and tool requests; input and cache counts stay separate |
+| **Skills and instructions** | Skill loads, `CLAUDE.md`, rules, imports and memory | `SKILL.md` reads and the `AGENTS.md` chain | Not imported |
+| **Plan limits** | Claude Code's own `/usage` | `codex app-server` rate limits and credits | Manual, dated observation only |
+| **Sign-in and live events** | Claude's own CLI; optional hooks | Codex's own sign-in and CLI events | No sign-in, live-tail, launch, or routing through the Hub |
 
-Either agent works on its own. Tested with Claude Code 2.1.258 and Codex CLI
-0.145 on macOS 14.
+Use any supported harness on its own. Antigravity support is reporting-only;
+an index step is not a model request, and a selected model is not proof it ran.
 
 ## Also included
 
@@ -120,12 +133,13 @@ Either agent works on its own. Tested with Claude Code 2.1.258 and Codex CLI
 
 ## Who it is for
 
-- **Developers and vibe coders using Claude Code, Codex, or both** who want to
+- **Developers using Claude Code, Codex, or Antigravity** who want to
   see how their agents turn tokens and plan allowance into working code.
 - **Founders and small teams** who want to know what their agents actually
   shipped and what it cost in time and plan usage, without a hosted dashboard.
-- **Anyone careful about privacy.** Agent Hub signs in through each provider's
-  own CLI, never reads their credential files, and keeps its records local.
+- **Anyone careful about privacy.** Claude Code and Codex keep their own
+  credentials, Antigravity reporting needs no Hub sign-in, and the Hub keeps
+  its records local.
 
 It is not a hosted service and it does not run on Windows or Linux. It
 reports on your agents; it doesn't replace them.
@@ -135,8 +149,9 @@ reports on your agents; it doesn't replace them.
 - A Mac on **macOS 13** or newer.
 - **Xcode** or the **Xcode Command Line Tools** with Swift 5.9 or newer
   (`xcode-select --install`).
-- **[Claude Code](https://code.claude.com/docs/en/overview)** and/or
-  **[Codex CLI](https://github.com/openai/codex)**, installed.
+- At least one supported harness for real activity: **[Claude Code](https://code.claude.com/docs/en/overview)**,
+  **[Codex CLI](https://github.com/openai/codex)**, or the **[Google Antigravity app](https://antigravity.google/)**.
+  The fictional example needs none of them.
 
 ## Install
 
@@ -152,36 +167,43 @@ Its icon appears in the menu bar. Afterwards you can also open
 **Playbasis AI Agent Hub** from Launchpad or Spotlight.
 
 `make install` replaces an older copy only after checking the new one, and keeps
-the old one as a backup. Because you build it yourself, macOS opens it without
-a Gatekeeper warning.
+the old app bundle as a backup. Source builds are ad-hoc signed, not notarized.
+
+If you may roll back after enabling Antigravity reporting, back up the local
+activity database first. An older app may not read saved Antigravity rows;
+see the [rollback note](docs/ANTIGRAVITY-REPORTING.md).
 
 ## First five minutes
 
-1. **Overview:** your existing Claude Code and Codex sessions appear straight
-   away, and new work arrives as it happens.
-2. **Accounts:** press **Link Claude** and/or **Link ChatGPT** to see plan
-   limits. Skip this if your CLIs are already signed in.
-3. **Projects:** press **Scan projects** to link commits to the sessions that
-   wrote them.
+1. **Activity → Sessions:** find existing Claude Code and Codex work and any
+   saved Antigravity history. Antigravity rows are not a live activity check.
+2. **Usage → Plans & limits:** link Claude or ChatGPT to see their provider
+   limits. Antigravity quota is a separate saved reading, not a sign-in flow.
+3. **Projects → Overview:** open a project profile to see its last recorded
+   deployment, decisions, and sources. Start with the
+   [fictional profile and receipts](docs/PROJECT-MEMORY-ACCEPTANCE.md) to try
+   this without sharing your own project data.
 4. **Skills:** check which skills and instruction files each agent is
    really using.
 
 ## Your keys and your data
 
-- **No keys are shipped or required.** Claude and ChatGPT sign-in is handled by
-  each provider's own CLI.
+- **No API keys are shipped or required for core reporting.** Claude and
+  ChatGPT sign-in is handled by each provider's own CLI.
 - **Optional keys** (Gemini, GLM, an OpenAI-compatible router) are saved in an
   owner-only file in Agent Hub's Application Support folder, or read from an
   environment variable you name. They are never written to `config.json`.
-- **What it reads.** Nothing at startup. When you open the panel or the Hub, it
-  reads your Claude Code transcripts in `~/.claude/projects` and asks Codex for
-  its session list. It reads a project's Git history only when you press
-  **Scan projects**, and works inside a project only after you choose it.
+- **What it reads.** An activity refresh can read Claude Code transcripts,
+  ask Codex for its session list, and read local Antigravity metadata if present.
+  **Scan projects** is a separate action for inspecting repository history.
+  Project Memory's worktree summary checks saved refs and ancestry without
+  inspecting modified file contents.
 - **What it keeps.** Everything stays in
   `~/Library/Application Support/ClaudeCodexBridge`, readable only by you.
-  Saved records hold session titles, goals, timings, models, token counts and
-  changed file names, not your full prompts or tool output. Home-folder paths
-  are redacted.
+  The activity ledger keeps metadata such as session titles, timings, models,
+  token counts and project associations, not full Antigravity prompts,
+  reasoning, tool arguments, or tool results. Keep your profiles, activity
+  snapshots, and evidence files out of public bug reports.
 - **The local control service listens on this Mac only** (it refuses to start
   on any other address), and everything except a health check needs a token the
   app generates.
