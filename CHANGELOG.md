@@ -24,6 +24,13 @@
 
 ### Fixed
 
+- Projects can open from a compact local summary before loading full turn
+  detail. Collection-clock updates no longer rebuild unchanged workstream
+  totals. Complete imports reconcile removed turns without deleting and
+  reinserting every unchanged turn; partial scans retain prior history.
+- The status poll reuses the last verified trace summary while the ledger
+  is unchanged. Explicit verification still checks the ledger again.
+
 - Token History now reconciles model rows to dated provider totals. A
   larger flat archive cannot assign those tokens to a guessed model;
   unmatched usage remains unclassified. Known Antigravity execution-ID

@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 public final class ProjectStore: @unchecked Sendable {
     public let project: URL
@@ -12,6 +13,20 @@ public final class ProjectStore: @unchecked Sendable {
     public let traceSummaryFile: URL
 
     private var knownEventIDs: Set<UUID> = []
+    private let summaryLock = NSLock()
+    private enum LedgerStamp: Equatable {
+        case missing
+        case file(dev_t, ino_t, off_t, Int, Int, Int, Int)
+    }
+    private var cachedSummary: (stamp: LedgerStamp, sessionID: String?, summary: TraceSummary)?
+
+    private func ledgerStamp() -> LedgerStamp? {
+        var info = stat()
+        guard lstat(traceFile.path, &info) == 0 else { return errno == ENOENT ? .missing : nil }
+        guard info.st_mode & S_IFMT == S_IFREG else { return nil }
+        return .file(info.st_dev, info.st_ino, info.st_size,
+                     info.st_mtimespec.tv_sec, info.st_mtimespec.tv_nsec, info.st_ctimespec.tv_sec, info.st_ctimespec.tv_nsec)
+    }
 
     public init(projectPath: String) throws {
         project = URL(fileURLWithPath: projectPath).standardizedFileURL
@@ -193,7 +208,7 @@ public final class ProjectStore: @unchecked Sendable {
         )
         try appendLine(BridgeJSON.compactEncoder.encode(record), to: traceFile)
         try writeProtected(
-            BridgeJSON.encoder.encode(traceSummary(records: existing + [record])),
+            BridgeJSON.encoder.encode(checkedSummary(allowCached: false)),
             to: traceSummaryFile
         )
         return record
@@ -211,34 +226,75 @@ public final class ProjectStore: @unchecked Sendable {
     }
 
     public func currentTraceSummary() -> TraceSummary {
-        traceSummary(records: traceRecords(limit: Int.max))
+        checkedSummary(allowCached: true)
+    }
+
+    /// Session proof is scoped to this run, while the whole ledger is verified.
+    /// The unscoped summary remains the project-wide accounting/export view.
+    public func currentTraceSummary(forSessionID sessionID: String) -> TraceSummary {
+        checkedSummary(allowCached: true, sessionID: sessionID)
+    }
+
+    private func checkedSummary(allowCached: Bool, sessionID: String? = nil) -> TraceSummary {
+        checkedSnapshot(allowCached: allowCached, sessionID: sessionID).summary
+    }
+
+    private func checkedSnapshot(allowCached: Bool, sessionID: String? = nil) -> (summary: TraceSummary, records: [TraceRecord]) {
+        summaryLock.lock()
+        defer { summaryLock.unlock() }
+        let before = ledgerStamp()
+        if allowCached, let before, let cached = cachedSummary,
+           cached.stamp == before, cached.sessionID == sessionID { return (cached.summary, []) }
+        var records: [TraceRecord] = []
+        var validRead = before == .missing
+        if case .file = before, let data = readLedger() {
+            let decoder = BridgeJSON.decoder
+            validRead = true
+            for line in data.split(separator: 0x0A) {
+                guard let row = try? decoder.decode(TraceRecord.self, from: Data(line)) else { validRead = false; continue }
+                records.append(row)
+            }
+        }
+        let selected = sessionID.map { id in records.filter { $0.bridgeSessionID == id } } ?? records
+        var summary = traceSummary(records: selected, chainVerified: verify(records), sessionID: sessionID)
+        // Project-wide totals may span runs; they must not imply a single-run proof.
+        if sessionID == nil, Set(records.map(\.bridgeSessionID)).count > 1 {
+            summary.dualProviderVerified = false
+            summary.threeProviderVerified = false
+        }
+        if !validRead || before == nil || ledgerStamp() != before {
+            summary.traceVerified = false
+            summary.completeness = .partial
+            summary.dualProviderVerified = false
+            summary.threeProviderVerified = false
+            cachedSummary = nil
+        } else if let before {
+            cachedSummary = (before, sessionID, summary)
+        }
+        return (summary, records)
+    }
+
+    private func readLedger() -> Data? {
+        let fd = Darwin.open(traceFile.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+        guard fd >= 0 else { return nil }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? handle.close() }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
+        do { return try handle.readToEnd() ?? Data() } catch { return nil }
     }
 
     public func verifyTrace() -> Bool {
-        let records = traceRecords(limit: Int.max)
-        var previous: String?
-        for source in records {
-            guard source.previousHash == previous else { return false }
-            var record = source
-            let expected = record.recordHash
-            record.recordHash = ""
-            guard let canonical = try? BridgeJSON.compactEncoder.encode(record) else {
-                return false
-            }
-            let actual = TraceCrypto.digest(Data((previous ?? "").utf8) + canonical)
-            guard actual == expected else { return false }
-            previous = expected
-        }
-        return true
+        checkedSummary(allowCached: false).traceVerified
     }
 
     public func sanitizedTraceExport() throws -> Data {
-        let records = traceRecords(limit: Int.max)
+        let snapshot = checkedSnapshot(allowCached: false)
         let envelope = TraceExport(
             exportedAt: Date(),
             projectName: project.lastPathComponent,
-            summary: traceSummary(records: records),
-            records: records
+            summary: snapshot.summary,
+            records: snapshot.records
         )
         return try BridgeJSON.encoder.encode(envelope)
     }
@@ -312,7 +368,7 @@ public final class ProjectStore: @unchecked Sendable {
         return imported
     }
 
-    private func traceSummary(records: [TraceRecord]) -> TraceSummary {
+    private func traceSummary(records: [TraceRecord], chainVerified: Bool? = nil, sessionID: String? = nil) -> TraceSummary {
         var providers: [String: Int] = [:]
         var successful: Set<String> = []
         var total = 0
@@ -350,20 +406,21 @@ public final class ProjectStore: @unchecked Sendable {
             && grokCoordinatorEvidence.contains(.codex)
         let grokCoordinatedAll = grokCoordinatedPair
             && grokCoordinatorEvidence.contains(.grok)
+        let verified = chainVerified ?? verify(records)
         return TraceSummary(
-            bridgeSessionID: records.last?.bridgeSessionID,
+            bridgeSessionID: sessionID ?? records.last?.bridgeSessionID,
             records: records.count,
             providers: providers,
             successfulProviders: successful.sorted(),
             totalTokens: hasTotal ? total : nil,
             toolCalls: records.reduce(0) { $0 + $1.tools.count },
             budgetRemaining: records.last?.budgetRemaining,
-            threeProviderVerified: claude && codex && grokExecuted
+            threeProviderVerified: verified && claude && codex && grokExecuted
                 && grokCoordinatedAll && !partial,
-            dualProviderVerified: claude && codex
+            dualProviderVerified: verified && claude && codex
                 && (grokCoordinatedPair || legacyGemini) && !partial,
-            traceVerified: verify(records),
-            completeness: records.isEmpty || partial ? .partial : .complete,
+            traceVerified: verified,
+            completeness: records.isEmpty || partial || !verified ? .partial : .complete,
             updatedAt: Date()
         )
     }

@@ -17,6 +17,7 @@ enum RelatedSessionNavigation {
 struct ProjectWorkstreamSection: View {
     var profile: ProjectProfile
     var sessions: [ActivitySession]
+    var activityIsPartial: Bool = false
     var snapshotAt: Date
     var snapshotRevision: UInt64 = 0
     var sources: [ActivitySourceHealth] = []
@@ -51,12 +52,17 @@ struct ProjectWorkstreamSection: View {
         WorkstreamNavigationContext(profile: profile, snapshotAt: snapshotAt,
                                     snapshotRevision: snapshotRevision, from: from, to: to)
     }
+    private struct TaskKey: Equatable { let key: WorkstreamPreparation.Key; let partial: Bool }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             OverviewHeader(title: "Workstreams", icon: "point.3.connected.trianglepath.dotted",
                            count: preparation.displayed(for: key)?.result.rows.count)
-            if let displayed = preparation.displayed(for: key) {
+            if activityIsPartial {
+                Text("Activity is still loading; workstream accounting is pending.")
+                    .font(BridgeFont.caption).foregroundStyle(BridgeTheme.textSecondary)
+                    .accessibilityIdentifier("bridge.project.workstreams.pending-activity")
+            } else if let displayed = preparation.displayed(for: key) {
                 let result = displayed.result
                 let updating = displayed.key != key
                 if updating {
@@ -104,11 +110,12 @@ struct ProjectWorkstreamSection: View {
             }
         }
         .bridgeCard(padding: 16)
-        .task(id: key) { @MainActor in
+        .task(id: TaskKey(key: key, partial: activityIsPartial)) { @MainActor in
             let requested = key
             frozenAccounting = nil
             relatedUpdates = [:]
             checkingRelated = []
+            guard !activityIsPartial else { preparation.suspend(owner: owner); return }
             preparation.request(.init(key: requested, overview: ActivityOverview(generatedAt: snapshotAt, sessions: sessions, sources: sources)), owner: owner)
             syncFrozenAccounting()
         }
@@ -130,7 +137,7 @@ struct ProjectWorkstreamSection: View {
     /// Link provenance is checked off the UI thread again before navigation.
     /// The historical link never supplies a workstream's accounting scope.
     private func syncFrozenAccounting() {
-        frozenAccounting = preparation.prepared?.key == key ? preparation.prepared?.frozen : nil
+        frozenAccounting = !activityIsPartial && preparation.prepared?.key == key ? preparation.prepared?.frozen : nil
     }
 
     private func relatedLinks(_ links: [ProjectWorkstreamAccounting.RelatedLink], updating: Bool) -> some View {

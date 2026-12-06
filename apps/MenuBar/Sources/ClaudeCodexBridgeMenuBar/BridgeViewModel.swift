@@ -29,20 +29,41 @@ final class BridgeViewModel: ObservableObject {
     @Published private(set) var traceSummary: TraceSummary?
     @Published private(set) var tokenSeries: TokenSeriesSnapshot = .empty
     @Published private(set) var activityInsight: ActivityInsight?
-    @Published private(set) var activityOverview: ActivityOverview = .empty {
-        didSet {
-            activityRevision &+= 1
-            projectCanonicalTokenSeries()
-            guard !isRestoringActivity else { return }
-            isShowingSavedActivity = false
-            activitySnapshot?.save(activityOverview)
-        }
+    private(set) var projectActivity = ProjectActivityInputs()
+    private(set) var activityOverview: ActivityOverview = .empty
+
+    /// Always retain the authoritative runtime snapshot and request watermark.
+    /// Publishing is a separate decision: a clock tick must not invalidate
+    /// the entire project window when it has no consumer for that change.
+    private func replaceActivity(_ next: ActivityOverview, restoring: Bool = false) {
+        var inputs = projectActivity
+        inputs.accept(next)
+        let canRetainPage = workspaceController?.page == .projectOverview &&
+            workspaceController?.turnInspection == nil && !wantsHUDProjection &&
+            inputs.revision == projectActivity.revision &&
+            next.repositories == activityOverview.repositories &&
+            next.pinnedSessionID == activityOverview.pinnedSessionID
+        if !canRetainPage { objectWillChange.send() }
+        activityOverview = next
+        activityRevision &+= 1
+        projectActivity = inputs
+        projectCanonicalTokenSeries()
+        guard !restoring else { return }
+        if isShowingSavedActivity { isShowingSavedActivity = false }
+        activitySnapshot?.save(next)
     }
     /// True while pages show the snapshot saved at the last launch, until the
     /// runtime's own snapshot replaces it.
     @Published private(set) var isShowingSavedActivity = false
+    /// A partial navigation hint, separate from the authoritative activity graph.
+    @Published private(set) var startupProjectSummary: ActivityStartupSummary?
+    private var requestedSavedActivity = false
+    /// Projects can render its separate preview without activating the costly
+    /// reports consumer; all other consumers continue to collect normally.
+    var shouldCollectProjectActivity: Bool {
+        requestedSavedActivity || activitySnapshot == nil || activityOverview.generatedAt != .distantPast
+    }
     private(set) var activityRevision: UInt64 = 0
-    private var isRestoringActivity = false
     private let activitySnapshot: ActivitySnapshotCache?
     @Published private(set) var isRefreshingActivity = false
     @Published private(set) var isRefreshingCodexCredits = false
@@ -154,9 +175,33 @@ final class BridgeViewModel: ObservableObject {
         }
         if let snapshot = self.activitySnapshot {
             Task { [weak self] in
-                guard let saved = await snapshot.load() else { return }
-                self?.restoreSavedActivity(saved)
+                if let summary = await snapshot.loadSummary() {
+                    guard let self, !self.isShuttingDown, self.activityOverview.generatedAt == .distantPast else { return }
+                    self.startupProjectSummary = summary
+                } else if let saved = await snapshot.load() {
+                    // First launch after upgrade: retain the old behavior once,
+                    // then create the small sidecar for subsequent launches.
+                    snapshot.migrateSummary(from: saved)
+                    self?.restoreSavedActivity(saved)
+                    self?.workspaceController?.updateActivityObservation()
+                } else {
+                    // No usable hint or legacy snapshot: a new installation
+                    // must still collect normally rather than stay empty.
+                    self?.requestSavedActivityDetail()
+                }
             }
+        }
+    }
+
+    /// Load saved detail only when an activity page or the user requests it.
+    func requestSavedActivityDetail() {
+        guard !requestedSavedActivity, !isShuttingDown else { return }
+        requestedSavedActivity = true
+        workspaceController?.updateActivityObservation()
+        guard activityOverview.generatedAt == .distantPast, let snapshot = activitySnapshot else { return }
+        Task { [weak self] in
+            guard let saved = await snapshot.load() else { return }
+            self?.restoreSavedActivity(saved)
         }
     }
 
@@ -165,9 +210,7 @@ final class BridgeViewModel: ObservableObject {
     func restoreSavedActivity(_ saved: ActivityOverview) {
         guard !isShuttingDown, activityOverview.generatedAt == .distantPast,
               ActivitySnapshotCache.isValidSnapshotDate(saved.generatedAt) else { return }
-        isRestoringActivity = true
-        activityOverview = saved
-        isRestoringActivity = false
+        replaceActivity(saved, restoring: true)
         isShowingSavedActivity = true
     }
 
@@ -182,10 +225,10 @@ final class BridgeViewModel: ObservableObject {
         if incoming == activityOverview {
             // A poll can return the same durable snapshot. Do not rebuild all
             // report projections or enqueue another full startup-cache model.
-            isShowingSavedActivity = false
+            if isShowingSavedActivity { isShowingSavedActivity = false }
             return true
         }
-        activityOverview = incoming
+        replaceActivity(incoming)
         return true
     }
 
@@ -436,7 +479,11 @@ final class BridgeViewModel: ObservableObject {
         do {
             accept(try await client.status())
             let summary = try? await client.traceSummary()
-            if summary != traceSummary { traceSummary = summary }
+            // Older external runtimes stamp every read. Keep the time of the
+            // last substantive summary, not the time of the last status poll.
+            var compare = summary
+            if let prior = traceSummary { compare?.updatedAt = prior.updatedAt }
+            if compare != traceSummary { traceSummary = summary }
         } catch {
             markDisconnected(error)
         }
@@ -1005,6 +1052,9 @@ final class BridgeViewModel: ObservableObject {
     /// scanner or advances an independent token-ledger clock.
     private func refreshTokenSeriesIfStale() {
         guard !AcceptanceProbe.isActive else { return }
+        // There is no independent token consumer here. Reading the durable
+        // activity graph while all consumers are hidden defeats lazy startup.
+        guard !activityConsumers.isEmpty || projectActivityWhileHidden else { return }
         guard !isShuttingDown, activityOperationTask == nil, let client, tokenSeriesTask == nil else { return }
         let now = Date()
         if let last = lastTokenSeriesRefresh,

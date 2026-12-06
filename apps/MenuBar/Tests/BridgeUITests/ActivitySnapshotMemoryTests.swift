@@ -4,6 +4,83 @@ import XCTest
 @testable import ClaudeCodexBridgeMenuBar
 
 final class ActivitySnapshotMemoryTests: XCTestCase {
+    func testFutureSummaryRecoversAndNewerValidSummaryIsPreserved() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("SummaryRecovery-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let url = directory.appendingPathComponent("snapshot.json")
+        let sidecar = directory.appendingPathComponent("snapshot.summary.json")
+        let cache = ActivitySnapshotCache(url: url, minimumWriteInterval: 0)
+        let now = Date()
+        let future = ActivityStartupSummary(generatedAt: now.addingTimeInterval(3_600), projects: [])
+        try BridgeJSON.compactEncoder.encode(future).write(to: sidecar)
+        let invalid = await cache.loadSummary(now: now)
+        XCTAssertNil(invalid)
+        cache.save(ActivityOverview(generatedAt: now), force: true, now: now)
+        cache.flush()
+        let recovered = await cache.loadSummary(now: now)
+        XCTAssertEqual(recovered?.generatedAt.timeIntervalSince1970 ?? 0, now.timeIntervalSince1970, accuracy: 0.001)
+
+        let newer = ActivityStartupSummary(generatedAt: now.addingTimeInterval(30), projects: [])
+        try BridgeJSON.compactEncoder.encode(newer).write(to: sidecar)
+        cache.save(ActivityOverview(generatedAt: now), force: true, now: now)
+        cache.flush()
+        let retained = await cache.loadSummary(now: now)
+        XCTAssertEqual(retained?.generatedAt.timeIntervalSince1970 ?? 0, newer.generatedAt.timeIntervalSince1970, accuracy: 0.001)
+    }
+
+    func testPartialProjectSummaryIsPrivateAndIndependentOfDetail() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("StartupSummary-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("snapshot.json")
+        let cache = ActivitySnapshotCache(url: url, minimumWriteInterval: 0)
+        let now = Date()
+        let older = ActivitySession(id: "1", provider: .codex, nativeID: "1", title: "Earlier", projectPath: "/tmp/example", createdAt: now, updatedAt: now.addingTimeInterval(-10), source: "test")
+        let newer = ActivitySession(id: "2", provider: .codex, nativeID: "2", title: "Latest", projectPath: "/tmp/example", createdAt: now, updatedAt: now, source: "test")
+        cache.save(ActivityOverview(generatedAt: now, sessions: [older, newer]), force: true, now: now)
+        cache.flush()
+        let summary = await cache.loadSummary(now: now)
+        XCTAssertEqual(summary?.projects.count, 1)
+        XCTAssertEqual(summary?.projects.first?.latestTitle, "Latest")
+        let sidecar = directory.appendingPathComponent("snapshot.summary.json")
+        let bytes = try Data(contentsOf: sidecar)
+        let text = try XCTUnwrap(String(data: bytes, encoding: .utf8))
+        XCTAssertFalse(text.contains("turns"))
+        XCTAssertFalse(text.contains("nativeID"))
+        let mode = try FileManager.default.attributesOfItem(atPath: sidecar.path)[.posixPermissions] as? NSNumber
+        XCTAssertEqual(mode?.intValue, 0o600)
+        let detail = await cache.load(now: now)
+        XCTAssertEqual(detail?.sessions.count, 2)
+    }
+
+    func testLegacyDetailCanGenerateSummary() async {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("StartupMigration-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cache = ActivitySnapshotCache(url: directory.appendingPathComponent("snapshot.json"))
+        let now = Date()
+        let absent = await cache.loadSummary(now: now)
+        XCTAssertNil(absent)
+        cache.migrateSummary(from: ActivityOverview(generatedAt: now))
+        cache.flush()
+        let migrated = await cache.loadSummary(now: now)
+        XCTAssertEqual(migrated?.generatedAt.timeIntervalSince1970 ?? 0, now.timeIntervalSince1970, accuracy: 0.001)
+    }
+
+    @MainActor
+    func testProjectsRequestActivatesFullActivityWhileFixturesWithoutCacheRemainEager() {
+        let queue = DispatchQueue(label: "startup-lazy-policy")
+        queue.suspend()
+        defer { queue.resume() }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("LazyPolicy-\(UUID().uuidString)/snapshot.json")
+        let controller = ActivityReportsController(presentsWindows: false)
+        let model = BridgeViewModel(automaticallyConnect: false, workspaceController: controller,
+                                    activitySnapshot: ActivitySnapshotCache(url: url, writeQueue: queue))
+        XCTAssertFalse(model.shouldCollectProjectActivity)
+        model.requestSavedActivityDetail()
+        XCTAssertTrue(model.shouldCollectProjectActivity)
+        let fixture = BridgeViewModel(automaticallyConnect: false, workspaceController: controller)
+        XCTAssertTrue(fixture.shouldCollectProjectActivity)
+    }
     func testReportMemoHasABoundAndReleasesClosedWindowData() {
         let cache = ReportScopeCache()
         for index in 0..<1_000 {

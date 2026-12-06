@@ -16,6 +16,10 @@ See the [changelog](CHANGELOG.md) for the latest source changes and limits.
 
 ### New in this checkpoint
 
+- **Lighter project refreshes:** Projects can display a private startup
+  summary before full activity is requested. Older facts and milestone
+  details expand on demand; a newer poll isn't itself new agent work.
+
 - **Operating handover:** A project can show its conditional handover date,
   the difference between hosted and local evidence, and the checks still
   needed for sign-off. **Read handover** opens the pinned local document

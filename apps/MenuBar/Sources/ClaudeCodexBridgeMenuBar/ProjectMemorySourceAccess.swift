@@ -84,6 +84,32 @@ enum ProjectMemoryReadbackScan {
     }
 }
 
+/// A cheap change hint, never proof that evidence is valid. Actual reads and
+/// actions still validate pinned bytes. Nested inputs receive a bounded rescan.
+enum ProjectMemorySourceChangeHint {
+    static let pollSeconds: UInt64 = 5
+    static let maxAge: TimeInterval = 300
+    static func paths(_ profile: ProjectProfile) -> [String] {
+        var paths = (profile.memoryDecisions ?? []).compactMap { $0.source?.path }
+        paths += [profile.searchBrowserHandoff?.path, profile.searchAPISmoke?.path, profile.practiceSweepReadback?.path, profile.partnerImportEvidence?.feed.path].compactMap { $0 }
+        paths += (profile.partnerImportEvidence?.ackSources ?? []).map(\.path)
+        return Array(Set(paths)).sorted()
+    }
+    static func fingerprint(_ profile: ProjectProfile) -> [String] {
+        fingerprint(paths: paths(profile))
+    }
+    static func fingerprint(paths: [String]) -> [String] {
+        paths.map { path in
+            var value = stat()
+            guard lstat(path, &value) == 0 else { return "\(path):unavailable:\(errno)" }
+            return "\(path):\(value.st_dev):\(value.st_ino):\(value.st_mode):\(value.st_size):\(value.st_mtimespec.tv_sec):\(value.st_mtimespec.tv_nsec):\(value.st_ctimespec.tv_sec):\(value.st_ctimespec.tv_nsec)"
+        }
+    }
+    static func shouldRefresh(previous: [String], current: [String], elapsed: TimeInterval) -> Bool {
+        previous != current || elapsed >= maxAge
+    }
+}
+
 /// Keep the last same-profile observations visible while their replacement is
 /// in flight; checking is explicit and is not a fresh evidence observation.
 enum ProjectMemoryFreshnessDisplay {
@@ -384,9 +410,12 @@ struct PartnerImportDisplay: Equatable, Sendable {
     let presentationProjectKey: String
     var activityRevision: UInt64 = 0
     var overviewRevision: Date = .distantPast
+    /// Explicit profile reloads and a bounded source expiry are independent of activity polling.
+    var sourceRefreshRevision: UInt64 = 0
     var jumpToChecks: (@MainActor () -> Void)? = nil
     var jumpToDeliverableEvidence: (@MainActor (String) -> Void)? = nil
     var isCurrentProfile: @MainActor (ProjectProfile) -> Bool = { _ in false }
+    var isCurrentSourceRevision: @MainActor (UInt64) -> Bool = { _ in false }
     var isCurrentReadbackKey: @MainActor (ProjectMemoryReadbackKey) -> Bool = { _ in false }
     var isCurrentOverview: @MainActor (ProjectProfile, Date) -> Bool = { _, _ in false }
     var milestoneReturnKey: String? = nil
@@ -412,10 +441,20 @@ struct PartnerImportDisplay: Equatable, Sendable {
     private static let acceptancePool = ProjectMemoryReadPool(capacity: 1)
     @State private var freshness: (key: ProjectMemoryReadbackKey, values: [Int: [ProjectMemorySourceFreshness.Review]])?
     @State private var readFailures: [ProjectMemoryReadbackEvent.Kind: (key: ProjectMemoryReadbackKey, reason: ProjectMemoryReadPool.Failure)] = [:]
+    @State private var sourceEpoch = Date()
+
+    private var sourceKey: ProjectMemoryReadbackKey {
+        .init(profile: profile, activityRevision: sourceRefreshRevision, overviewRevision: sourceEpoch)
+    }
+
+    private func isCurrentSourceKey(_ key: ProjectMemoryReadbackKey) -> Bool {
+        key == sourceKey && isCurrentProfile(key.profile) && isCurrentSourceRevision(key.activityRevision)
+    }
 
     var body: some View {
         let bindingPlan = ProjectMemoryFreshnessSelection.plan(profile)
-        let freshnessKey = ProjectMemoryReadbackKey(profile: profile, activityRevision: activityRevision, overviewRevision: overviewRevision)
+        let freshnessKey = sourceKey
+        let overviewKey = ProjectMemoryReadbackKey(profile: profile, activityRevision: activityRevision, overviewRevision: overviewRevision)
         let paths = verified?.key == freshnessKey ? verified?.paths ?? [] : []
         let freshnessDisplay = ProjectMemoryFreshnessDisplay.resolve(current: profile, previous: freshness?.key.profile, values: freshness?.values, upToDate: freshness?.key == freshnessKey)
         let currentFreshness = freshnessDisplay.reviews
@@ -447,7 +486,7 @@ struct PartnerImportDisplay: Equatable, Sendable {
                 previewGeneration = ticket
                 Task { @MainActor in
                     guard ProjectMemorySourceCompletionPolicy.accepts(captured: captured, active: activeProfile, verified: verified?.key.profile,
-                        parentIsCurrent: isCurrentProfile(captured) && isCurrentReadbackKey(capturedKey), ticket: ticket, currentTicket: previewGeneration),
+                        parentIsCurrent: isCurrentSourceKey(capturedKey), ticket: ticket, currentTicket: previewGeneration),
                           failure(.verified) == nil, failure(.freshness) == nil,
                           ProjectMemorySourceReadiness.canUse(path: path, key: capturedKey, verifiedKey: verified?.key, verifiedPaths: verified?.paths ?? [], freshnessKey: freshness?.key, reviews: freshness?.values ?? [:]) else { return }
                     let result = await ProjectMemoryReadPool.shared.perform {
@@ -455,7 +494,7 @@ struct PartnerImportDisplay: Equatable, Sendable {
                         return (text, text != nil || ProjectMemorySourceAccess.mayReveal(path, profile: captured))
                     }
                     guard ProjectMemorySourceCompletionPolicy.accepts(captured: captured, active: activeProfile, verified: verified?.key.profile,
-                        parentIsCurrent: isCurrentProfile(captured) && isCurrentReadbackKey(capturedKey), ticket: ticket, currentTicket: previewGeneration),
+                        parentIsCurrent: isCurrentSourceKey(capturedKey), ticket: ticket, currentTicket: previewGeneration),
                           failure(.verified) == nil, failure(.freshness) == nil,
                           ProjectMemorySourceReadiness.canUse(path: path, key: capturedKey, verifiedKey: verified?.key, verifiedPaths: verified?.paths ?? [], freshnessKey: freshness?.key, reviews: freshness?.values ?? [:]) else { return }
                     guard case let .success((text, stillValid)) = result else {
@@ -495,25 +534,25 @@ struct PartnerImportDisplay: Equatable, Sendable {
             }, revealAcceptance: { decisionKey, citation in
                 revealAcceptanceReceipt(citation, decisionKey: decisionKey, key: freshnessKey)
             }, savedAssumptions: { decisionKey in
-                ProjectMemoryAssumptionsSection(key: freshnessKey, decisionKey: decisionKey, isCurrent: isCurrentReadbackKey)
+                ProjectMemoryAssumptionsSection(key: overviewKey, decisionKey: decisionKey, isCurrent: isCurrentReadbackKey)
             }, promotionBaseline: { decisionKey in
                 ProjectMemoryPromotionBaselineSection(profile: profile, decisionKey: decisionKey,
                     overviewRevision: overviewRevision, isCurrent: isCurrentOverview)
             }, partnerFeedEvidence: { decisionKey in
-                ProjectMemoryPartnerFeedEvidenceButton(key: freshnessKey, decisionKey: decisionKey, isCurrent: isCurrentOverview)
+                ProjectMemoryPartnerFeedEvidenceButton(key: overviewKey, decisionKey: decisionKey, isCurrent: isCurrentOverview)
             }, milestoneReturnKey: milestoneReturnKey, returnToMilestone: returnToMilestone) { path in
                 let captured = profile, capturedKey = freshnessKey, ticket = UUID()
                 revealGeneration = ticket
                 Task { @MainActor in
                     guard ProjectMemorySourceCompletionPolicy.accepts(captured: captured, active: activeProfile, verified: verified?.key.profile,
-                        parentIsCurrent: isCurrentProfile(captured) && isCurrentReadbackKey(capturedKey), ticket: ticket, currentTicket: revealGeneration),
+                        parentIsCurrent: isCurrentSourceKey(capturedKey), ticket: ticket, currentTicket: revealGeneration),
                           failure(.verified) == nil, failure(.freshness) == nil,
                           ProjectMemorySourceReadiness.canUse(path: path, key: capturedKey, verifiedKey: verified?.key, verifiedPaths: verified?.paths ?? [], freshnessKey: freshness?.key, reviews: freshness?.values ?? [:]) else { return }
                     let result = await ProjectMemoryReadPool.shared.perform {
                         ProjectMemorySourceAccess.mayReveal(path, profile: captured)
                     }
                     guard ProjectMemorySourceCompletionPolicy.accepts(captured: captured, active: activeProfile, verified: verified?.key.profile,
-                        parentIsCurrent: isCurrentProfile(captured) && isCurrentReadbackKey(capturedKey), ticket: ticket, currentTicket: revealGeneration),
+                        parentIsCurrent: isCurrentSourceKey(capturedKey), ticket: ticket, currentTicket: revealGeneration),
                           failure(.verified) == nil, failure(.freshness) == nil,
                           ProjectMemorySourceReadiness.canUse(path: path, key: capturedKey, verifiedKey: verified?.key, verifiedPaths: verified?.paths ?? [], freshnessKey: freshness?.key, reviews: freshness?.values ?? [:]) else { return }
                     guard case let .success(valid) = result else { error = "Reference check incomplete; try again after current reads finish."; return }
@@ -541,7 +580,7 @@ struct PartnerImportDisplay: Equatable, Sendable {
             if contextWorking { Text("Preparing decision context…").font(BridgeFont.caption).foregroundStyle(BridgeTheme.textSecondary) }
             if let error { Text(error).font(BridgeFont.caption).foregroundStyle(BridgeTheme.warning) }
             if !(profile.reviewedDecisionChanges ?? []).isEmpty {
-                ProjectMemoryReviewedChangesSection(key: freshnessKey, isCurrent: isCurrentReadbackKey)
+                ProjectMemoryReviewedChangesSection(key: overviewKey, isCurrent: isCurrentReadbackKey)
                     .id(presentationProjectKey)
             }
             if !ProjectMemoryDocumentSection.choices(profile).isEmpty {
@@ -606,9 +645,9 @@ struct PartnerImportDisplay: Equatable, Sendable {
                 }
             }.padding(20).frame(minWidth: 620, minHeight: 420)
         }
-        .task(id: ProjectMemoryReadbackKey(profile: profile, activityRevision: activityRevision, overviewRevision: overviewRevision)) { @MainActor in
-            let key = ProjectMemoryReadbackKey(profile: profile, activityRevision: activityRevision, overviewRevision: overviewRevision)
-            guard !Task.isCancelled, isCurrentReadbackKey(key) else { return }
+        .task(id: freshnessKey) { @MainActor in
+            let key = freshnessKey
+            guard !Task.isCancelled, isCurrentSourceKey(key) else { return }
             activeProfile = key.profile
             let lifetime = viewLifetime
             let plan = ProjectMemoryFreshnessSelection.plan(key.profile)
@@ -649,13 +688,28 @@ struct PartnerImportDisplay: Equatable, Sendable {
                     switch result { case .success(let pair): return .partner(pair.0, pair.1); case .incomplete(let reason): return .incomplete(.partner, reason) }
                 }
             ]
-            await readbackCoordinator.run(key: key, lifetime: lifetime, currentLifetime: { viewLifetime }, parentIsCurrent: isCurrentReadbackKey, jobs: jobs) { event in
+            await readbackCoordinator.run(key: key, lifetime: lifetime, currentLifetime: { viewLifetime }, parentIsCurrent: isCurrentSourceKey, jobs: jobs) { event in
                 applyReadbackEvent(event, key: key)
+            }
+        }
+        .task(id: profile) { @MainActor in
+            let captured = profile
+            var previous = await Task.detached(priority: .utility) { ProjectMemorySourceChangeHint.fingerprint(captured) }.value
+            var lastRefresh = Date()
+            while !Task.isCancelled {
+                do { try await Task.sleep(nanoseconds: ProjectMemorySourceChangeHint.pollSeconds * 1_000_000_000) }
+                catch { return }
+                let current = await Task.detached(priority: .utility) { ProjectMemorySourceChangeHint.fingerprint(captured) }.value
+                guard !Task.isCancelled, isCurrentProfile(captured) else { return }
+                let now = Date()
+                if ProjectMemorySourceChangeHint.shouldRefresh(previous: previous, current: current, elapsed: now.timeIntervalSince(lastRefresh)) {
+                    previous = current; lastRefresh = now; sourceEpoch = now
+                }
             }
         }
         .task(id: freshnessKey) { @MainActor in
             guard let approvals = freshnessKey.profile.decisionAcceptance, !approvals.isEmpty,
-                  !Task.isCancelled, isCurrentReadbackKey(freshnessKey) else { return }
+                  !Task.isCancelled, isCurrentSourceKey(freshnessKey) else { return }
             let lifetime = viewLifetime
             let captured = ProjectOverviewDatedReplay.now
             let result = await Self.acceptancePool.perform { () -> [String: ProjectMemoryAcceptance.Report]? in
@@ -667,7 +721,7 @@ struct PartnerImportDisplay: Equatable, Sendable {
                 }
                 return ProjectMemoryContextPreview.profileIsCurrent(freshnessKey.profile) ? reports : nil
             }
-            guard !Task.isCancelled, lifetime == viewLifetime, isCurrentReadbackKey(freshnessKey) else { return }
+            guard !Task.isCancelled, lifetime == viewLifetime, isCurrentSourceKey(freshnessKey) else { return }
             guard case let .success(reports?) = result else { acceptance = nil; return }
             acceptance = .init(key: freshnessKey, value: reports, checkedAt: captured)
             // Expire even when no telemetry arrives to trigger the next snapshot.
@@ -707,7 +761,7 @@ struct PartnerImportDisplay: Equatable, Sendable {
 
     @MainActor private func revealAcceptanceReceipt(_ citation: ProjectMemoryAcceptance.Citation, decisionKey: String,
                                                     key: ProjectMemoryReadbackKey) {
-        guard isCurrentReadbackKey(key), acceptanceAction == nil,
+        guard isCurrentSourceKey(key), acceptanceAction == nil,
               Self.currentAcceptance(acceptance, key: key)[decisionKey]?.evidence.contains(citation) == true else { return }
         let ticket = UUID(), lifetime = viewLifetime
         acceptanceAction = ticket
@@ -719,7 +773,7 @@ struct PartnerImportDisplay: Equatable, Sendable {
             }
             guard ticket == acceptanceAction else { return }
             acceptanceAction = nil
-            guard lifetime == viewLifetime, isCurrentReadbackKey(key),
+            guard lifetime == viewLifetime, isCurrentSourceKey(key),
                   Self.currentAcceptance(acceptance, key: key)[decisionKey]?.evidence.contains(citation) == true else { return }
             guard case .success(true) = result else {
                 // Never keep a positive result after a failed recheck.

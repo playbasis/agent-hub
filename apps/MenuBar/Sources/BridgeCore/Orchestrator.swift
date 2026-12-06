@@ -4,6 +4,7 @@ public actor Orchestrator {
     private var configuration: BridgeConfiguration
     private var session: RuntimeSession?
     private var store: ProjectStore?
+    private let runtimeOpenedAt = Date()
     private var quota: QuotaTracker
     private var latestDecision: Decision?
     private var providerHealth: ProviderHealth
@@ -320,9 +321,9 @@ public actor Orchestrator {
 
         switch decision.action {
         case .complete:
-            let proof = projectStore.currentTraceSummary()
+            let proof = projectStore.currentTraceSummary(forSessionID: current.id)
             if configuration.trace.requireThreeProvider,
-               !proof.threeProviderVerified
+               (!proof.traceVerified || !proof.threeProviderVerified)
             {
                 current.state = .paused
                 current.activeAgent = .none
@@ -333,7 +334,7 @@ public actor Orchestrator {
             }
             if !configuration.trace.requireThreeProvider,
                configuration.trace.requireDualProvider,
-               !proof.dualProviderVerified
+               (!proof.traceVerified || !proof.dualProviderVerified)
             {
                 current.state = .paused
                 current.activeAgent = .none
@@ -545,11 +546,14 @@ public actor Orchestrator {
     }
 
     public func recentTrace(limit: Int) -> [TraceRecord] {
-        store?.traceRecords(limit: min(max(limit, 1), 2_000)) ?? []
+        guard let store, let session else { return [] }
+        let records = store.traceRecords(limit: Int.max).filter { $0.bridgeSessionID == session.id }
+        return Array(records.suffix(min(max(limit, 1), 2_000)))
     }
 
     public func traceSummary() -> TraceSummary {
-        store?.currentTraceSummary() ?? TraceSummary(
+        if let store, let session { return store.currentTraceSummary(forSessionID: session.id) }
+        return TraceSummary(
             bridgeSessionID: session?.id,
             records: 0,
             providers: [:],
@@ -560,7 +564,7 @@ public actor Orchestrator {
             dualProviderVerified: false,
             traceVerified: true,
             completeness: .partial,
-            updatedAt: Date()
+            updatedAt: runtimeOpenedAt
         )
     }
 

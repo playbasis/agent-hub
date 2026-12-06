@@ -915,7 +915,21 @@ final class ActivityReportsController: NSObject, ObservableObject, NSWindowDeleg
     }
     private func selectionChanged() {
         defaults.set(page.rawValue, forKey: "bridge.workspace.page")
-        model?.observeActivity("reports", visible: isWindowVisible && page.needsActivityCollection)
+        updateActivityObservation()
+    }
+
+    func updateActivityObservation() {
+        let wantsActivity = Self.collectsActivity(page: page, projectDetail: model?.shouldCollectProjectActivity == true)
+        model?.observeActivity("reports", visible: isWindowVisible && wantsActivity)
+    }
+
+    static func collectsActivity(page: BridgePage, projectDetail: Bool) -> Bool {
+        // Project Overview is a profile-first page (and has no global filters).
+        // After opting into its detail, keep it live like the other reports.
+        switch page {
+        case .projectOverview, .projects: return projectDetail
+        default: return page.needsActivityCollection
+        }
     }
 
     func show(model: BridgeViewModel, page: BridgePage? = nil, sessionID: String? = nil) {

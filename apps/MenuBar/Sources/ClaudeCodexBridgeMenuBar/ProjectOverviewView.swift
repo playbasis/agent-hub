@@ -24,6 +24,8 @@ struct ProjectOverviewView: View {
     var activityRevision: UInt64 = 0
     var isCurrentActivityRevision: @MainActor (UInt64) -> Bool = { _ in false }
     var activitySources: [ActivitySourceHealth] = []
+    /// The initial activity snapshot may intentionally be deferred at startup.
+    var activityIsPartial: Bool = false
     var openSessions: () -> Void = {}
     /// Opens one explicitly selected native session; the caller makes its
     /// Activity scope broad enough to show historical and orphan sessions.
@@ -76,17 +78,21 @@ struct ProjectOverviewView: View {
     private var scrollContentReady: Bool {
         if ProjectOverviewDatedReplay.isRequested { return overview != nil }
         guard let key = selectedKey, let profile, let overview,
-              lastBrief?.key == key, let frozenWorkstreams else { return false }
+              lastBrief?.key == key else { return false }
         guard ProjectOverviewScrollState.sourcesReady(required: !(profile.sourceObservers ?? []).isEmpty,
                 project: key, revision: overview.builtAt, reviewedProject: reviewedSources?.project,
                 reviewedRevision: reviewedSources?.revision) else { return false }
+        // The partial layout can be shorter than the saved full layout. Do
+        // not clamp and commit its offset before accounting has arrived.
+        if activityIsPartial { return false }
+        guard let frozenWorkstreams else { return false }
         let from = overview.windowStart(window, lastBrief: lastBrief?.date)
         return frozenWorkstreams.matches(profile: profile, from: from, to: overview.builtAt,
                                          sourceSnapshotAt: sessionsCollectedAt, sourceRevision: activityRevision)
     }
 
     private struct BuildKey: Hashable { var path: String?; var load: Int; var read: Int }
-    private struct NearbyKey: Hashable { var path: String?; var built: Date?; var sessions: Int; var newest: Date?; var revision: UInt64 }
+    private struct NearbyKey: Hashable { var path: String?; var built: Date?; var sessions: Int; var newest: Date?; var revision: UInt64; var partial: Bool }
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -178,10 +184,22 @@ struct ProjectOverviewView: View {
                         historyGroup(overview)
                     }
                     if !ProjectOverviewDatedReplay.isRequested {
-                        OverviewSnapshotsView(project: selectedKey ?? project, overview: overview, profile: profile,
+                        let key = presentationKey
+                        DisclosureGroup(isExpanded: Binding(get: { presentation.entry(for: key).snapshotsExpanded },
+                                                            set: { presentation.setSnapshotsExpanded($0, for: key) })) {
+                            if presentation.entry(for: key).snapshotsExpanded && activityIsPartial {
+                                Text("Activity is still loading; snapshot comparison will be available when accounting is ready.")
+                                    .font(BridgeFont.caption).foregroundStyle(BridgeTheme.textSecondary)
+                            } else if presentation.entry(for: key).snapshotsExpanded {
+                                OverviewSnapshotsView(project: selectedKey ?? project, overview: overview, profile: profile,
                                           accountingFrom: overview.windowStart(window, lastBrief: lastBrief?.key == selectedKey ? lastBrief?.date : nil),
                                           accountingSnapshotAt: sessionsCollectedAt, accountingRevision: activityRevision,
                                           workstreams: $frozenWorkstreams)
+                            }
+                        } label: {
+                            Label("Saved overviews", systemImage: "clock.arrow.circlepath")
+                                .font(BridgeFont.heading)
+                        }
                         .id(OverviewAnchor.snapshots)
                     }
                 } else {
@@ -215,7 +233,7 @@ struct ProjectOverviewView: View {
         .task { await loadProfiles() }
         .task(id: selectedKey) { startReading() }
         .task(id: BuildKey(path: selectedKey, load: loadRevision, read: readingsRevision)) { await rebuild() }
-        .task(id: NearbyKey(path: selectedKey, built: built?.overview.builtAt, sessions: sessions.count, newest: sessionsCollectedAt, revision: activityRevision)) { await rebuildNearby() }
+        .task(id: NearbyKey(path: selectedKey, built: built?.overview.builtAt, sessions: sessions.count, newest: sessionsCollectedAt, revision: activityRevision, partial: activityIsPartial)) { await rebuildNearby() }
         // Switching projects abandons a read in flight: startReading cancels it
         // (cancelling here too could race the new read and leave rows unread).
         .onChange(of: selectedKey) { _ in built = nil }
@@ -261,11 +279,13 @@ struct ProjectOverviewView: View {
     private func memorySection(_ profile: ProjectProfile, _ overview: ProjectOverview, proxy: ScrollViewProxy) -> some View {
         let link = activeMilestoneReturn(profile, overview)
         return ProjectMemoryProfileSection(profile: profile, presentation: $presentation, presentationProjectKey: presentationKey,
-            activityRevision: activityRevision, overviewRevision: overview.builtAt,
+            activityRevision: activityRevision, overviewRevision: overview.builtAt, sourceRefreshRevision: UInt64(loadRevision),
             jumpToChecks: { jump(.decisionChecks, proxy) },
             jumpToDeliverableEvidence: { jump(OverviewDecisionEvidenceAnchor(decisionKey: $0), proxy) },
             isCurrentProfile: { expected in
                 selectedKey == ProjectProfileStore.canonical(expected.project) && self.profile == expected
+            }, isCurrentSourceRevision: { expected in
+                UInt64(loadRevision) == expected
             }, isCurrentReadbackKey: { expected in
                 selectedKey == ProjectProfileStore.canonical(expected.profile.project) && self.profile == expected.profile &&
                 isCurrentActivityRevision(expected.activityRevision) && self.overview?.builtAt == expected.overviewRevision
@@ -299,6 +319,7 @@ struct ProjectOverviewView: View {
 
     @MainActor private func returnToMilestone(fromDecision key: String, proxy: ScrollViewProxy) {
         guard let profile, let overview, let link = activeMilestoneReturn(profile, overview), link.decisionKey == key else { return }
+        presentation.setMilestoneExpanded(true, for: presentationKey, key: ProjectOverviewMilestoneDetailKey(link.milestone))
         presentation.clearMilestoneReturn(project: presentationKey)
         jump(to: link.anchor, proxy)
     }
@@ -356,7 +377,7 @@ struct ProjectOverviewView: View {
 
     private func workstreamsGroup(_ profile: ProjectProfile, _ overview: ProjectOverview, costs: Bool = true) -> some View {
         VStack(alignment: .leading, spacing: 20) {
-            ProjectWorkstreamSection(profile: profile, sessions: sessions, snapshotAt: sessionsCollectedAt, snapshotRevision: activityRevision,
+            ProjectWorkstreamSection(profile: profile, sessions: sessions, activityIsPartial: activityIsPartial, snapshotAt: sessionsCollectedAt, snapshotRevision: activityRevision,
                                      sources: activitySources,
                                      from: overview.windowStart(window, lastBrief: lastBrief?.key == selectedKey ? lastBrief?.date : nil),
                                      to: overview.builtAt, openSession: openScopedSession, frozenAccounting: $frozenWorkstreams,
@@ -365,15 +386,21 @@ struct ProjectOverviewView: View {
         }.id(OverviewAnchor.workstreams)
     }
 
-    @ViewBuilder private func historyGroup(_ overview: ProjectOverview, visible: Int? = nil) -> some View {
+    @ViewBuilder private func historyGroup(_ overview: ProjectOverview, visible: Int? = 4) -> some View {
         if !overview.timeline.isEmpty {
-            HowWeGotHereSection(overview: overview, nearby: nearby?.key == selectedKey ? nearby?.value : nil,
-                                openSessions: openSessions, visible: visible, includesNearbyActivity: !ProjectOverviewDatedReplay.isRequested)
+            let key = presentationKey
+            HowWeGotHereSection(overview: overview, nearby: !activityIsPartial && nearby?.key == selectedKey ? nearby?.value : nil,
+                                openSessions: openSessions, visible: visible, includesNearbyActivity: !ProjectOverviewDatedReplay.isRequested,
+                                showsAll: Binding(get: { presentation.entry(for: key).historyExpanded },
+                                                  set: { presentation.setHistoryExpanded($0, for: key) }))
                 .id(OverviewAnchor.history)
         }
     }
 
     @MainActor private func jump(_ anchor: OverviewAnchor, _ proxy: ScrollViewProxy) {
+        if anchor == .snapshots {
+            presentation.setSnapshotsExpanded(true, for: presentationKey)
+        }
         jump(to: anchor, proxy)
     }
 
@@ -492,7 +519,7 @@ struct ProjectOverviewView: View {
 
     /// Sessions per day for the timeline, off the main thread.
     private func rebuildNearby() async {
-        guard !ProjectOverviewDatedReplay.isRequested, let key = selectedKey, let profile,
+        guard !activityIsPartial, !ProjectOverviewDatedReplay.isRequested, let key = selectedKey, let profile,
               let overview, let first = overview.timeline.first?.date else { return }
         let paths = [profile.project] + (profile.worktrees ?? []).map(\.path)
         let sessions = sessions, zone = overview.zone
@@ -699,10 +726,19 @@ struct ProjectOverviewView: View {
             }
             if !overview.facts.isEmpty {
                 OverviewSubheader(title: "What has been checked", count: overview.facts.count).padding(.top, 12)
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(overview.facts.enumerated()), id: \.offset) { index, row in
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(overview.facts.prefix(presentation.entry(for: presentationKey).factsExpanded ? overview.facts.count : 5).enumerated()), id: \.offset) { index, row in
                         if index > 0 { Divider().overlay(BridgeTheme.separator) }
                         factRow(row).padding(.vertical, 9)
+                    }
+                    if overview.facts.count > 5 {
+                        Divider().overlay(BridgeTheme.separator)
+                        Button(presentation.entry(for: presentationKey).factsExpanded ? "Show fewer checks" : "Show all \(overview.facts.count) checks") {
+                            let key = presentationKey
+                            presentation.setFactsExpanded(!presentation.entry(for: key).factsExpanded, for: key)
+                        }
+                        .buttonStyle(BridgeLinkButtonStyle(color: BridgeTheme.textSecondary))
+                        .padding(.vertical, 10)
                     }
                 }.padding(.horizontal, 14).bridgeCard(padding: 0)
             }
@@ -795,6 +831,8 @@ struct ProjectOverviewView: View {
             }
             ForEach(Array(overview.watchlist.enumerated()), id: \.offset) { index, row in
                 let link = profile.flatMap { ProjectMemoryMilestoneDecisionLink.candidate(for: row.milestone, in: $0) }
+                let detailKey = ProjectOverviewMilestoneDetailKey(row.milestone)
+                let expanded = presentation.entry(for: presentationKey).expandedMilestones.contains(detailKey)
                 VStack(alignment: .leading, spacing: 6) {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -802,6 +840,20 @@ struct ProjectOverviewView: View {
                             Tag(text: row.dueText, color: row.isPlanningTarget ? BridgeTheme.textSecondary : dueColor(row.daysLeft))
                             if let owner = row.milestone.owner { Text("Owner: \(owner)").font(BridgeFont.caption).foregroundStyle(BridgeTheme.textSecondary) }
                         }
+                        Text(row.milestone.due).font(BridgeFont.caption).foregroundStyle(BridgeTheme.textSecondary)
+                    }
+                    .accessibilityElement(children: .combine)
+                    Button {
+                        presentation.setMilestoneExpanded(!expanded, for: presentationKey, key: detailKey)
+                    } label: {
+                        Label(expanded ? "Hide details" : "Show details", systemImage: expanded ? "chevron.down" : "chevron.right")
+                    }
+                    .buttonStyle(BridgeLinkButtonStyle(color: BridgeTheme.textSecondary))
+                    .accessibilityLabel("\(expanded ? "Hide" : "Show") details for \(row.milestone.title)")
+                    .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+                    .accessibilityHint("Includes commitments, outstanding proof, and source actions.")
+                    if expanded {
+                    VStack(alignment: .leading, spacing: 6) {
                         Text(row.milestone.promises).font(BridgeFont.secondary).foregroundStyle(BridgeTheme.textPrimary).fixedSize(horizontal: false, vertical: true)
                         if let not = row.milestone.notPromised {
                             Text("Not promised: \(not)").font(BridgeFont.secondary).foregroundStyle(BridgeTheme.textSecondary).fixedSize(horizontal: false, vertical: true)
@@ -839,7 +891,9 @@ struct ProjectOverviewView: View {
                                 default: return false
                                 }
                             }
+                            .disabled(activityIsPartial)
                         }
+                    }
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
