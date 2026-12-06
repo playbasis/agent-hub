@@ -105,6 +105,20 @@ final class ProjectMemoryMilestoneDecisionLinkTests: XCTestCase {
         XCTAssertTrue(presentation.evidenceExpanded(project: "other", decisionKey: "search"))
     }
 
+    func testMilestoneDetailsStayScopedAcrossRefreshAndReordering() throws {
+        let profile = try fixture(), rows = try XCTUnwrap(profile.milestones)
+        let key = ProjectOverviewMilestoneDetailKey(rows[1])
+        let otherKey = ProjectOverviewMilestoneDetailKey(rows[0])
+        var state = ProjectOverviewPresentation()
+        state.setMilestoneExpanded(true, for: profile.project, key: key)
+        state.resolveDefault(hasSavedBrief: true, for: profile.project)
+        XCTAssertTrue(state.entry(for: profile.project).expandedMilestones.contains(ProjectOverviewMilestoneDetailKey(rows.reversed().first!)))
+        XCTAssertFalse(state.entry(for: profile.project).expandedMilestones.contains(otherKey))
+        XCTAssertFalse(state.entry(for: "other").expandedMilestones.contains(key))
+        state.setMilestoneExpanded(false, for: profile.project, key: key)
+        XCTAssertFalse(state.entry(for: profile.project).expandedMilestones.contains(key))
+    }
+
     func testPreviewModeCannotOpenAnUnscopedDecision() {
         var env = ["BRIDGE_PROJECT_MILESTONE_DECISION_PREVIEW": "practice", "BRIDGE_REPORTS_SECTION": "Project Overview",
                    "BRIDGE_UI_PREVIEW": "1", "BRIDGE_GOAL_REPLAY_PREVIEW": "1",

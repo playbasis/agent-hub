@@ -74,7 +74,7 @@ final class ActivityDatabase {
                     if try !isOlder(usage.observedAt, than: oldUsage?.observedAt) { try setMetadata("codex-account-usage", usage) }
                 }
                 for session in collection.sessions {
-                    staleSessionIDs.insert(session.id)
+                    let changesBeforeSession = sqlite3_total_changes64(db)
                     let stored: [ActivitySession] = try read("SELECT payload FROM activity_sessions WHERE id=?", strings: [session.id])
                     // An older CLI scan can finish after the app's newer scan.
                     // Never replay it over newer metadata, goal state, or turns
@@ -83,6 +83,9 @@ final class ActivityDatabase {
                     let incomingTurns = try reconcilePendingClaudeSubmissions(session)
                     let previousTurns: [ActivityTurn] = session.historyComplete ? try read("SELECT payload FROM activity_turns WHERE session_id=?", strings: [session.id]) : []
                     let previousByID = Dictionary(previousTurns.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
+                    // Also tracks repeated IDs in one incoming snapshot, matching
+                    // the old sequential merge without querying each stored row.
+                    var mergedByID = previousByID
                     var metadata = session
                     metadata.turns = []
                     if session.provider == .antigravity, session.source == "antigravity-summary-index/1",
@@ -98,13 +101,17 @@ final class ActivityDatabase {
                     if let prior = stored.first?.startContext {
                         metadata.startContext = session.startContext.map { prior.merging($0) } ?? prior
                     }
-                    try write("INSERT INTO activity_sessions(id,updated,payload) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET updated=excluded.updated,payload=excluded.payload", strings: [session.id], numbers: [session.updatedAt.timeIntervalSince1970], data: encoder.encode(metadata))
+                    try write("INSERT INTO activity_sessions(id,updated,payload) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET updated=excluded.updated,payload=excluded.payload WHERE activity_sessions.updated IS NOT excluded.updated OR activity_sessions.payload IS NOT excluded.payload", strings: [session.id], numbers: [session.updatedAt.timeIntervalSince1970], data: encoder.encode(metadata))
                     // A complete provider snapshot supersedes removed turns;
                     // bounded tails merge without losing previously collected history.
-                    if session.historyComplete { try write("DELETE FROM activity_turns WHERE session_id=?", strings: [session.id]) }
                     for turn in incomingTurns {
-                        let previous: [ActivityTurn] = try read("SELECT payload FROM activity_turns WHERE session_id=? AND id=?", strings: [session.id, turn.id])
-                        let prior = previous.first ?? previousByID[turn.id]
+                        let prior: ActivityTurn?
+                        if session.historyComplete {
+                            prior = mergedByID[turn.id]
+                        } else {
+                            let previous: [ActivityTurn] = try read("SELECT payload FROM activity_turns WHERE session_id=? AND id=?", strings: [session.id, turn.id])
+                            prior = previous.first
+                        }
                         var reconciled = prior?.merging(turn) ?? turn
                         if isPartialClaudeTranscript(session), let prior {
                             // A moving tail can start after the submission for
@@ -119,15 +126,29 @@ final class ActivityDatabase {
                             reconciled.startedAt = [prior.startedAt, reconciled.startedAt].compactMap { $0 }.min()
                         }
                         let time = (reconciled.completedAt ?? reconciled.startedAt ?? .distantPast).timeIntervalSince1970
-                        try write("INSERT INTO activity_turns(session_id,id,event_time,payload) VALUES(?,?,?,?) ON CONFLICT(session_id,id) DO UPDATE SET event_time=excluded.event_time,payload=excluded.payload", strings: [session.id, turn.id], numbers: [time], data: encoder.encode(reconciled))
+                        if prior == reconciled {
+                            // Preserve repair of legacy/mismatched index timestamps
+                            // without serializing an otherwise unchanged payload.
+                            try write("UPDATE activity_turns SET event_time=?3 WHERE session_id=?1 AND id=?2 AND event_time IS NOT ?3", strings: [session.id, turn.id], numbers: [time])
+                        } else {
+                            try write("INSERT INTO activity_turns(session_id,id,event_time,payload) VALUES(?,?,?,?) ON CONFLICT(session_id,id) DO UPDATE SET event_time=excluded.event_time,payload=excluded.payload WHERE activity_turns.event_time IS NOT excluded.event_time OR activity_turns.payload IS NOT excluded.payload", strings: [session.id, turn.id], numbers: [time], data: encoder.encode(reconciled))
+                        }
+                        if session.historyComplete { mergedByID[turn.id] = reconciled }
+                    }
+                    if session.historyComplete {
+                        let retainedIDs = Set(incomingTurns.map(\.id))
+                        for id in previousByID.keys where !retainedIDs.contains(id) {
+                            try write("DELETE FROM activity_turns WHERE session_id=? AND id=?", strings: [session.id, id])
+                        }
                     }
                     if let goal = session.goal {
-                        try write("INSERT INTO activity_goals(id,session_id,payload) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload", strings: [goal.id, session.id], data: encoder.encode(goal))
-                        if goal.isOpen { try write("INSERT INTO activity_goal_focus(session_id,goal_id) VALUES(?,?) ON CONFLICT(session_id) DO UPDATE SET goal_id=excluded.goal_id", strings: [session.id, goal.id]) }
+                        try write("INSERT INTO activity_goals(id,session_id,payload) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload WHERE activity_goals.payload IS NOT excluded.payload", strings: [goal.id, session.id], data: encoder.encode(goal))
+                        if goal.isOpen { try write("INSERT INTO activity_goal_focus(session_id,goal_id) VALUES(?,?) ON CONFLICT(session_id) DO UPDATE SET goal_id=excluded.goal_id WHERE activity_goal_focus.goal_id IS NOT excluded.goal_id", strings: [session.id, goal.id]) }
                         else { try write("DELETE FROM activity_goal_focus WHERE session_id=?", strings: [session.id]) }
                     } else {
                         try write("DELETE FROM activity_goal_focus WHERE session_id=?", strings: [session.id])
                     }
+                    if sqlite3_total_changes64(db) != changesBeforeSession { staleSessionIDs.insert(session.id) }
                 }
             }
             let priorRefresh: Date? = try metadata("last-refresh")
@@ -376,7 +397,7 @@ final class ActivityDatabase {
         return normalized < stored
     }
     private func setMetadata<T: Encodable>(_ key: String, _ value: T) throws {
-        try write("INSERT INTO activity_meta(key,payload) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET payload=excluded.payload", strings: [key], data: encoder.encode(value))
+        try write("INSERT INTO activity_meta(key,payload) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET payload=excluded.payload WHERE activity_meta.payload IS NOT excluded.payload", strings: [key], data: encoder.encode(value))
     }
 
     private func exec(_ sql: String) throws {

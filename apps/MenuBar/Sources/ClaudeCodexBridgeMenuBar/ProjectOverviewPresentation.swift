@@ -1,23 +1,58 @@
 import BridgeCore
 import Foundation
 
+/// Stable across overview rebuilds and ordering changes, scoped by project.
+struct ProjectOverviewMilestoneDetailKey: Hashable {
+    let title: String
+    let due: String
+    let sourcePath: String
+    let sourceLine: Int?
+
+    init(_ milestone: ProjectProfile.Milestone) {
+        title = milestone.title
+        due = milestone.due
+        sourcePath = milestone.source.path
+        sourceLine = milestone.source.line
+    }
+}
+
 /// Ephemeral, per-project controls live above the overview so leaving the page
 /// does not discard them. This is presentation state, never accounting data.
 struct ProjectOverviewPresentation {
     struct Entry: Equatable {
         var window: ProjectOverview.Window?
         var relatedExpanded = false
+        var handoverChecksExpanded = false
+        var factsExpanded = false
+        var historyExpanded = false
+        var snapshotsExpanded = false
+        var expandedMilestones: Set<ProjectOverviewMilestoneDetailKey> = []
         var expandedDecisionKeys: Set<String> = []
         var milestoneReturn: ProjectMemoryMilestoneDecisionLink.Target?
     }
 
     private static let capacity = 128
+    private final class HandoverMemory { var expanded: [String] = [] }
+    private let handovers = HandoverMemory()
     private var entries: [String: Entry] = [:]
     private var order: [String] = []
 
     init() {}
 
-    func entry(for project: String) -> Entry { entries[project] ?? Entry() }
+    func entry(for project: String) -> Entry {
+        var value = entries[project] ?? Entry()
+        value.handoverChecksExpanded = handovers.expanded.contains(project)
+        return value
+    }
+
+    func setHandoverChecksExpanded(_ expanded: Bool, for project: String) {
+        guard !project.isEmpty else { return }
+        handovers.expanded.removeAll { $0 == project }
+        if expanded {
+            handovers.expanded.append(project)
+            if handovers.expanded.count > Self.capacity { handovers.expanded.removeFirst() }
+        }
+    }
 
     mutating func setWindow(_ window: ProjectOverview.Window, for project: String) {
         update(project) { $0.window = window }
@@ -32,6 +67,25 @@ struct ProjectOverviewPresentation {
 
     mutating func setRelatedExpanded(_ expanded: Bool, for project: String) {
         update(project) { $0.relatedExpanded = expanded }
+    }
+
+    mutating func setFactsExpanded(_ expanded: Bool, for project: String) {
+        update(project) { $0.factsExpanded = expanded }
+    }
+
+    mutating func setHistoryExpanded(_ expanded: Bool, for project: String) {
+        update(project) { $0.historyExpanded = expanded }
+    }
+
+    mutating func setSnapshotsExpanded(_ expanded: Bool, for project: String) {
+        update(project) { $0.snapshotsExpanded = expanded }
+    }
+
+    mutating func setMilestoneExpanded(_ expanded: Bool, for project: String, key: ProjectOverviewMilestoneDetailKey) {
+        update(project) {
+            if expanded, $0.expandedMilestones.count < 256 { $0.expandedMilestones.insert(key) }
+            else if !expanded { $0.expandedMilestones.remove(key) }
+        }
     }
 
     func evidenceExpanded(project: String, decisionKey: String) -> Bool {

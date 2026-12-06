@@ -41,4 +41,20 @@ final class ProjectOverviewPresentationTests: XCTestCase {
         XCTAssertNil(state.entry(for: "/0").window)
         XCTAssertEqual(state.entry(for: "/128").window, .today)
     }
+
+    func testDeferredDetailsPreservePerProjectChoiceAcrossRefresh() {
+        var state = ProjectOverviewPresentation()
+        state.setFactsExpanded(true, for: "/a")
+        state.setHistoryExpanded(true, for: "/a")
+        state.setSnapshotsExpanded(true, for: "/a")
+        state.resolveDefault(hasSavedBrief: true, for: "/a")
+        XCTAssertTrue(state.entry(for: "/a").factsExpanded)
+        XCTAssertTrue(state.entry(for: "/a").historyExpanded)
+        XCTAssertTrue(state.entry(for: "/a").snapshotsExpanded)
+        XCTAssertFalse(state.entry(for: "/b").factsExpanded)
+        XCTAssertFalse(state.entry(for: "/b").historyExpanded)
+        XCTAssertFalse(state.entry(for: "/b").snapshotsExpanded)
+        state.setFactsExpanded(false, for: "/a")
+        XCTAssertTrue(state.entry(for: "/a").historyExpanded)
+    }
 }

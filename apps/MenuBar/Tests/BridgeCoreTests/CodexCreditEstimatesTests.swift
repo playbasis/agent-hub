@@ -79,6 +79,16 @@ final class CodexCreditEstimatesTests: XCTestCase {
         XCTAssertFalse(noReasoning.total.isPartial, "A missing reasoning subset is not a missing billed component")
     }
 
+    func testContextAssociatedModelKeepsEstimateWithoutClaimingEventIdentity() throws {
+        var context = step("context")
+        context.evidence = "codex-usage-context-model/1"
+        let accounting = report([session("s", turns: [turn("t", steps: [context])])])
+        let receipt = try XCTUnwrap(accounting.receipts.first { $0.kind == .modelStep })
+        XCTAssertEqual(receipt.model, "gpt-6.1-sol")
+        XCTAssertEqual(receipt.evidence, "codex-usage-context-model/1")
+        XCTAssertEqual(CodexCreditEstimates.build(report: accounting).total.estimatedCredits, 65.5)
+    }
+
     func testCacheWritesHaveNoIndependentCodexCharge() {
         let base = estimate(step("s"))
         let writes = estimate(step("s", usage: usage(writes: 50_000)))

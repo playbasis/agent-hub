@@ -11,15 +11,15 @@ final class TokenHistoryTests: XCTestCase {
         calendar.startOfDay(for: calendar.date(byAdding: .day, value: -offset, to: now)!).addingTimeInterval(hour * 3_600)
     }
 
-    private func session(_ provider: AgentName, model: String, daysAgo: Int, tokens: Int?, id: String) -> ActivitySession {
+    private func session(_ provider: AgentName, model: String?, daysAgo: Int, tokens: Int?, id: String) -> ActivitySession {
         let at = day(daysAgo)
         let usage = TokenUsage(input: tokens, output: 0, total: tokens, provenance: .providerReported)
-        let step = ActivityModelStep(id: "\(id)-s", timestamp: at, model: model, usage: usage)
+        let step = ActivityModelStep(id: "\(id)-s", timestamp: at, model: model, usage: usage, evidence: "codex-usage-event-model/1")
         let turn = ActivityTurn(id: "\(id)-t", startedAt: at.addingTimeInterval(-60), completedAt: at.addingTimeInterval(60), durationSeconds: 120,
                                 status: "completed", model: model, usage: usage, modelSteps: [step], modelStepsComplete: true)
         return ActivitySession(id: "\(provider.rawValue):\(id)", provider: provider, nativeID: id, title: id, projectPath: "/work/app",
                                createdAt: at.addingTimeInterval(-60), updatedAt: at.addingTimeInterval(60), observedAt: now,
-                               runtimeState: "idle", models: [model], turns: [turn], source: "test")
+                               runtimeState: "idle", models: model.map { [$0] } ?? [], turns: [turn], source: "test")
     }
 
     private func overview(_ sessions: [ActivitySession]) -> ActivityOverview { ActivityOverview(generatedAt: now, sessions: sessions) }
@@ -55,7 +55,14 @@ final class TokenHistoryTests: XCTestCase {
         var maximum = series.points[i].usage
         maximum.tokensKnown = .max
         series.points[i].byProvider["claude"] = maximum
-        XCTAssertNil(TokenHistory.build(series: series, models: [], sourcesPartial: false, now: now, timeZone: utc))
+        XCTAssertNil(TokenHistory.build(series: series, sourcesPartial: false, now: now, timeZone: utc))
+    }
+
+    func testDuplicateDayBucketsFailClosed() throws {
+        let view = overview([session(.codex, model: "fixture", daysAgo: 1, tokens: 17, id: "a")])
+        var series = ActivityAccounting.build(overview: view, from: nil, to: now).series(granularity: .day, timeZone: utc)
+        series.points.append(try XCTUnwrap(series.points.first))
+        XCTAssertNil(TokenHistory.build(series: series, sourcesPartial: false, now: now, timeZone: utc))
     }
 
     func testProvidersAreRankedWithSharesAndTheirTopModel() throws {
@@ -109,7 +116,7 @@ final class TokenHistoryTests: XCTestCase {
         let late = session(.codex, model: "gpt-6.1-sol", daysAgo: 3, tokens: 700, id: "late")
         var moved = late
         let shifted = day(3, hour: 18)
-        moved.turns[0].modelSteps = [ActivityModelStep(id: "late-s", timestamp: shifted, model: "gpt-6.1-sol", usage: TokenUsage(input: 700, output: 0, total: 700, provenance: .providerReported))]
+        moved.turns[0].modelSteps = [ActivityModelStep(id: "late-s", timestamp: shifted, model: "gpt-6.1-sol", usage: TokenUsage(input: 700, output: 0, total: 700, provenance: .providerReported), evidence: "codex-usage-event-model/1")]
         let bangkok = TimeZone(identifier: "Asia/Bangkok")!
         let inUTC = try XCTUnwrap(TokenHistory.build(overview: overview([moved]), now: now, timeZone: utc))
         let inBangkok = try XCTUnwrap(TokenHistory.build(overview: overview([moved]), now: now, timeZone: bangkok))
@@ -151,6 +158,8 @@ final class TokenHistoryTests: XCTestCase {
         XCTAssertNil(azure.agent)
         XCTAssertEqual(history.firstDay, calendar.startOfDay(for: day(30)), "The line starts at the earliest imported day")
         XCTAssertEqual(history.cumulative().last?.total, 3_500)
+        XCTAssertEqual(history.modelTotals.first { $0.providerID == azure.id }?.tokens, 3_000)
+        XCTAssertNil(history.modelTotals.first { $0.providerID == azure.id }?.modelID)
     }
 
     /// Claude Code and Codex are recorded here too. Adding an archive on top
@@ -170,12 +179,87 @@ final class TokenHistoryTests: XCTestCase {
         XCTAssertEqual(claude.tokens, 1_650)
         XCTAssertEqual(claude.importedTokens, 650)
         XCTAssertEqual(claude.recordedTokens, 1_000)
+        XCTAssertEqual(try XCTUnwrap(claude.topModelShare), 1_000.0 / 1_650.0, accuracy: 1e-9)
+        XCTAssertEqual(history.unclassifiedTokens, 650)
         XCTAssertEqual(history.firstDay, calendar.startOfDay(for: day(6)), "The archive extends the line back")
         // A larger imported number on the shared day adds only the difference.
         let bigger = importFile([("claude", "Claude Code · earlier history", [isoDay(5): 1_800])])
         let topped = try XCTUnwrap(TokenHistory.build(overview: overview([recorded]), now: now, timeZone: utc, imported: bigger))
         XCTAssertEqual(topped.total, 1_800)
         XCTAssertEqual(topped.importedTokens, 800)
+        XCTAssertEqual(topped.unclassifiedTokens, 1_800, "Don't borrow model labels from a lower overlapping native count")
+        XCTAssertNil(topped.providers[0].topModel)
+        XCTAssertEqual(topped.modelTotals.map(\.tokens), [1_800])
+    }
+
+    func testAntigravityVariantLabelsReconcileAndDoNotCrossHarnesses() throws {
+        let snapshots = overview([
+            session(.antigravity, model: "gemini-4-neon-high", daysAgo: 2, tokens: 35, id: "high"),
+            session(.antigravity, model: "gemini-4-neon-xhigh", daysAgo: 1, tokens: 15, id: "extra"),
+            session(.codex, model: "gemini-4-neon-high", daysAgo: 1, tokens: 5, id: "other"),
+            session(.codex, model: "gpt-6.1-sol", daysAgo: 1, tokens: 7, id: "sol-old"),
+            session(.codex, model: "gpt-6.2-sol", daysAgo: 1, tokens: 3, id: "sol-new"),
+        ])
+        let history = try XCTUnwrap(TokenHistory.build(overview: snapshots, now: now, timeZone: utc))
+        let google = try XCTUnwrap(history.modelTotals.first { $0.providerID == "antigravity" })
+        XCTAssertEqual(google.modelID, "gemini-4-neon")
+        XCTAssertEqual(google.rawModelIDs, ["gemini-4-neon-high", "gemini-4-neon-xhigh"])
+        XCTAssertEqual(google.tokens, 50)
+        XCTAssertEqual(history.total, 65)
+        XCTAssertEqual(history.total, history.modelTotals.reduce(0) { $0 + $1.tokens })
+        XCTAssertEqual(history.total, history.cumulative().last?.total)
+        XCTAssertEqual(history.modelTotals.filter { $0.providerID == "codex" }.count, 3)
+        let report = ActivityAccounting.build(overview: snapshots, from: nil, to: now)
+        XCTAssertEqual(report.modelRows.first { $0.provider == .antigravity }?.name, "gemini-4-neon")
+        XCTAssertEqual(report.modelRows.first { $0.provider == .antigravity }?.requests, 2)
+        XCTAssertEqual(Set(report.receipts.filter { $0.provider == .antigravity }.compactMap(\.model)),
+                       ["gemini-4-neon-high", "gemini-4-neon-xhigh"], "Canonical source receipts retain exact IDs")
+
+        let imported = importFile([("antigravity", "Archive", [isoDay(2): 40])])
+        let merged = try XCTUnwrap(TokenHistory.build(overview: snapshots, now: now, timeZone: utc, imported: imported))
+        XCTAssertEqual(merged.total, 70)
+        XCTAssertEqual(merged.unclassifiedTokens, 40)
+        XCTAssertEqual(merged.providers.filter { $0.agent == .antigravity }.map(\.tokens), [55])
+    }
+
+    func testOutputOnlyAntigravityDoesNotBecomeACumulativeTotal() throws {
+        var google = session(.antigravity, model: "gemini-4-hydrogen-high", daysAgo: 1, tokens: nil, id: "google")
+        google.turns[0].modelSteps?[0].usage.output = 90
+        let codex = session(.codex, model: "gpt-6.2-astra", daysAgo: 1, tokens: 17, id: "codex")
+        let history = try XCTUnwrap(TokenHistory.build(overview: overview([google, codex]), now: now, timeZone: utc))
+        XCTAssertEqual(history.total, 17)
+        XCTAssertTrue(history.hasAntigravityWithoutTotals)
+        XCTAssertFalse(history.modelTotals.contains { $0.providerID == "antigravity" })
+    }
+
+    func testMixedAntigravityTotalsKeepUnmeasuredActivityVisible() throws {
+        let measured = session(.antigravity, model: "gemini-4-neon-high", daysAgo: 2, tokens: 35, id: "measured")
+        var outputOnly = session(.antigravity, model: "gemini-4-hydrogen-high", daysAgo: 1, tokens: nil, id: "output-only")
+        outputOnly.turns[0].modelSteps?[0].usage.output = 90
+        let history = try XCTUnwrap(TokenHistory.build(overview: overview([measured, outputOnly]), now: now, timeZone: utc))
+        XCTAssertEqual(history.total, 35, "Output alone is not a total.")
+        XCTAssertEqual(history.modelTotals.reduce(0) { $0 + $1.tokens }, 35)
+        XCTAssertTrue(history.hasAntigravityWithoutTotals)
+        XCTAssertTrue(history.isPartial)
+    }
+
+    func testCodexContextAndLegacyModelStayUnclassifiedWithoutChangingTotals() throws {
+        var context = session(.codex, model: "context-a", daysAgo: 3, tokens: 10, id: "context")
+        context.turns[0].modelSteps?[0].evidence = "codex-usage-context-model/1"
+        let event = session(.codex, model: "event-b", daysAgo: 2, tokens: 20, id: "event")
+        var legacy = session(.codex, model: "old-model", daysAgo: 1, tokens: 30, id: "legacy")
+        legacy.turns[0].modelSteps?[0].evidence = "codex-usage-advance/1"
+        let absent = session(.codex, model: nil, daysAgo: 1, tokens: 40, id: "absent")
+        let snapshot = overview([context, event, legacy, absent])
+        let report = ActivityAccounting.build(overview: snapshot, from: nil, to: now.addingTimeInterval(0.001))
+        XCTAssertEqual(report.totals.tokensKnown, 100)
+        XCTAssertEqual(report.modelRows.first { $0.name == "context-a" }?.tokens, 10)
+        XCTAssertEqual(report.modelRows.first { $0.name == "old-model" }?.tokens, 30)
+        let history = try XCTUnwrap(TokenHistory.build(overview: snapshot, now: now, timeZone: utc))
+        XCTAssertEqual(history.total, 100)
+        XCTAssertEqual(history.unclassifiedTokens, 80)
+        XCTAssertEqual(history.modelTotals.first { $0.modelID == "event-b" }?.tokens, 20)
+        XCTAssertFalse(history.modelTotals.contains { $0.modelID == "context-a" || $0.modelID == "old-model" })
     }
 
     func testAnImportedLabelNeverCollidesWithARecordedProviderName() throws {

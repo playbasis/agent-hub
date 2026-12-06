@@ -43,7 +43,7 @@ enum ProjectOverviewDatedReplay {
                   (profile.sessionAliases ?? []).isEmpty, (profile.recurringRuns ?? []).isEmpty,
                   (profile.transcriptApprovals ?? []).isEmpty, (profile.documentApprovals ?? []).isEmpty,
                   (profile.reviewedDecisionChanges ?? []).isEmpty, (profile.decisionAcceptance ?? []).isEmpty,
-                  (profile.milestoneEvidenceLinks ?? []).isEmpty, profile.showcase == nil,
+                  (profile.milestoneEvidenceLinks ?? []).isEmpty, profile.showcase == nil, profile.handover == nil,
                   profile.memoryRegisterPath == manifest.register?.path,
                   profile.timeZone.flatMap(TimeZone.init(identifier:)) != nil,
                   profile.production.allSatisfy({ known($0.source) && observed($0.observedAt) }),

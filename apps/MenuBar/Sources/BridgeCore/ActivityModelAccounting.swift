@@ -189,9 +189,15 @@ public enum ActivityModelAccounting {
             case .unmeasured: date = receipt.intervalEnd ?? receipt.intervalStart
             case .unplacedNativeUsage: date = nil
             }
-            let identity = Key(provider: receipt.provider, model: normalized(receipt.model))
+            let identity = Key(provider: receipt.provider,
+                               model: RecordedModelIdentity.accountingModel(receipt.model, provider: receipt.provider))
+            // The Antigravity adapter's effort evidence is in known variant
+            // IDs. Older observations guessed arbitrary suffixes; don't
+            // promote that legacy value to a reported effort.
+            let effort = receipt.provider == .antigravity && receipt.evidence == "antigravity-planner-response/1"
+                ? RecordedModelIdentity.antigravityEffort(receipt.model) : receipt.effort
             buckets[identity, default: Bucket()].add(owner: owner, date: date, usage: hasUsage ? receipt.usage : nil,
-                effort: receipt.effort, observed: observed, unmeasured: unmeasured,
+                effort: effort, observed: observed, unmeasured: unmeasured,
                 partial: receipt.countIsPartial, usagePartial: receipt.usageIsPartial == true)
             if receipt.kind == .unplacedNativeUsage {
                 buckets[identity, default: Bucket()].unallocatedIDs.insert(native)
@@ -380,6 +386,9 @@ public enum ActivityModelAccounting {
         }
         for (identity, owner) in owners where selected.contains(owner.session) {
             guard let step = canonical[identity], inWindow(step.timestamp) else { continue }
+            // The model is the association recorded alongside an observed
+            // step, not necessarily an independently resolved execution ID.
+            // The evidence marker retains that distinction for consumers.
             record(Key(provider: identity.provider, model: normalized(step.model)), owner: owner, date: step.timestamp,
                 usage: step.usage, effort: step.effort, unmeasured: false,
                 partial: owner.partial || step.usageIsPartial == true,

@@ -282,7 +282,10 @@ struct OverviewAnswers<Controls: View>: View {
     private var milestone: some View {
         let upcoming = overview.watchlist.filter { $0.daysLeft >= 0 }
         let next = upcoming.first ?? overview.watchlist.first
-        let color: Color? = next.map { $0.daysLeft < 0 ? BridgeTheme.danger : $0.daysLeft <= 2 ? BridgeTheme.warning : BridgeTheme.textTertiary }
+        let color: Color? = next.map {
+            if $0.isPlanningTarget { return BridgeTheme.textTertiary }
+            return $0.daysLeft < 0 ? BridgeTheme.danger : $0.daysLeft <= 2 ? BridgeTheme.warning : BridgeTheme.textTertiary
+        }
         return AnswerCell(question: "What’s due next", anchor: .milestones, jump: jump, status: color) {
             if let next {
                 answer(next.milestone.title)

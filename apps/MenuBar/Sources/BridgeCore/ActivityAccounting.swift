@@ -587,7 +587,42 @@ public enum ActivityAccounting {
         return (try? BridgeJSON.compactEncoder.encode(evidence)).map(TraceCrypto.digest) ?? ""
     }
 
-    private static func series(_ report: Report, granularity: ActivityAnalytics.Granularity, timeZone: TimeZone) -> Series {
+    /// Internal chart detail projected from the same dated receipts as the
+    /// provider lines. No provider or model is inferred for archive amounts.
+    struct DatedModelTokens: Sendable {
+        var day: Date
+        var provider: AgentName
+        var modelID: String
+        var rawModelIDs: [String]
+        var tokens: Int
+    }
+
+    static func tokenHistorySeries(_ report: Report, timeZone: TimeZone) -> (series: Series, models: [DatedModelTokens]) {
+        var evidence: [DatedModelTokens] = []
+        let series = Self.series(report, granularity: .day, timeZone: timeZone) { day, receipts in
+            var grouped: [ActivityModelAccounting.Key: (amounts: [Int?], raw: Set<String>)] = [:]
+            for receipt in receipts where contributesUsage(receipt) && receipt.usage.hasAuthoritativeProvenance {
+                // Codex legacy and turn-context associations remain available
+                // to Models and estimates, but aren't event-level evidence.
+                if receipt.provider == .codex && receipt.evidence != "codex-usage-event-model/1" { continue }
+                guard let amount = nonnegative(receipt.usage.total), amount > 0,
+                      let raw = ActivityModelAccounting.normalized(receipt.model),
+                      let modelID = RecordedModelIdentity.accountingModel(raw, provider: receipt.provider) else { continue }
+                let key = ActivityModelAccounting.Key(provider: receipt.provider, model: modelID)
+                grouped[key, default: ([], [])].amounts.append(amount)
+                grouped[key, default: ([], [])].raw.insert(raw)
+            }
+            for (key, value) in grouped {
+                guard let modelID = key.model, let tokens = knownTotal(value.amounts).value else { continue }
+                evidence.append(DatedModelTokens(day: day, provider: key.provider, modelID: modelID,
+                                                rawModelIDs: value.raw.sorted(), tokens: tokens))
+            }
+        }
+        return (series, evidence)
+    }
+
+    private static func series(_ report: Report, granularity: ActivityAnalytics.Granularity, timeZone: TimeZone,
+                               datedReceipts: ((Date, [ActivityAccountingReceipt]) -> Void)? = nil) -> Series {
         var calendar = Calendar(identifier: .gregorian); calendar.timeZone = timeZone
         let component: Calendar.Component = granularity == .hour ? .hour : .day
         let candidates = report.receipts.flatMap { [$0.timestamp, $0.intervalStart].compactMap { $0 } }
@@ -612,6 +647,7 @@ public enum ActivityAccounting {
             if let bucket = bucketIndex(receipt, in: windows) { assigned[bucket].append(receipt) } else { unallocated.append(receipt) }
         }
         let points = bounds.enumerated().map { index, bound -> Point in
+            datedReceipts?(bound.0, assigned[index])
             let native = report.nativeObservations.filter { item in
                 item.timestamp.map { $0 >= bound.1 && $0 < bound.2 } == true || overlaps(item, from: bound.1, to: bound.2)
             }
@@ -699,8 +735,12 @@ public enum ActivityAccounting {
         return result
     }
 
+    private static func contributesUsage(_ receipt: ActivityAccountingReceipt) -> Bool {
+        receipt.includedInTotals && (receipt.kind == .modelStep || receipt.kind == .nativeUsageRemainder)
+    }
+
     private static func usageTotals(_ receipts: [ActivityAccountingReceipt]) -> UsageTotals {
-        let records = receipts.filter { $0.includedInTotals && ($0.kind == .modelStep || $0.kind == .nativeUsageRemainder) }
+        let records = receipts.filter(contributesUsage)
         func authoritative(_ receipt: ActivityAccountingReceipt) -> Bool { receipt.usage.hasAuthoritativeProvenance }
         let tokenValues = records.map { authoritative($0) ? nonnegative($0.usage.total) : nil }
         let outputValues = records.map { authoritative($0) ? nonnegative($0.usage.output) : nil }

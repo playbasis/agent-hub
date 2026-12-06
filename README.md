@@ -16,6 +16,22 @@ See the [changelog](CHANGELOG.md) for the latest source changes and limits.
 
 ### New in this checkpoint
 
+- **Lighter project refreshes:** Projects can display a private startup
+  summary before full activity is requested. Older facts and milestone
+  details expand on demand; a newer poll isn't itself new agent work.
+
+- **Operating handover:** A project can show its conditional handover date,
+  the difference between hosted and local evidence, and the checks still
+  needed for sign-off. **Read handover** opens the pinned local document
+  without leaving the Overview. An optional resumption record carries the
+  issuer, scope, expiry, and pinned procedure into a user-copied handoff.
+  It neither grants access nor sends instructions to another harness.
+  Try the [fictional example](docs/PROJECT-MEMORY-ACCEPTANCE.md).
+
+- **Token History by model:** Inspect the dated evidence behind each
+  provider total, including the unclassified share. See the
+  [history import rules](docs/TOKEN-HISTORY-IMPORT.md) for overlapping days.
+
 - **Project Memory:** Open **Projects → Overview** to see the last recorded
   deployment, decisions that need rechecking, and the evidence behind them.
   Dated replays let you inspect a past checkpoint without confusing it with

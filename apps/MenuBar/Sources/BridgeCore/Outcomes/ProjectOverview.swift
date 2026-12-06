@@ -303,6 +303,7 @@ public struct ProjectProfile: Codable, Sendable, Equatable {
     public var searchBrowserHandoff: SearchSource? = nil
     public var searchAPISmoke: SearchSource? = nil
     public var partnerImportEvidence: PartnerImportConfiguration? = nil
+    public var handover: ProjectHandover? = nil
 
     /// Optional presentation for a project worth showing: a tagline, a cover
     /// image, a few gallery stills and headline numbers. Every number names
@@ -345,7 +346,7 @@ public struct ProjectProfile: Codable, Sendable, Equatable {
     public var zone: TimeZone { timeZone.flatMap(TimeZone.init(identifier:)) ?? .current }
 
     public enum Problem: Error, Equatable, LocalizedError {
-        case schema(String), relativePath(String), date(String), showcase, editorialCount, historyAlias, sessionAlias, transcriptApproval, documentApproval, recurringRuns, reviewedDecisionChanges, decisionAcceptance, milestoneEvidenceLinks, costContext, practiceReadback, searchSource
+        case schema(String), relativePath(String), date(String), showcase, editorialCount, historyAlias, sessionAlias, transcriptApproval, documentApproval, recurringRuns, reviewedDecisionChanges, decisionAcceptance, milestoneEvidenceLinks, costContext, practiceReadback, searchSource, handover
         public var errorDescription: String? {
             switch self {
             case .schema(let value): return "Unsupported profile schema “\(value)”; expected \(ProjectProfile.schemaName)."
@@ -364,6 +365,7 @@ public struct ProjectProfile: Codable, Sendable, Equatable {
             case .costContext: return "A cost context entry is incomplete or has an invalid amount."
             case .practiceReadback: return "The Practice readback needs an absolute JSON path and a saved SHA-256 digest."
             case .searchSource: return "A Search source needs an absolute JSON path, saved SHA-256, and an explicit project and environment scope."
+            case .handover: return "The operating handover needs dates, a pinned text document within the project and bounded evidence and open checks."
             }
         }
     }
@@ -384,6 +386,7 @@ public struct ProjectProfile: Codable, Sendable, Equatable {
         paths += [searchBrowserHandoff, searchAPISmoke].compactMap { $0?.path }
         paths += showcase?.paths ?? []
         if let showcase, !showcase.isValid { throw Problem.showcase }
+        if let handover, !handover.isValid(project: project, zone: zone) { throw Problem.handover }
         if let bad = paths.first(where: { !$0.hasPrefix("/") }) { throw Problem.relativePath(bad) }
         if (historyAliases ?? []).contains(where: { $0.workstream.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
             throw Problem.historyAlias
@@ -514,6 +517,8 @@ public struct ProjectOverview: Sendable, Equatable {
         public var daysLeft: Int
         public var evidence: Evidence
         public var dueText: String
+        /// Dates tied to the handover are planning targets even after they pass.
+        public var isPlanningTarget = false
     }
 
     public struct RiskRow: Sendable, Equatable {
@@ -562,6 +567,7 @@ public struct ProjectOverview: Sendable, Equatable {
     public var zone: TimeZone = .current
     public var editorial: [EditorialRow] = []
     public var costs: [CostRow] = []
+    public var handover: Handover? = nil
 
     /// What was observed in [start, builtAt]: releases, facts, events and risks
     /// by their own dates. Later evidence shows up as a change; nothing earlier is rewritten.
@@ -642,11 +648,19 @@ public struct ProjectOverview: Sendable, Equatable {
         }
         var calendar = Calendar(identifier: .gregorian); calendar.timeZone = zone
         let today = calendar.startOfDay(for: now)
+        let plan = profile.handover.flatMap { $0.isValid(project: profile.project, zone: zone) ? $0 : nil }
         let watchlist = (profile.milestones ?? []).compactMap { milestone -> MilestoneRow? in
             guard let due = ProjectProfile.date(milestone.due, in: zone) else { return nil }
             let days = calendar.dateComponents([.day], from: today, to: calendar.startOfDay(for: due)).day ?? 0
-            let text = days == 0 ? "Due today" : days == 1 ? "Due tomorrow" : days > 1 ? "In \(days) days" : "\(-days) day\(days == -1 ? "" : "s") overdue"
-            return MilestoneRow(milestone: milestone, due: due, daysLeft: days, evidence: evidence(milestone.source, milestone.due), dueText: text)
+            let planning = plan?.documentPath == milestone.source.path
+            let text: String
+            if planning {
+                text = days < 0 ? "Target passed · not confirmed" : days == 0 ? "Target today" : days == 1 ? "Target tomorrow" : "Target in \(days) days"
+            } else {
+                text = days == 0 ? "Due today" : days == 1 ? "Due tomorrow" : days > 1 ? "In \(days) days" : "\(-days) day\(days == -1 ? "" : "s") overdue"
+            }
+            return MilestoneRow(milestone: milestone, due: due, daysLeft: days, evidence: evidence(milestone.source, milestone.due),
+                                dueText: text, isPlanningTarget: planning)
         }.sorted { $0.due < $1.due }
         let facts = (profile.facts ?? []).map { FactRow(fact: $0, evidence: evidence($0.source, $0.observedAt)) }
             .sorted { $0.evidence.observed > $1.evidence.observed }
@@ -664,8 +678,14 @@ public struct ProjectOverview: Sendable, Equatable {
         let costs = (profile.costContext ?? []).map {
             CostRow(cost: $0, evidence: evidence($0.source, $0.observedAt))
         }
+        let handover = plan.flatMap { plan in
+            plan.date(in: zone).map {
+                Handover(plan: plan, target: $0, today: today, now: now, documentState: fileState(plan.documentPath),
+                         facts: facts, milestones: watchlist)
+            }
+        }
         return ProjectOverview(name: profile.name, production: production, facts: facts, development: development, watchlist: watchlist,
-                               risks: risks, productionMigration: productionMigration, builtAt: now, stages: stages, timeline: timeline, zone: zone, editorial: editorial, costs: costs)
+                               risks: risks, productionMigration: productionMigration, builtAt: now, stages: stages, timeline: timeline, zone: zone, editorial: editorial, costs: costs, handover: handover)
     }
 
     public static func fileState(_ path: String) -> SourceState {
@@ -804,6 +824,22 @@ extension ProjectOverview {
             return note
         }
         var lines = ["# \(name) — overview", ""]
+        if let handover {
+            lines += ["## Operating handover (conditional plan, not a release date)",
+                      "- Target: \(handover.plan.targetDate)" + (handover.targetDatePassed ? " · target passed, not confirmed" : ""),
+                      "- Recorded \(handover.plan.recordedAt): \(handover.plan.summary)",
+                      "- Handover document: \(URL(fileURLWithPath: handover.plan.documentPath).lastPathComponent)" +
+                        (handover.documentState == .missing ? " · SOURCE MISSING" : "")]
+            for proof in handover.proofs {
+                let scope = proof.reference.scope == .hosted ? "Hosted observation" : "Local proof"
+                lines.append("- \(scope) · \(proof.state.rawValue): \(proof.reference.factTitle)" +
+                    (proof.fact.map { " (\(cite($0.evidence)))" } ?? ""))
+            }
+            for gate in handover.plan.openGates {
+                lines.append("- Open · \(gate.title) (\(gate.owner)): \(gate.nextProof)")
+            }
+            lines.append("")
+        }
         lines.append("## In production (last recorded deployments and checks; not a live health check)")
         if production.isEmpty { lines.append("- Nothing recorded as deployed.") }
         for card in production {

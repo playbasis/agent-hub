@@ -31,14 +31,26 @@ final class CodexModelStepReaderTests: XCTestCase {
         try line("event_msg", ["type": "task_complete", "turn_id": id], at: seconds)
     }
 
-    private func usage(_ total: Int, last: Int = 10, at seconds: Double? = 10, cached: Int = 0, lastCached: Int = 0) throws -> String {
+    private func usage(_ total: Int, last: Int = 10, at seconds: Double? = 10, cached: Int = 0, lastCached: Int = 0, eventModel: String? = nil) throws -> String {
         func fields(_ input: Int, _ cache: Int) -> [String: Int] {
             ["input_tokens": input, "output_tokens": 0, "cached_input_tokens": cache,
              "cache_write_input_tokens": 0, "reasoning_output_tokens": 0, "total_tokens": input]
         }
-        return try line("event_msg", ["type": "token_count", "info": [
+        var payload: [String: Any] = ["type": "token_count", "info": [
             "total_token_usage": fields(total, cached), "last_token_usage": fields(last, lastCached),
-        ]], at: seconds)
+        ]]
+        if let eventModel { payload["model"] = eventModel }
+        return try line("event_msg", payload, at: seconds)
+    }
+
+    func testUsageEventModelIsDistinguishedFromTurnContext() throws {
+        let file = try write([start("t"), context("t", model: "context-a"), usage(10),
+                              usage(20, eventModel: "event-b"), finish("t")])
+        let turn = try XCTUnwrap(read(.init(), file).turns["t"])
+        XCTAssertEqual(turn.model, "context-a")
+        XCTAssertEqual(turn.modelSteps.map(\.model), ["context-a", "event-b"])
+        XCTAssertEqual(turn.modelSteps.map(\.evidence), ["codex-usage-context-model/1", "codex-usage-event-model/1"])
+        XCTAssertEqual(ActivityMetrics.knownTotal(turn.modelSteps.map(\.usage.total)), 20)
     }
 
     private func write(_ lines: [String], name: String = "rollout.jsonl") throws -> URL {

@@ -11,7 +11,7 @@ final class ActivityAccountingTests: XCTestCase {
                    provenance: total == nil ? .unavailable : .providerReported)
     }
     private func step(_ id: String, at seconds: Double, model: String = "gpt-6-astra", total: Int? = 10) -> ActivityModelStep {
-        ActivityModelStep(id: id, timestamp: date(seconds), model: model, usage: usage(total), usageIsPartial: false)
+        ActivityModelStep(id: id, timestamp: date(seconds), model: model, usage: usage(total), evidence: "codex-usage-event-model/1", usageIsPartial: false)
     }
     private func turn(_ id: String, start: Double, end: Double?, steps: [ActivityModelStep]?, total: Int? = nil) -> ActivityTurn {
         ActivityTurn(id: id, startedAt: date(start), completedAt: end.map(date), status: end == nil ? "running" : "completed",

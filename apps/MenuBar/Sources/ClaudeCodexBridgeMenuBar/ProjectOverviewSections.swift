@@ -279,7 +279,7 @@ struct HowWeGotHereSection: View {
     /// Newest events shown before "Show all"; nil shows every event.
     var visible: Int? = nil
     var includesNearbyActivity = true
-    @State private var showsAll = false
+    @Binding var showsAll: Bool
 
     var body: some View {
         let newestFirst = Array(overview.timeline.reversed())
@@ -291,7 +291,7 @@ struct HowWeGotHereSection: View {
                     strip(range: range).frame(height: 78)
                     legend
                 }
-                VStack(alignment: .leading, spacing: 0) {
+                LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(newestFirst.prefix(shown).enumerated()), id: \.offset) { index, row in
                         eventRow(row, isLast: index == shown - 1)
                     }

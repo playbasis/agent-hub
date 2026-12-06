@@ -2,6 +2,37 @@ import BridgeCore
 import Darwin
 import Foundation
 
+/// Navigation hints only. This is deliberately not an ActivityOverview:
+/// it must never be used for accounting, session detail, or completeness.
+struct ActivityStartupSummary: Codable, Equatable, Sendable {
+    struct Project: Codable, Equatable, Sendable {
+        var path: String
+        var latestTitle: String
+        var latestAt: Date
+    }
+    var generatedAt: Date
+    var projects: [Project]
+
+    static func make(from overview: ActivityOverview) -> Self {
+        var latest: [String: ActivitySession] = [:]
+        for session in overview.sessions {
+            guard let path = session.projectPath, !path.isEmpty else { continue }
+            if let previous = latest[path], previous.updatedAt >= session.updatedAt { continue }
+            latest[path] = session
+        }
+        var projects: [Project] = []
+        projects.reserveCapacity(latest.count)
+        for (path, session) in latest {
+            projects.append(Project(path: path, latestTitle: session.title, latestAt: session.updatedAt))
+        }
+        projects.sort { left, right in
+            if left.latestAt == right.latestAt { return left.path < right.path }
+            return left.latestAt > right.latestAt
+        }
+        return Self(generatedAt: overview.generatedAt, projects: Array(projects.prefix(200)))
+    }
+}
+
 /// The last activity snapshot the Hub showed, kept on this Mac so the next
 /// launch can paint real numbers immediately instead of empty pages while the
 /// runtime starts and re-reads every session. The runtime's own snapshot
@@ -26,6 +57,50 @@ final class ActivitySnapshotCache: @unchecked Sendable {
     private var writerScheduled = false
     /// Accessed only on queue. Failed or throttled writes never advance it.
     private var lastSuccessfulWrite: Date = .distantPast
+
+    private var summaryCache: ActivitySnapshotCache {
+        ActivitySnapshotCache(url: url.deletingPathExtension().appendingPathExtension("summary.json"), maximumFileBytes: 512 * 1_024)
+    }
+
+    func loadSummary(now: Date = Date()) async -> ActivityStartupSummary? {
+        let cache = summaryCache
+        return await withCheckedContinuation { continuation in
+            queue.async {
+                guard let data = cache.readStoredData(),
+                      let summary = try? BridgeJSON.decoder.decode(ActivityStartupSummary.self, from: data),
+                      Self.isValidSnapshotDate(summary.generatedAt, now: now, maximumFutureSkew: self.maximumFutureSkew),
+                      summary.projects.count <= 200 else { continuation.resume(returning: nil); return }
+                continuation.resume(returning: summary)
+            }
+        }
+    }
+
+    /// Called on the cache queue, including the one-time legacy migration.
+    private func persistSummary(_ overview: ActivityOverview, now: Date = Date()) {
+        let cache = summaryCache
+        guard let data = try? BridgeJSON.compactEncoder.encode(ActivityStartupSummary.make(from: overview)),
+              data.count <= cache.maximumFileBytes else { return }
+        let directory = cache.url.deletingLastPathComponent()
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            let lockURL = directory.appendingPathComponent("." + cache.url.lastPathComponent + ".lock")
+            let descriptor = Darwin.open(lockURL.path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, mode_t(0o600))
+            guard descriptor >= 0 else { return }
+            defer { _ = flock(descriptor, LOCK_UN); _ = Darwin.close(descriptor) }
+            guard cache.ownedRegularFile(descriptor, at: lockURL) != nil,
+                  Darwin.fchmod(descriptor, 0o600) == 0, flock(descriptor, LOCK_EX | LOCK_NB) == 0,
+                  cache.ownedRegularFile(descriptor, at: lockURL) != nil, cache.safeStoredPathForReplacement() else { return }
+            if let existing = cache.readStoredData(),
+               let old = try? BridgeJSON.decoder.decode(ActivityStartupSummary.self, from: existing),
+               Self.isValidSnapshotDate(old.generatedAt, now: now, maximumFutureSkew: maximumFutureSkew),
+               old.projects.count <= 200, old.generatedAt > overview.generatedAt { return }
+            try cache.writePrivately(data)
+        } catch { /* Optional startup hint. */ }
+    }
+
+    func migrateSummary(from overview: ActivityOverview) {
+        queue.async { [self] in persistSummary(overview) }
+    }
 
     init(url: URL, minimumWriteInterval: TimeInterval = 600,
          maximumFileBytes: Int = 64 * 1_024 * 1_024, maximumFutureSkew: TimeInterval = 300,
@@ -119,9 +194,10 @@ final class ActivitySnapshotCache: @unchecked Sendable {
                     // A future generation is not shown at startup, but it is
                     // still preserved rather than overwritten by older data.
                     guard generation >= stored.generation else { return }
-                    if stored.data == data { return }
+                    if stored.data == data { persistSummary(overview, now: now); return }
                 }
                 try writePrivately(data)
+                persistSummary(overview, now: now)
                 lastSuccessfulWrite = now
             } catch { /* Startup cache is optional; retry remains possible. */ }
     }

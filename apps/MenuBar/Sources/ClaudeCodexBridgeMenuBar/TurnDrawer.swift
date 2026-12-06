@@ -965,7 +965,7 @@ private struct TurnTimelineRow: View {
                 ForEach(group.steps.prefix(Self.stepLimit), id: \.id) { step in
                     HStack(spacing: 8) {
                         Text(clock(step.timestamp.flatMap { $0 <= now ? $0 : nil })).frame(width: 58, alignment: .leading)
-                        Text(step.model.map(ModelNaming.display) ?? "Model not recorded").lineLimit(1)
+                        Text(step.model.map { ModelNaming.display($0) + (step.evidence == "codex-usage-context-model/1" ? " · turn context" : step.evidence == "codex-usage-advance/1" ? " · source unknown" : "") } ?? "Model not recorded").lineLimit(1)
                         if let effort = step.effort { Text(ModelNaming.effort(effort)).foregroundStyle(BridgeTheme.textTertiary) }
                         if let speed = step.speed {
                             Label(speed.title, systemImage: "speedometer")

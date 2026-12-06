@@ -76,7 +76,14 @@ quota.write_text(json.dumps(dict(
     selectedModel="Fictional selected model", selectedEffort="High")), encoding="utf-8")
 
 rule = lambda image, required, forbidden=(): dict(image=image, required=required, forbidden=forbidden)
+# Exercise the original optional-field-absent path as well as the handover.
+profile = json.loads((work / "example/profiles/field-notes.json").read_text())
+profile.pop("handover")
+legacy_profiles = work / "without-handover"
+legacy_profiles.mkdir(mode=0o700)
+(legacy_profiles / "field-notes.json").write_text(json.dumps(profile), encoding="utf-8")
 (work / "visible.json").write_text(json.dumps([
+    rule("handover.png", ["Operating handover", "Read handover", "Conditional target", "Resuming work", "Copy resumption summary"]),
     rule("project-memory.png", ["Field Notes", "Search walkthrough", "3 target revisions", "Actual imports unknown"]),
     rule("antigravity-sessions.png", ["Antigravity", "Fictional workspace review", model, "3 model steps"],
          ["PUBLIC-SMOKE-IGNORED-PAYLOAD"]),
@@ -137,14 +144,15 @@ capture() {
     page=$2
     isolated /usr/bin/env BRIDGE_UI_PREVIEW=1 BRIDGE_GOAL_REPLAY_PREVIEW=1 BRIDGE_REPORTS_PREVIEW=1 \
         BRIDGE_REPORTS_SECTION="$page" BRIDGE_REPORTS_SIZE=1600x1340 BRIDGE_UI_SNAPSHOT_DELAY=8 \
-        BRIDGE_PROJECT_PROFILES="$PROFILES" BRIDGE_RESUME_PROJECT="$PROJECT" \
+        BRIDGE_PROJECT_PROFILES="${3:-$PROFILES}" BRIDGE_RESUME_PROJECT="$PROJECT" \
         BRIDGE_REFRESH_FIXTURE="$WORK/activity.json" BRIDGE_REPORTS_SNAPSHOT="$WORK/$name.png" \
         /usr/bin/perl -e 'alarm shift; exec @ARGV' 30 /usr/bin/sandbox-exec -f "$WORK/preview.sb" \
         "$APP" -AppleLocale en_US -AppleLanguages '(en)' > "$WORK/$name.log" 2>&1 ||
         fail "could not render $name; see the synthetic log"
     [ -s "$WORK/$name.png" ] || fail "no capture for $name"
 }
-capture project-memory 'Project Overview'
+capture project-memory 'Project Overview' "$WORK/without-handover"
+capture handover 'Project Overview'
 capture antigravity-sessions Sessions
 capture antigravity-quota Accounts
 isolated /usr/bin/swift "$ROOT/scripts/check-dated-replay-captures.swift" "$WORK" "$WORK/visible.json"

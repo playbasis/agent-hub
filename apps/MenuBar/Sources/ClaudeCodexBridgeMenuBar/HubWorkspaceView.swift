@@ -141,7 +141,12 @@ struct ActivityReportsView: View {
     private var sessions: [ActivitySession] { scope.sessions }
     private var turns: [ActivityTurn] { scope.turns }
     /// The prepared scope already holds these; recompute only before it exists.
-    private var projects: [String] { prepared?.scope.projects ?? derivations.canonicalProjects }
+    private var projects: [String] {
+        if incomingOverview.generatedAt == .distantPast, let summary = model.startupProjectSummary {
+            return summary.projects.map(\.path)
+        }
+        return prepared?.scope.projects ?? derivations.canonicalProjects
+    }
     /// Per-snapshot passes over every session, done once instead of every body.
     private var derivations: SessionDerivationCache.Values {
         // The displayed snapshot's revision: a refresh can change sessions without changing their time or count.
@@ -188,7 +193,19 @@ struct ActivityReportsView: View {
             if let key = preparationKey { preparation.request(overview: incomingOverview, key: key) }
             else { preparation.suspend() }
         }
+        .task(id: "detail:\(section.id):\(navigation.isWindowVisible)") {
+            if navigation.isWindowVisible, section != .projects, section != .projectOverview,
+               section.needsActivityCollection || section == .resume {
+                model.requestSavedActivityDetail()
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: ProjectIdentity.didChange)) { _ in groupingTick += 1 }
+        .onChange(of: model.activityOverview.generatedAt) { _ in
+            // Another visible consumer may have loaded activity while Projects
+            // was showing its partial preview. Keep Projects live if that
+            // consumer subsequently closes.
+            if section == .projects || section == .projectOverview { navigation.updateActivityObservation() }
+        }
         .onChange(of: section) { page in
             let previousTarget = workstreamRoute.sessionID
             workstreamRoute.transition(page: page, project: project)
@@ -273,6 +290,9 @@ struct ActivityReportsView: View {
             ProjectOverviewDatedReplay.keepsSnapshotMounted(ProcessInfo.processInfo.environment)
         if !navigation.isWindowVisible && !retainsDatedSnapshot {
             Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if section == .projects, incomingOverview.generatedAt == .distantPast,
+                  let summary = model.startupProjectSummary {
+            startupProjectList(summary)
         } else if section == .resume {
             ZStack {
                 ResumeView(overview: incomingOverview, isCollecting: model.isRefreshingActivity || incomingOverview.generatedAt == .distantPast, quotas: quotaMap,
@@ -300,14 +320,15 @@ struct ActivityReportsView: View {
                                 workstreamPreparation: workstreamPreparation,
                                 knownProjects: projects.map { (path: $0, label: projectName($0)) },
                                 openBrief: { navigation.navigate(to: .resume) },
-                                sessions: incomingOverview.sessions, sessionsCollectedAt: incomingOverview.generatedAt, activityRevision: model.activityRevision,
-                                isCurrentActivityRevision: { model.activityRevision == $0 }, activitySources: incomingOverview.sources,
+                                sessions: model.projectActivity.sessions, sessionsCollectedAt: model.projectActivity.asOf, activityRevision: model.projectActivity.revision,
+                                isCurrentActivityRevision: { model.projectActivity.revision == $0 }, activitySources: model.projectActivity.sources,
+                                activityIsPartial: model.projectActivity.revision == 0,
                                 openSessions: { clearWorkstreamDrilldown(); navigation.navigate(to: .now) },
                                 openSession: { id, expected in
                                     guard section == .projectOverview,
                                           ProjectProfileStore.canonical(project) == ProjectProfileStore.canonical(expected.profile.project),
-                                          model.activityRevision == expected.snapshotRevision,
-                                          model.activityOverview.generatedAt == expected.snapshotAt,
+                                          model.projectActivity.revision == expected.snapshotRevision,
+                                          model.projectActivity.asOf == expected.snapshotAt,
                                           model.activityOverview.sessions.contains(where: { $0.id == id }) else { return }
                                     workstreamRoute.open(sessionID: id, project: project)
                                     navigation.navigate(to: .now)
@@ -315,10 +336,10 @@ struct ActivityReportsView: View {
                                 }, openOutcomeTurn: { target, expected in
                                     guard section == .projectOverview,
                                           ProjectProfileStore.canonical(project) == ProjectProfileStore.canonical(expected.profile.project),
-                                          model.activityRevision == expected.snapshotRevision,
-                                          model.activityOverview.generatedAt == expected.snapshotAt else { return false }
+                                          model.projectActivity.revision == expected.snapshotRevision,
+                                          model.projectActivity.asOf == expected.snapshotAt else { return false }
                                     return navigation.inspectOutcomeTurn(overview: model.activityOverview, target: target,
-                                        originProject: expected.profile.project, snapshotRevision: expected.snapshotRevision)
+                                        originProject: expected.profile.project, snapshotRevision: model.activityRevision)
                                 })
               if let inspection = navigation.turnInspection, inspection.outcomeTarget != nil {
                   turnDrawer(inspection, showSession: { id in
@@ -381,6 +402,16 @@ struct ActivityReportsView: View {
     // MARK: Chrome
 
     @ViewBuilder private var banners: some View {
+        if section == .projectOverview, incomingOverview.generatedAt == .distantPast,
+           model.startupProjectSummary != nil {
+            HStack {
+                Label("Partial startup view · Activity details have not loaded yet.", systemImage: "clock.arrow.circlepath")
+                Spacer()
+                Button("Load activity") { model.requestSavedActivityDetail() }
+            }
+            .font(.caption).padding(12)
+            Divider()
+        }
         if let error = model.errorMessage {
             HStack(alignment: .top, spacing: 10) {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
@@ -692,7 +723,8 @@ struct ActivityReportsView: View {
                 Spacer(minLength: 12)
                 if section.needsActivityCollection && section != .journal {
                     Button {
-                        if section == .journal { Task { await model.loadActivityJournal() } } else { model.refreshActivity() }
+                        if section == .projects { model.requestSavedActivityDetail() }
+                        model.refreshActivity()
                     } label: {
                         if model.isRefreshingActivity { ProgressView().controlSize(.mini) } else { Image(systemName: "arrow.clockwise") }
                     }
@@ -2008,6 +2040,31 @@ struct ActivityReportsView: View {
 
     // MARK: Projects
 
+    private func startupProjectList(_ summary: ActivityStartupSummary) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Recent projects").font(BridgeFont.heading)
+                Text("Partial saved preview · Updated \(ActivityFormat.relative(summary.generatedAt)). Activity and totals are not loaded yet.")
+                    .font(BridgeFont.caption).foregroundStyle(BridgeTheme.textSecondary)
+                Button("Load full activity") { model.requestSavedActivityDetail() }
+                    .buttonStyle(BridgeSecondaryButtonStyle(compact: true))
+                ForEach(summary.projects, id: \.path) { item in
+                    Button {
+                        project = item.path
+                        navigation.navigate(to: .projectOverview)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(ActivityDisplay.project(item.path)).font(BridgeFont.heading)
+                            Text(item.latestTitle).font(BridgeFont.caption).lineLimit(2)
+                            Text("Last observed \(ActivityFormat.relative(item.latestAt))")
+                                .font(BridgeFont.caption).foregroundStyle(BridgeTheme.textSecondary)
+                        }.frame(maxWidth: .infinity, alignment: .leading).bridgeCard(padding: 14)
+                    }.buttonStyle(.plain)
+                }
+            }.padding(22).frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
     private var projectLabels: [String: String] { prepared?.scope.projectLabels ?? derivations.labelsForCanonical }
 
     private func projectName(_ path: String?) -> String {
@@ -2270,12 +2327,15 @@ struct ActivityReportsView: View {
         let total = max(1, summary.totalObservedSteps)
         return VStack(alignment: .leading, spacing: 14) {
             if rows.isEmpty {
-                HubEmptyState(icon: "cpu", title: "No models in this view", message: "Models appear once a session records which one answered.",
+                HubEmptyState(icon: "cpu", title: "No models in this view", message: "Models appear when an observed step has a recorded model association.",
                               actionTitle: narrowingAction?.title, action: narrowingAction?.run)
             } else {
                 reportCard {
                     CardHeader(title: "Share of the work", icon: "chart.bar.xaxis", subtitle: summary.totalObservedSteps > 0 ? "\(summary.totalObservedSteps.formatted()) observed model steps in \(period.phrase)" : "Step-level details aren't available in this view yet",
-                               info: "One step is one observed model response or distinct token-usage advance. A conversation turn can contain many steps. Repeated usage snapshots count once. This is not an exact count of billable API attempts. Shares use only observed steps; missing details are not zero. Models come from the context recorded with that evidence. Native token totals that cannot be assigned safely are shown separately, never guessed into a model or date.")
+                               info: "One step is one observed model response or distinct token-usage advance. A conversation turn can contain many steps. Repeated usage snapshots count once. This is not an exact count of billable API attempts. Shares use only observed steps; missing details are not zero. For Codex, turn-context settings and older steps with unknown model provenance are not per-step model evidence. Native token totals that cannot be assigned safely are shown separately, never guessed into a model or date.")
+                    Text("Models are associated with observed steps. Codex associations can come from turn context or older records with unknown provenance; they do not independently confirm which model executed.")
+                        .font(BridgeFont.caption).foregroundStyle(BridgeTheme.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
                     GeometryReader { proxy in
                         let counts = known.map(\.requests) + (unknownCount > 0 ? [unknownCount] : [])
                         let widths = ModelUsageReport.segmentWidths(counts: counts, width: Double(proxy.size.width))

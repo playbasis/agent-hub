@@ -4,6 +4,12 @@
 
 ### Added
 
+- Optional operating handovers in Projects → Overview. Inspect a pinned
+  local text document and switch between dated evidence and open sign-off
+  checks. A target date is a plan, not a completed release. A local resumption
+  record can preserve a dated decision and a separate runbook reference
+  across chats without treating either as a live permission check.
+
 - **Project Memory** in Projects → Overview: see the last recorded
   deployment, outstanding decisions, and the evidence behind them. Open
   verified historical sources in a read-only viewer. Use dated replays
@@ -17,6 +23,18 @@
   and read the [Antigravity reporting guide](docs/ANTIGRAVITY-REPORTING.md).
 
 ### Fixed
+
+- Projects can open from a compact local summary before loading full turn
+  detail. Collection-clock updates no longer rebuild unchanged workstream
+  totals. Complete imports reconcile removed turns without deleting and
+  reinserting every unchanged turn; partial scans retain prior history.
+- The status poll reuses the last verified trace summary while the ledger
+  is unchanged. Explicit verification still checks the ledger again.
+
+- Token History now reconciles model rows to dated provider totals. A
+  larger flat archive cannot assign those tokens to a guessed model;
+  unmatched usage remains unclassified. Known Antigravity execution-ID
+  variants are grouped without treating a selected model as execution.
 
 - Partner evidence displays the number of revisions in the verified
   batch, rather than assuming five. Reading a feed does not confirm import.
