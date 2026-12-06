@@ -2,10 +2,8 @@ import BridgeCore
 import Charts
 import SwiftUI
 
-/// Every token this Mac has recorded for Claude Code and Codex, as one growing
-/// line, who it came from, and a few facts worth knowing. Built from the
-/// activity the app already collected (see `TokenHistory`), so it works for
-/// anyone's history with no extra service, file or account.
+/// Cumulative recorded and imported tokens, with their providers and model
+/// evidence. Built from the same local accounting as the other reports.
 struct TokenHistoryView: View {
     var overview: ActivityOverview
     /// The first collection hasn't finished, so "nothing recorded" would be a guess.
@@ -15,18 +13,21 @@ struct TokenHistoryView: View {
     @State private var loaded = false
     @State private var hoveredDay: Date?
     @State private var showTable = false
+    @State private var showModels = false
     /// Bumped when the person adds or removes imported history in Settings.
     @State private var importRevision = 0
 
-    /// A snapshot refresh that brought nothing new (same sessions, nothing
-    /// updated) doesn't rebuild: the full history takes a moment to count.
+    /// Recheck even when the newest session is unchanged: an older day may
+    /// have gained model receipts or had its usage corrected.
     private struct ReloadKey: Equatable {
         var sessions: Int
         var newest: Date
+        var snapshotTime: Date
         var importRevision: Int
         init(overview: ActivityOverview, importRevision: Int) {
             sessions = overview.sessions.count
             newest = overview.sessions.map(\.updatedAt).max() ?? overview.generatedAt
+            snapshotTime = overview.generatedAt
             self.importRevision = importRevision
         }
     }
@@ -54,6 +55,8 @@ struct TokenHistoryView: View {
                 if let history {
                     hero(history)
                     providerCards(history)
+                    modelBreakdown(history)
+                    if history.hasAntigravityWithoutTotals { antigravityNote }
                     keyFacts(history)
                     weekly(history)
                     footer(history)
@@ -78,6 +81,7 @@ struct TokenHistoryView: View {
             let built = await Task.detached(priority: .utility) {
                 TokenHistory.build(overview: snapshot, now: snapshot.generatedAt, imported: imported)
             }.value
+            guard !Task.isCancelled else { return }
             history = built
             loaded = true
         }
@@ -295,8 +299,12 @@ struct TokenHistoryView: View {
                         .frame(width: max(4, bar.size.width * entry.share))
                 }
             }.frame(height: 5)
-            Text(detail(entry)).font(BridgeFont.caption).foregroundStyle(BridgeTheme.textTertiary).lineLimit(1)
+            Text(detail(entry)).font(BridgeFont.caption).foregroundStyle(BridgeTheme.textTertiary).lineLimit(2)
                 .help(entry.importedTokens > 0 ? "Imported from: \(history?.importSource ?? "a file you chose in Settings")" : "")
+            if !entry.isImported, entry.importedTokens > 0, let model = topModelDescription(entry) {
+                Text(model).font(BridgeFont.caption).foregroundStyle(BridgeTheme.textTertiary).lineLimit(2)
+                    .help("Share of this provider’s total, including imported tokens. Unclassified tokens remain in the denominator.")
+            }
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -310,14 +318,84 @@ struct TokenHistoryView: View {
         if entry.importedTokens > 0 {
             return "\(TokenHistory.compact(entry.recordedTokens)) recorded here · \(TokenHistory.compact(entry.importedTokens)) imported"
         }
-        guard let model = entry.topModel else { return "\(entry.activeDays.formatted()) active days" }
-        let share = entry.topModelShare.map { " (\(percent($0)))" } ?? ""
-        return "Mostly \(model)\(share)"
+        return topModelDescription(entry) ?? "\(entry.activeDays.formatted()) active days"
+    }
+
+    private func topModelDescription(_ entry: TokenHistory.ProviderTotal) -> String? {
+        guard let model = entry.topModel, let share = entry.topModelShare else { return nil }
+        return "\(ModelNaming.display(model)) · \(percent(share)) of provider total"
     }
 
     private func percent(_ share: Double) -> String {
         let value = share * 100
         return value > 0 && value < 1 ? "<1%" : String(format: "%.0f%%", value)
+    }
+
+    // MARK: Model evidence
+
+    private func modelBreakdown(_ history: TokenHistory) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            DisclosureGroup(isExpanded: $showModels) {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(history.modelTotals) { row in
+                        modelTotalRow(row)
+                    }
+                }
+                .padding(.top, 8)
+            } label: {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Tokens by model")
+                        .font(BridgeFont.heading).foregroundStyle(BridgeTheme.textPrimary)
+                        .accessibilityAddTraits(.isHeader)
+                    let unknown = history.unclassifiedTokens
+                    let share = history.total > 0 ? Double(unknown) / Double(history.total) : 0
+                    Text("\(unknown.formatted()) tokens unclassified · \(percent(share)) of the total")
+                        .font(BridgeFont.caption).foregroundStyle(BridgeTheme.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("bridge.tokens.unclassified")
+                }
+            }
+            Text("Model counts use dated usage-event evidence. Codex turn settings, older records with unknown model provenance, and archives without matching model evidence stay unclassified.")
+                .font(BridgeFont.caption).foregroundStyle(BridgeTheme.textTertiary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(BridgeTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(BridgeTheme.surfaceBorder, lineWidth: 1))
+        .accessibilityIdentifier("bridge.tokens.model-breakdown")
+    }
+
+    private func modelTotalRow(_ row: TokenHistory.ModelTotal) -> some View {
+        let model = row.modelID.map { ModelNaming.display($0) } ?? "Unclassified"
+        let provider = name(row.providerID)
+        let source = row.rawModelIDs.isEmpty
+            ? (row.modelID.map { "Model ID: \($0)" } ?? "No matching model evidence")
+            : "Recorded model IDs: \(row.rawModelIDs.joined(separator: ", "))"
+        return HStack(alignment: .firstTextBaseline, spacing: 8) {
+            marker(row.providerID, size: 6).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(model).font(BridgeFont.secondaryMedium).foregroundStyle(BridgeTheme.textPrimary)
+                Text(provider).font(BridgeFont.micro).foregroundStyle(BridgeTheme.textSecondary)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            Text(row.tokens.formatted())
+                .font(BridgeFont.numeral).monospacedDigit().foregroundStyle(BridgeTheme.textPrimary)
+        }
+        .padding(.vertical, 7)
+        .overlay(alignment: .bottom) { Divider().overlay(BridgeTheme.surfaceBorder) }
+        .help(source)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(model), \(provider), \(row.tokens.formatted()) tokens")
+    }
+
+    private var antigravityNote: some View {
+        Label("Some Google Antigravity activity has no reconciled token total. It’s excluded from this chart, not counted as zero.", systemImage: "info.circle")
+            .font(BridgeFont.caption).foregroundStyle(BridgeTheme.textSecondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityIdentifier("bridge.tokens.antigravity-unmeasured")
     }
 
     // MARK: Key facts
@@ -419,7 +497,7 @@ struct TokenHistoryView: View {
     }
 
     private func footerLine(_ history: TokenHistory) -> String {
-        var line = "From the Claude Code and Codex records on this Mac · counted as input, cache and output tokens · updated \(history.generatedAt.formatted(date: .omitted, time: .shortened))"
+        var line = "Dated local usage · input, cache and output tokens · updated \(history.generatedAt.formatted(date: .omitted, time: .shortened))"
         if history.hasImport { line += " · includes \(TokenHistory.compact(history.importedTokens)) imported from \(history.importSource ?? "a file"), removable in Settings" }
         return line
     }
@@ -452,6 +530,7 @@ struct TokenHistoryView: View {
             Text("No token counts recorded yet").font(BridgeFont.title).foregroundStyle(BridgeTheme.textPrimary)
             Text("This page fills in as Claude Code or Codex sessions are recorded on this Mac. Nothing is sent anywhere and no account is needed. To add earlier history, such as a billing export, import a file in Settings.")
                 .font(BridgeFont.secondary).foregroundStyle(BridgeTheme.textSecondary).frame(maxWidth: 460, alignment: .leading)
+            if overview.sessions.contains(where: { $0.provider == .antigravity }) { antigravityNote }
         }.padding(.top, 40)
     }
 

@@ -18,6 +18,11 @@
 
 ### Fixed
 
+- Token History now reconciles model rows to dated provider totals. A
+  larger flat archive cannot assign those tokens to a guessed model;
+  unmatched usage remains unclassified. Known Antigravity execution-ID
+  variants are grouped without treating a selected model as execution.
+
 - Partner evidence displays the number of revisions in the verified
   batch, rather than assuming five. Reading a feed does not confirm import.
 - Historical citations refuse changed or unapproved source files rather

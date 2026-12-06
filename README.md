@@ -16,6 +16,10 @@ See the [changelog](CHANGELOG.md) for the latest source changes and limits.
 
 ### New in this checkpoint
 
+- **Token History by model:** Inspect the dated evidence behind each
+  provider total, including the unclassified share. See the
+  [history import rules](docs/TOKEN-HISTORY-IMPORT.md) for overlapping days.
+
 - **Project Memory:** Open **Projects → Overview** to see the last recorded
   deployment, decisions that need rechecking, and the evidence behind them.
   Dated replays let you inspect a past checkpoint without confusing it with

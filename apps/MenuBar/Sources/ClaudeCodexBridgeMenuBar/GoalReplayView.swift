@@ -683,7 +683,7 @@ struct GoalReplayView: View {
                     HStack(spacing: 10) {
                         Text(String(index + 1)).foregroundStyle(BridgeTheme.textTertiary).frame(width: 28, alignment: .trailing)
                         Text(validCheckpointTime(step)?.formatted(.dateTime.hour().minute().second()) ?? "—").frame(width: 64, alignment: .leading)
-                        Text(step.model.map(ModelNaming.display) ?? "Model not recorded").foregroundStyle(BridgeTheme.textPrimary).lineLimit(1)
+                        Text(step.model.map { ModelNaming.display($0) + (step.evidence == "codex-usage-context-model/1" ? " · turn context" : step.evidence == "codex-usage-advance/1" ? " · source unknown" : "") } ?? "Model not recorded").foregroundStyle(BridgeTheme.textPrimary).lineLimit(1)
                         if let effort = step.effort { Text(effort).foregroundStyle(BridgeTheme.textTertiary) }
                         Spacer(minLength: 6)
                         Text("\(ActivityFormat.compact(step.usage.total.flatMap { $0 >= 0 ? $0 : nil })) tokens · \(ActivityFormat.compact(step.usage.output.flatMap { $0 >= 0 ? $0 : nil })) out")

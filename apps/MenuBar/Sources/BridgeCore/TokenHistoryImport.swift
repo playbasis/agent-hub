@@ -44,7 +44,7 @@ public struct TokenHistoryImport: Codable, Equatable, Sendable {
     public static let maximumDays = 20_000
     /// A day above this is a typo or a unit mix-up, not usage.
     public static let maximumDailyTokens = 10_000_000_000_000
-    public static let localProviders: Set<String> = ["claude", "codex", "grok"]
+    public static let localProviders: Set<String> = ["claude", "codex", "grok", "antigravity"]
 
     public enum Failure: LocalizedError, Equatable {
         case tooLarge, notJSON, wrongSchema, noSeries, tooManySeries, tooManyDays

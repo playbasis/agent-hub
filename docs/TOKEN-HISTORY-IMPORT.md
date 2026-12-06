@@ -13,7 +13,7 @@ Nothing is imported automatically, and the app never looks for such a file.
   `~/Library/Application Support/ClaudeCodexBridge/token-history-import.json`
   (private to your account). Your original is never changed.
 - Draws each series with its own label and a ring marker, marked **Imported**.
-- For `claude`, `codex` and `grok`, which the app records itself, a day only
+- For `claude`, `codex`, `grok` and `antigravity`, a day only
   adds the amount by which the imported number exceeds what was recorded on
   this Mac. The larger of the two is kept, never both, so an archive of the same
   sessions cannot be counted twice.
@@ -21,6 +21,15 @@ Nothing is imported automatically, and the app never looks for such a file.
 - Never sent anywhere, never part of the saved activity data (`activity/1`) or
   of accounting totals elsewhere in the app.
 - **Remove import** deletes the copy and returns the page to recorded data only.
+
+**Tokens by model** uses the dated receipts behind the same provider totals.
+When an archive's higher count replaces a day, that day's model allocation
+is unclassified. An archive tied with native history leaves the dated native
+breakdown intact. Outside imports and missing labels also stay unclassified.
+Antigravity output-only receipts do not supply a combined token total.
+For Codex, a turn-context model is retained as context, not treated as a
+per-usage-event model. Older Codex steps did not distinguish these sources,
+so their model allocation is unclassified; their token totals are unchanged.
 
 ## File format
 

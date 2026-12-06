@@ -2270,12 +2270,15 @@ struct ActivityReportsView: View {
         let total = max(1, summary.totalObservedSteps)
         return VStack(alignment: .leading, spacing: 14) {
             if rows.isEmpty {
-                HubEmptyState(icon: "cpu", title: "No models in this view", message: "Models appear once a session records which one answered.",
+                HubEmptyState(icon: "cpu", title: "No models in this view", message: "Models appear when an observed step has a recorded model association.",
                               actionTitle: narrowingAction?.title, action: narrowingAction?.run)
             } else {
                 reportCard {
                     CardHeader(title: "Share of the work", icon: "chart.bar.xaxis", subtitle: summary.totalObservedSteps > 0 ? "\(summary.totalObservedSteps.formatted()) observed model steps in \(period.phrase)" : "Step-level details aren't available in this view yet",
-                               info: "One step is one observed model response or distinct token-usage advance. A conversation turn can contain many steps. Repeated usage snapshots count once. This is not an exact count of billable API attempts. Shares use only observed steps; missing details are not zero. Models come from the context recorded with that evidence. Native token totals that cannot be assigned safely are shown separately, never guessed into a model or date.")
+                               info: "One step is one observed model response or distinct token-usage advance. A conversation turn can contain many steps. Repeated usage snapshots count once. This is not an exact count of billable API attempts. Shares use only observed steps; missing details are not zero. For Codex, turn-context settings and older steps with unknown model provenance are not per-step model evidence. Native token totals that cannot be assigned safely are shown separately, never guessed into a model or date.")
+                    Text("Models are associated with observed steps. Codex associations can come from turn context or older records with unknown provenance; they do not independently confirm which model executed.")
+                        .font(BridgeFont.caption).foregroundStyle(BridgeTheme.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
                     GeometryReader { proxy in
                         let counts = known.map(\.requests) + (unknownCount > 0 ? [unknownCount] : [])
                         let widths = ModelUsageReport.segmentWidths(counts: counts, width: Double(proxy.size.width))

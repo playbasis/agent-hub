@@ -147,7 +147,7 @@ final class AntigravityActivityCollectorTests: XCTestCase {
         XCTAssertEqual(session.turns.first?.toolCount, 1)
         XCTAssertEqual(session.turns.first?.categories["implementation"], 1)
         XCTAssertEqual(session.models, ["example-model-high"])
-        XCTAssertEqual(session.efforts, ["high"])
+        XCTAssertTrue(session.efforts.isEmpty, "Unknown model suffixes are not evidence of effort.")
         XCTAssertEqual(session.antigravityCounters?.reportedCacheRead, 800)
         let step = session.turns.first?.modelSteps?.first
         XCTAssertEqual(step?.usage.output, 3)

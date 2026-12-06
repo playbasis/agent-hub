@@ -246,7 +246,8 @@ enum CodexModelStepReader {
                 warnings.insert("The model-step memory limit was reached; counts are lower bounds.")
                 return
             }
-            let model = trimmed(info["model"]) ?? trimmed(payload["model"]) ?? turn.value.model
+            let eventModel = trimmed(info["model"]) ?? trimmed(payload["model"])
+            let model = eventModel ?? turn.value.model
             let effort = trimmed(info["effort"]) ?? trimmed(payload["effort"]) ?? turn.value.effort
             let speed = CodexReportedSpeed.read(info) ?? CodexReportedSpeed.read(payload)
                 ?? (model == turn.value.model ? turn.value.speed : nil)
@@ -257,7 +258,9 @@ enum CodexModelStepReader {
             }
             turn.value.modelSteps.append(ActivityModelStep(id: stepID, timestamp: timestamp, model: model, effort: effort,
                                                           speed: speed.flatMap(CodexReportedSpeed.init(rawValue:)),
-                                                          usage: usage.usage, usageIsPartial: partial))
+                                                          usage: usage.usage,
+                                                          evidence: eventModel == nil ? "codex-usage-context-model/1" : "codex-usage-event-model/1",
+                                                          usageIsPartial: partial))
             turn.signatures[signatureHash] = turn.segment
             stepCount += 1
         }

@@ -58,9 +58,7 @@ enum AntigravityTranscript {
             // step is still observed. Stable index keeps repeat scans idempotent.
             if current == nil { current = anchor(row.step_index, at: at, prompt: nil) }
             let model = row.model.flatMap { $0.range(of: #"\A[A-Za-z0-9][A-Za-z0-9._-]{0,100}\z"#, options: .regularExpression) == nil ? nil : $0 }
-            let effort = model?.split(separator: "-").last.map(String.init).flatMap {
-                ["minimal", "low", "medium", "high", "xhigh", "ultra"].contains($0) ? $0 : nil
-            }
+            let effort = RecordedModelIdentity.antigravityEffort(model)
             let output = counter(row.output_tokens)
             let usage = TokenUsage(output: output, provenance: output == nil ? .unavailable : .providerReported)
             current?.modelSteps?.append(.init(id: identity("step", index: row.step_index, at: at), timestamp: at,
