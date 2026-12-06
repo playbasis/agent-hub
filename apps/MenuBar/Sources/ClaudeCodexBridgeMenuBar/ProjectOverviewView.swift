@@ -118,6 +118,16 @@ struct ProjectOverviewView: View {
                 } else if profile == nil {
                     emptyState
                 } else if let overview, let profile {
+                    if let handover = overview.handover {
+                        let key = presentationKey
+                        ProjectHandoverSection(project: profile.project, handover: handover, zone: overview.zone,
+                                               wide: contentWidth >= 800,
+                                               checksExpanded: Binding(
+                                                get: { presentation.entry(for: key).handoverChecksExpanded },
+                                                set: { presentation.setHandoverChecksExpanded($0, for: key) }
+                                               )) { jump(.milestones, proxy) }
+                            .id([key, handover.plan.documentPath, handover.plan.documentSHA256])
+                    }
                     // Tier 2: what is being delivered and what moved, side by side on a wide page.
                     let changes = OverviewChangesSection(overview: overview, lastBrief: lastBrief?.key == selectedKey ? lastBrief?.date : nil,
                                                          openBrief: { if !ProjectOverviewDatedReplay.isRequested { openBrief() } }, window: windowBinding)
@@ -789,7 +799,7 @@ struct ProjectOverviewView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
                             Text(row.milestone.title).font(BridgeFont.heading).foregroundStyle(BridgeTheme.textPrimary).fixedSize(horizontal: false, vertical: true)
-                            Tag(text: row.dueText, color: dueColor(row.daysLeft))
+                            Tag(text: row.dueText, color: row.isPlanningTarget ? BridgeTheme.textSecondary : dueColor(row.daysLeft))
                             if let owner = row.milestone.owner { Text("Owner: \(owner)").font(BridgeFont.caption).foregroundStyle(BridgeTheme.textSecondary) }
                         }
                         Text(row.milestone.promises).font(BridgeFont.secondary).foregroundStyle(BridgeTheme.textPrimary).fixedSize(horizontal: false, vertical: true)

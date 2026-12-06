@@ -16,6 +16,14 @@ See the [changelog](CHANGELOG.md) for the latest source changes and limits.
 
 ### New in this checkpoint
 
+- **Operating handover:** A project can show its conditional handover date,
+  the difference between hosted and local evidence, and the checks still
+  needed for sign-off. **Read handover** opens the pinned local document
+  without leaving the Overview. An optional resumption record carries the
+  issuer, scope, expiry, and pinned procedure into a user-copied handoff.
+  It neither grants access nor sends instructions to another harness.
+  Try the [fictional example](docs/PROJECT-MEMORY-ACCEPTANCE.md).
+
 - **Token History by model:** Inspect the dated evidence behind each
   provider total, including the unclassified share. See the
   [history import rules](docs/TOKEN-HISTORY-IMPORT.md) for overlapping days.

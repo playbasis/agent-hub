@@ -23,6 +23,22 @@ def prepare(root):
     receipts = repo / "receipts"
     for directory in (profiles, repo, receipts):
         directory.mkdir(mode=0o700)
+    handover_path = repo / "handover.md"
+    handover_bytes = b"# Fictional operating handover\n\nTarget only: complete the independent recovery drill before sign-off.\n"
+    with handover_path.open("xb") as handle:
+        handover_path.chmod(0o600)
+        handle.write(handover_bytes)
+    def pin(filename, section, text):
+        path = repo / filename
+        data = text.encode()
+        with path.open("xb") as handle:
+            path.chmod(0o600)
+            handle.write(data)
+        return {"path": str(path), "sha256": hashlib.sha256(data).hexdigest(), "section": section}
+    authority = pin("decision.md", "Review window",
+                    "# Review window\nFictional reviewer permits read-only checks in the practice environment during January 2026. No publishing.\n")
+    runbook = pin("practice-guide.md", "Readback",
+                  "# Readback\nConsult the saved practice receipt and verify the current edition. A past result is not current availability.\n")
     day = "2026-01-12"
     at = day + "T13:00:00Z"
     project = "example-field-notes"
@@ -50,6 +66,19 @@ def prepare(root):
         return row
     profile = {"schema": "project-profile/1", "project": str(repo), "name": "Field Notes (fictional)",
         "memoryProjectID": project, "timeZone": "UTC",
+        "handover": {"recordedAt": day, "targetDate": "2026-02-01",
+            "summary": "A conditional operating target, subject to the recovery drill.",
+            "documentPath": str(handover_path), "documentSHA256": hashlib.sha256(handover_bytes).hexdigest(),
+            "resumption": {"issuer": "Example reviewer", "scope": "Practice readback",
+                           "effectiveAt": "2026-01-01T00:00:00Z", "expiresAt": "2026-02-01T00:00:00Z",
+                           "disposition": "recorded", "authoritySource": authority, "runbook": runbook},
+            "evidence": [{"scope": "hosted", "factTitle": "Example deployment", "sourcePath": release["path"]}],
+            "openGates": [{"title": "Recovery drill", "owner": "Example operator",
+                           "nextProof": "Independently verify a restore."}]},
+        "facts": [{"title": "Example deployment", "status": "verified", "basis": "deploy-receipt",
+                   "observedAt": at, "source": loc(release)}],
+        "milestones": [{"title": "Handover review", "due": "2026-02-01", "owner": "Example operator",
+                        "promises": "Review the recovery drill.", "source": {"path": str(handover_path)}}],
         "production": [{"service": "Catalog viewer", "revision": revision, "environment": "production", "observedAt": at,
             "summary": "Fictional deployment of the catalog viewer.", "basis": "deploy-receipt", "source": loc(release)}],
         "memoryDecisions": [

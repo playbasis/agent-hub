@@ -4,6 +4,12 @@
 
 ### Added
 
+- Optional operating handovers in Projects → Overview. Inspect a pinned
+  local text document and switch between dated evidence and open sign-off
+  checks. A target date is a plan, not a completed release. A local resumption
+  record can preserve a dated decision and a separate runbook reference
+  across chats without treating either as a live permission check.
+
 - **Project Memory** in Projects → Overview: see the last recorded
   deployment, outstanding decisions, and the evidence behind them. Open
   verified historical sources in a read-only viewer. Use dated replays

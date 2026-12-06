@@ -305,6 +305,34 @@ you write; nothing is inferred from activity.
   releases, facts and risks, `due` for milestones. Dates are `2026-11-24` (that
   day in the profile's time zone) or ISO 8601. See
   `docs/examples/project-profile.example.json`.
+- **Optional operating handover.** A `handover` has a recorded date, conditional
+  target date, summary, a project-local text document and its SHA-256. Evidence
+  references select existing facts by exact title and path and identify hosted
+  or local scope. Missing, changed or ambiguous evidence is not confirmed.
+  Open gates name an owner and the next proof. Milestones citing the document
+  are planning targets, not approvals or scheduled releases. The native reader
+  checks pinned bytes on every open, displays selectable plain text without
+  executing links, and closes with Escape or Done. The sign-off switcher
+  shows outstanding checks without approving them. Generate a fictional,
+  runnable example with `scripts/prepare-project-memory-example.py`.
+- **Optional resumption record.** A handover may include `resumption` with
+  short non-sensitive `issuer` and `scope` labels, full ISO-8601 `effectiveAt`
+  and `expiresAt` timestamps, and `disposition` (`recorded`, `revoked`, or
+  `superseded`). `authoritySource` and `runbook` each contain `path`, `sha256`,
+  and a non-sensitive `section` label. Both must be pinned local UTF-8 files
+  beneath the exact project, without symlink traversal. The authority source
+  may also be valid JSON; a runbook must be plain text or Markdown. The card reports
+  each source check independently and describes the recorded time window; it
+  never establishes present permission, current access, or authorizes action.
+  The person resuming must consult the pinned sources manually and
+  independently verify authority and access. Source contents and absolute paths are
+  not displayed by this aid. Do not put commands, addresses, keys, passwords,
+  tokens, or other sensitive details in the labels. Source checks can be
+  refreshed; a prior check is not a guarantee of present file state. The user
+  may copy a sanitized continuity summary with vetted project-relative source
+  references and paste it into another session; no harness receives it
+  automatically. A matching digest does not establish that a named section
+  exists or that the document establishes authority.
 - **Production only comes from `production` releases.** A newer worktree, a
   passing local check or a refresh never changes it. Worktrees are compared
   against the recorded revisions with read-only Git (`merge-base --is-ancestor`)

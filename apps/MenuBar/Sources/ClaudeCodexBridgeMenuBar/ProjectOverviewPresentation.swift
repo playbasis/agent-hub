@@ -7,17 +7,33 @@ struct ProjectOverviewPresentation {
     struct Entry: Equatable {
         var window: ProjectOverview.Window?
         var relatedExpanded = false
+        var handoverChecksExpanded = false
         var expandedDecisionKeys: Set<String> = []
         var milestoneReturn: ProjectMemoryMilestoneDecisionLink.Target?
     }
 
     private static let capacity = 128
+    private final class HandoverMemory { var expanded: [String] = [] }
+    private let handovers = HandoverMemory()
     private var entries: [String: Entry] = [:]
     private var order: [String] = []
 
     init() {}
 
-    func entry(for project: String) -> Entry { entries[project] ?? Entry() }
+    func entry(for project: String) -> Entry {
+        var value = entries[project] ?? Entry()
+        value.handoverChecksExpanded = handovers.expanded.contains(project)
+        return value
+    }
+
+    func setHandoverChecksExpanded(_ expanded: Bool, for project: String) {
+        guard !project.isEmpty else { return }
+        handovers.expanded.removeAll { $0 == project }
+        if expanded {
+            handovers.expanded.append(project)
+            if handovers.expanded.count > Self.capacity { handovers.expanded.removeFirst() }
+        }
+    }
 
     mutating func setWindow(_ window: ProjectOverview.Window, for project: String) {
         update(project) { $0.window = window }

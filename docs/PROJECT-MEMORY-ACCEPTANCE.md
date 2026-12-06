@@ -23,6 +23,10 @@ BRIDGE_PROJECT_PROFILES=/absolute/new-example-directory/profiles \
   --project /absolute/new-example-directory/project
 ```
 
+The example also includes a fictional operating handover. In Projects →
+Overview, open **Read handover**, then inspect the recovery check. The
+target is a plan; the green evidence state is scoped to its named source.
+
 The recorded deployment, local demo, production promotion and partner
 import are different claims. An empty additions list in a successful,
 complete discovery run is zero; a missing receipt is not. Feed readback
