@@ -34,7 +34,7 @@ public final class BriefJournal: @unchecked Sendable {
     public static let maximumBriefBytes = 64 * 1_024
 
     public static let shared: BriefJournal = {
-        let environment = ProcessInfo.processInfo.environment
+        let environment = TestIsolation.storageEnvironment()
         if environment["BRIDGE_UI_PREVIEW"] == "1" {
             return BriefJournal(url: environment["BRIDGE_BRIEF_JOURNAL"].flatMap { $0.hasPrefix("/") ? URL(fileURLWithPath: $0) : nil })
         }

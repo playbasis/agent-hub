@@ -158,7 +158,7 @@ struct SettingsView: View {
                         .accessibilityLabel("\(name) model")
                     if name == "Codex" {
                         Menu("Presets") {
-                            ForEach(CodexModelPresets.recommended, id: \.self) { id in
+                            ForEach(CodexModelCatalog.suggestions(), id: \.self) { id in
                                 Button(ModelNaming.display(id)) { model.wrappedValue = id }
                             }
                         }

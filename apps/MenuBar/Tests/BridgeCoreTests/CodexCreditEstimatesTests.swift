@@ -42,6 +42,7 @@ final class CodexCreditEstimatesTests: XCTestCase {
 
     func testExactOfficialCreditRateSnapshotAndOneMillionTokenComponents() {
         let expected: [(String, String, String, String, Double)] = [
+            ("gpt-6.3-astra", "200", "10", "1000", 1210),
             ("gpt-6.2-astra", "200", "10", "1000", 1210),
             ("gpt-6.2-sol", "50", "2.5", "250", 302.5),
             ("gpt-6-astra", "250", "25", "1250", 1525),
@@ -49,7 +50,7 @@ final class CodexCreditEstimatesTests: XCTestCase {
             ("gpt-6.1-terra", "25", "1.25", "125", 151.25),
             ("gpt-6-sol", "50", "5", "250", 305),
             ("gpt-6-luna", "2.5", "0.25", "12.5", 15.25),
-            ("gpt-5.6-sol", "100", "10", "500", 610),
+            ("gpt-5.6-sol", "125", "12.5", "750", 887.5),
             ("gpt-5.6-terra", "50", "5", "300", 355),
             ("gpt-5.6-luna", "5", "0.5", "30", 35.5),
         ]
@@ -87,6 +88,29 @@ final class CodexCreditEstimatesTests: XCTestCase {
         XCTAssertEqual(receipt.model, "gpt-6.1-sol")
         XCTAssertEqual(receipt.evidence, "codex-usage-context-model/1")
         XCTAssertEqual(CodexCreditEstimates.build(report: accounting).total.estimatedCredits, 65.5)
+    }
+
+    func testCodexOwnedExternalBackendsStayInActivityButNotInSubscriptionEstimates() throws {
+        var external = session("external", turns: [turn("external-turn", steps: [step("az-step")])])
+        external.codexBackend = .azure
+        var other = session("other", turns: [turn("other-turn", steps: [step("other-step")])])
+        other.codexBackend = .other
+        var native = session("native", turns: [turn("native-turn", steps: [step("native-step")])])
+        native.codexBackend = .openai
+        let all = report([external, other, native])
+        XCTAssertEqual(all.totals.usage.tokensKnown, 3_300_000)
+        XCTAssertTrue(all.receipts.allSatisfy { $0.provider == .codex })
+        let restored = try JSONDecoder().decode(ActivityAccounting.Report.self, from: JSONEncoder().encode(all))
+        XCTAssertEqual(restored.receipts.first { $0.sessionID == "external" }?.codexBackend, .azure)
+        let estimate = CodexCreditEstimates.build(report: restored)
+        XCTAssertEqual(estimate.total.estimatedCredits, 65.5)
+        XCTAssertEqual(estimate.sessionRows.count, 1)
+        XCTAssertTrue(estimate.warnings.contains { $0.contains("Azure") })
+        XCTAssertNil(CodexCreditEstimates.build(report: report([external, other])).total.estimatedCredits)
+        native.codexBackend = nil
+        let old = try JSONDecoder().decode(ActivitySession.self, from: JSONEncoder().encode(native))
+        XCTAssertNil(old.codexBackend)
+        XCTAssertEqual(CodexCreditEstimates.build(report: report([old])).total.estimatedCredits, 65.5)
     }
 
     func testCacheWritesHaveNoIndependentCodexCharge() {
@@ -363,13 +387,13 @@ final class CodexCreditEstimatesTests: XCTestCase {
 
     func testSnapshotMetadataAndPastUsageClearlyRemainCurrentRateEquivalents() throws {
         let result = CodexCreditEstimates.build(report: report([session("s", turns: [turn("t", steps: [step("s", at: -100)], start: -200, end: 0)])], from: -1_000))
-        XCTAssertEqual(result.catalog.id, "openai-codex-credit-token-rates/2026-11-21")
-        XCTAssertEqual(result.catalog.rateAsOf, "2026-11-21")
+        XCTAssertEqual(result.catalog.id, "openai-codex-credit-token-rates/2026-12-13")
+        XCTAssertEqual(result.catalog.rateAsOf, "2026-12-13")
         XCTAssertEqual(result.catalog.sourceURL, "https://learn.chatgpt.com/docs/pricing#token-rates")
         XCTAssertEqual(result.catalog.unit, "credits_per_million_tokens")
         XCTAssertNil(result.catalog.effectiveFrom)
         XCTAssertNil(result.catalog.validUntil)
-        XCTAssertEqual(result.catalog.rates.first { $0.model == "gpt-5.6-sol" }?.promotionAtLeastThrough, "2026-11-21")
+        XCTAssertNil(result.catalog.rates.first { $0.model == "gpt-5.6-sol" }?.promotionAtLeastThrough, "the GPT-5.6 Sol promotion ended after 21 November")
         XCTAssertEqual(result.total.estimatedCredits, 65.5)
         XCTAssertEqual(result.provenance, .estimated)
         XCTAssertEqual(result.basis, "standard_rate_equivalent")

@@ -318,6 +318,8 @@ enum CodexModelStepReader {
         var state: State
         var boundaryDigest: String?
         var priority = false
+        var archiveStamp: CodexRollout.Stamp?
+        var continuation: CodexRollout?
     }
 
     final class Store: @unchecked Sendable {
@@ -342,30 +344,33 @@ enum CodexModelStepReader {
 
         func read(path: String?, deadline: Date, maximumBytes: UInt64 = 128 * 1_024 * 1_024, priority: Bool = false) -> Result {
             lock.lock(); defer { lock.unlock() }
-            guard let path, path.hasPrefix("/"), URL(fileURLWithPath: path).pathExtension == "jsonl",
-                  let attributes = try? FileManager.default.attributesOfItem(atPath: path),
-                  let size = (attributes[.size] as? NSNumber)?.uint64Value,
-                  let modified = attributes[.modificationDate] as? Date,
-                  let file = try? FileHandle(forReadingFrom: URL(fileURLWithPath: path)) else {
-                return Result(warnings: ["The known native rollout is unavailable; model-step counts remain unknown."])
+            guard let opened = try? CodexRollout(path, deadline: deadline) else {
+                return Result(warnings: ["The known native rollout is unavailable or unsupported; model-step counts remain unknown."])
             }
-            defer { try? file.close() }
-            let identity = Identity(inode: (attributes[.systemFileNumber] as? NSNumber)?.uint64Value,
-                                    device: (attributes[.systemNumber] as? NSNumber)?.uint64Value, size: size, modified: modified)
+            let path = opened.path, size = opened.size
+            let modified = Date(timeIntervalSince1970: TimeInterval(opened.stamp.modified.tv_sec) + Double(opened.stamp.modified.tv_nsec) / 1e9)
+            let identity = Identity(inode: UInt64(opened.stamp.inode), device: UInt64(bitPattern: Int64(opened.stamp.device)), size: size, modified: modified)
             var entry = entries.removeValue(forKey: path) ?? Entry(identity: identity, state: freshState())
             order.removeAll { $0 == path }
             let rotated = identity.inode != entry.identity.inode || identity.device != entry.identity.device
                 || size < entry.state.offset || size < entry.identity.size
                 || (size == entry.identity.size && modified != entry.identity.modified)
-            let boundaryChanged = entry.boundaryDigest.map { digest in
-                boundary(file, offset: entry.state.offset) != digest
-            } ?? false
-            if rotated || boundaryChanged { entry = Entry(identity: identity, state: freshState()) }
+            let archiveStamp = opened.compressed ? opened.stamp : nil
+            let boundaryChanged = !opened.compressed && (entry.boundaryDigest.map { digest in
+                boundary(opened, offset: entry.state.offset) != digest
+            } ?? false)
+            if rotated || boundaryChanged || archiveStamp != entry.archiveStamp {
+                entry = Entry(identity: identity, state: freshState())
+            }
+            // A compressed offset isn't a random-access position. Keep just
+            // the bounded decoder window until EOF, tied to this exact file.
+            let file = entry.continuation ?? opened
+            file.deadline = deadline
             var state = entry.state
             var bytesRead: UInt64 = 0
             var hitDeadline = false
             do {
-                try file.seek(toOffset: state.offset)
+                if !file.compressed || state.offset < size { try file.seek(toOffset: state.offset) }
                 while state.offset < size && bytesRead < maximumBytes {
                     if Date() >= deadline || Task.isCancelled { hitDeadline = true; break }
                     let count = Int(min(65_536, min(size - state.offset, maximumBytes - bytesRead)))
@@ -382,20 +387,33 @@ enum CodexModelStepReader {
                         state.warnings.insert("Older reader checkpoints were evicted to keep memory bounded; their persisted evidence is unchanged.")
                     }
                 }
+            } catch CodexRollout.Failure.interrupted {
+                hitDeadline = true
             } catch {
-                state.gap("The rollout could not be fully read; retained model-step counts are partial.")
+                return Result(warnings: ["The native rollout could not be verified; previously saved evidence is retained."])
+            }
+            if file.compressed && !file.isCurrent() {
+                return Result(warnings: ["The archive changed during reading; previously saved evidence is retained."])
             }
             let hitBudget = state.offset < size && bytesRead >= maximumBytes
             // Caller intent is refreshed, not sticky. A formerly active goal
             // can become cold; a recent unclosed native turn remains hot even
             // when the caller did not identify it as a goal.
-            entry = Entry(identity: identity, state: state, boundaryDigest: boundary(file, offset: state.offset), priority: priority)
+            entry = Entry(identity: identity, state: state,
+                          boundaryDigest: file.compressed ? nil : boundary(file, offset: state.offset), priority: priority,
+                          archiveStamp: archiveStamp, continuation: file.compressed && state.offset < size ? file : nil)
             entries[path] = entry
             order.append(path)
             while order.count > pathLimit {
                 guard let victim = evictionCandidate() else { break }
                 entries.removeValue(forKey: victim); order.removeAll { $0 == victim }
                 if victim == path { state.warnings.insert("All reader slots are backfilling earlier files; this file's next refresh may restart its backfill.") }
+            }
+            if file.compressed, state.offset < size {
+                // A truncated frame can decode thousands of valid-looking
+                // lines. Never deliver those receipts before frame validation.
+                return Result(warnings: ["Compressed history is still being checked."], hitBudget: hitBudget,
+                              hitDeadline: hitDeadline, readOffset: state.offset, bytesRead: bytesRead)
             }
             return state.result(size: size, bytesRead: bytesRead, hitBudget: hitBudget, hitDeadline: hitDeadline)
         }
@@ -413,11 +431,13 @@ enum CodexModelStepReader {
                 guard let entry = entries[path] else { return true }
                 return !hot(entry) && entry.state.offset >= entry.identity.size && entry.state.pending.isEmpty && !entry.state.discarding
             } ?? order.reversed().first { path in
+                entries[path].map { !hot($0) && $0.continuation == nil } ?? true
+            } ?? order.reversed().first { path in
                 entries[path].map { !hot($0) } ?? true
             } ?? order.first
         }
 
-        private func boundary(_ file: FileHandle, offset: UInt64) -> String? {
+        private func boundary(_ file: CodexRollout, offset: UInt64) -> String? {
             guard offset > 0 else { return nil }
             do {
                 let start = offset > 128 ? offset - 128 : 0

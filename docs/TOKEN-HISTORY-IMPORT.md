@@ -17,7 +17,12 @@ Nothing is imported automatically, and the app never looks for such a file.
   adds the amount by which the imported number exceeds what was recorded on
   this Mac. The larger of the two is kept, never both, so an archive of the same
   sessions cannot be counted twice.
-- Any other series id (for example `azure-openai`) is added as is.
+- With Azure-backed Codex history, the exact ID `azure-openai` reconciles
+  against those native Azure totals by day using the larger amount. A day
+  supplied only by an import still counts once. Imported totals cannot supply
+  missing model labels. This daily overlap rule is not request-level proof.
+- Any other outside series ID is added as is. Labels alone never establish
+  overlap. Do not import the same traffic under several IDs.
 - Never sent anywhere, never part of the saved activity data (`activity/1`) or
   of accounting totals elsewhere in the app.
 - **Remove import** deletes the copy and returns the page to recorded data only.

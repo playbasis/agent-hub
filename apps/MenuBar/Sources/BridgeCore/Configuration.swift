@@ -366,12 +366,13 @@ public struct BridgeConfiguration: Codable, Equatable, Sendable {
 
 public enum BridgePaths {
     public static var applicationSupport: URL {
-        FileManager.default.homeDirectoryForCurrentUser
+        if TestIsolation.isRunning { return TestIsolation.scratchRoot.appendingPathComponent("ApplicationSupport", isDirectory: true) }
+        return FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/ClaudeCodexBridge")
     }
 
     public static var configuration: URL {
-        if let override = ProcessInfo.processInfo.environment["CCB_CONFIG_FILE"],
+        if let override = TestIsolation.storageEnvironment()["CCB_CONFIG_FILE"],
            !override.isEmpty
         {
             return URL(fileURLWithPath: override)
@@ -380,7 +381,8 @@ public enum BridgePaths {
     }
 
     public static var logs: URL {
-        FileManager.default.homeDirectoryForCurrentUser
+        if TestIsolation.isRunning { return TestIsolation.scratchRoot.appendingPathComponent("Logs", isDirectory: true) }
+        return FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Logs/ClaudeCodexBridge")
     }
 

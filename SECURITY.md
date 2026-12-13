@@ -33,8 +33,10 @@ The design notes are in [docs/SECURITY.md](docs/SECURITY.md). In short: the
 control service binds to loopback only and refuses to start on any other
 address; every route but `/health` needs a random bearer token compared in
 constant time; data files are owner-only (`0600` in a `0700` folder); agents
-are launched with argument arrays, never a shell; and there are no third-party
-Swift dependencies.
+are launched with argument arrays, never a shell. The first build fetches
+the pinned upstream Zstandard Swift package. The app and CLI link its C
+library directly and do not launch an external decoder or write temporary
+decompressed transcripts.
 
 Agents themselves can still change files inside the project you give them.
 Start with a disposable project, use version control and review diffs.

@@ -79,7 +79,7 @@ public final class ProjectIdentity: @unchecked Sendable {
 
     /// Previews use an in-memory set unless BRIDGE_PROJECT_GROUPS names a file.
     public static let shared: ProjectIdentity = {
-        let environment = ProcessInfo.processInfo.environment
+        let environment = TestIsolation.storageEnvironment()
         if environment["BRIDGE_UI_PREVIEW"] == "1" {
             return ProjectIdentity(groupsURL: environment["BRIDGE_PROJECT_GROUPS"].flatMap { $0.hasPrefix("/") ? URL(fileURLWithPath: $0) : nil },
                                    fileSystem: LiveProjectFileSystem())

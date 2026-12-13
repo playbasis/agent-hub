@@ -31,13 +31,14 @@ public enum CodexCreditEstimates {
     /// An immutable, explicit-ID snapshot. Unknown model aliases and versions
     /// do not inherit a nearby model's rate. This has no API/Azure price source.
     public static let catalog = Catalog(
-        id: "openai-codex-credit-token-rates/2026-11-21",
-        rateAsOf: "2026-11-21",
+        id: "openai-codex-credit-token-rates/2026-12-13",
+        rateAsOf: "2026-12-13",
         sourceURL: "https://learn.chatgpt.com/docs/pricing#token-rates",
         unit: "credits_per_million_tokens",
         effectiveFrom: nil,
         validUntil: nil,
         rates: [
+            Rate(model: CodexModelPresets.astra63, freshInput: "200", cachedInput: "10", output: "1000", promotionAtLeastThrough: nil),
             Rate(model: CodexModelPresets.astra62, freshInput: "200", cachedInput: "10", output: "1000", promotionAtLeastThrough: nil),
             Rate(model: CodexModelPresets.sol62, freshInput: "50", cachedInput: "2.5", output: "250", promotionAtLeastThrough: nil),
             Rate(model: "gpt-6-astra", freshInput: "250", cachedInput: "25", output: "1250", promotionAtLeastThrough: nil),
@@ -45,7 +46,7 @@ public enum CodexCreditEstimates {
             Rate(model: "gpt-6.1-terra", freshInput: "25", cachedInput: "1.25", output: "125", promotionAtLeastThrough: nil),
             Rate(model: "gpt-6-sol", freshInput: "50", cachedInput: "5", output: "250", promotionAtLeastThrough: nil),
             Rate(model: "gpt-6-luna", freshInput: "2.5", cachedInput: "0.25", output: "12.5", promotionAtLeastThrough: nil),
-            Rate(model: "gpt-5.6-sol", freshInput: "100", cachedInput: "10", output: "500", promotionAtLeastThrough: "2026-11-21"),
+            Rate(model: "gpt-5.6-sol", freshInput: "125", cachedInput: "12.5", output: "750", promotionAtLeastThrough: nil),
             Rate(model: "gpt-5.6-terra", freshInput: "50", cachedInput: "5", output: "300", promotionAtLeastThrough: nil),
             Rate(model: "gpt-5.6-luna", freshInput: "5", cachedInput: "0.5", output: "30", promotionAtLeastThrough: nil),
         ])
@@ -189,11 +190,16 @@ public enum CodexCreditEstimates {
         var projects: [String: Accumulator] = [:]
         var sessions: [String: Accumulator] = [:]
         var seen = Set<String>()
+        var externalCount = 0
         if !reportValid { total.addReason(.invalidAccountingReport) }
         if !scopeSupported { total.addReason(.unsupportedAccountingScope) }
         if valid {
             let rates = Dictionary(uniqueKeysWithValues: catalog.rates.map { ($0.model, $0) })
             for receipt in report.receipts where receipt.provider == .codex {
+                if let backend = receipt.codexBackend, backend != .openai {
+                    externalCount += 1
+                    continue
+                }
                 guard total.receipts < limit else {
                     total.omitted += 1; total.addReason(.receiptLimit); continue
                 }
@@ -222,6 +228,9 @@ public enum CodexCreditEstimates {
             "This Mac's saved, date-qualified receipts are not account-wide usage. Other devices, omitted history, tools and images may not be represented or priced. Estimates are never scaled to a credit-balance decline.",
             "Model, project and session tables are alternative groupings of the same receipts; do not add the tables together. Missing measurements remain unknown, not zero.",
         ]
+        if externalCount > 0 {
+            warnings.append("Excluded \(externalCount) Codex records from Azure or other backends. They are not OpenAI subscription usage.")
+        }
         if report.sourceCoverageIsPartial { warnings.append("The source accounting report has partial native-history coverage.") }
         if total.omitted > 0 { warnings.append("\(total.omitted) repeated or over-limit receipts were omitted; the estimate is partial.") }
         if !valid { warnings.append("The accounting report was not eligible; no credits were estimated.") }

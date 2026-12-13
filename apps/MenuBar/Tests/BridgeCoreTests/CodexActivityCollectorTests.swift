@@ -346,7 +346,7 @@ final class CodexActivityCollectorTests: XCTestCase {
             }
         }
         let session = try XCTUnwrap(result.sessions.first)
-        XCTAssertTrue(session.historyComplete)
+        XCTAssertFalse(session.historyComplete, "A complete summary without a usable rollout must not authorize deletion of saved receipts.")
         XCTAssertNil(session.turns.first?.promptCount)
         XCTAssertNil(session.turns.first?.toolCount)
     }

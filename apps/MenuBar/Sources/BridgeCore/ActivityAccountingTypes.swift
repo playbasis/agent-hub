@@ -46,9 +46,28 @@ public enum ActivityAccountingTimeBasis: String, Codable, Sendable {
 
 /// The canonical normalized fact used by model tables, totals, charts, briefs,
 /// APIs and exports. A native usage remainder never invents a model-step count.
+/// Older Codex records can use a file-local ordinal instead of a turn UUID.
+/// Only this exact shape is local. A copied model checkpoint still has its
+/// own identity and must not be charged again for each child that copied it.
+enum NativeTurnScope {
+    static func isLocal(_ provider: AgentName, _ id: String) -> Bool {
+        let prefix = "codex:turn:rollout-"
+        guard provider == .codex, id.hasPrefix(prefix) else { return false }
+        let digits = id.utf8.dropFirst(prefix.utf8.count)
+        return !digits.isEmpty && digits.allSatisfy { (48...57).contains($0) }
+    }
+
+    static func key(_ provider: AgentName, _ sessionID: String, _ turnID: String) -> String {
+        isLocal(provider, turnID) ? "\(turnID):session:\(sessionID)" : turnID
+    }
+}
+
 public struct ActivityAccountingReceipt: Codable, Equatable, Identifiable, Sendable {
+    var scopedTurnID: String { NativeTurnScope.key(provider, sessionID, nativeTurnID) }
+    var observationID: String { provider.rawValue + ":" + scopedTurnID }
     public var id: String
     public var provider: AgentName
+    public var codexBackend: CodexModelBackend? = nil
     public var sessionID: String
     public var nativeTurnID: String
     public var projectPath: String?
@@ -71,10 +90,11 @@ public struct ActivityAccountingReceipt: Codable, Equatable, Identifiable, Senda
     public init(id: String, provider: AgentName, sessionID: String, nativeTurnID: String, projectPath: String? = nil,
                 kind: ActivityAccountingReceiptKind, timestamp: Date? = nil, intervalStart: Date? = nil,
                 intervalEnd: Date? = nil, observedAt: Date, model: String? = nil, effort: String? = nil,
-                speed: CodexReportedSpeed? = nil,
+                speed: CodexReportedSpeed? = nil, codexBackend: CodexModelBackend? = nil,
                 usage: TokenUsage = TokenUsage(), usageIsPartial: Bool? = nil, countIsPartial: Bool = false,
                 evidence: String, includedInTotals: Bool, timeBasis: ActivityAccountingTimeBasis) {
         self.id = id; self.provider = provider; self.sessionID = sessionID; self.nativeTurnID = nativeTurnID
+        self.codexBackend = provider == .codex ? codexBackend : nil
         self.projectPath = projectPath; self.kind = kind; self.timestamp = timestamp
         self.intervalStart = intervalStart; self.intervalEnd = intervalEnd; self.observedAt = observedAt
         self.model = model; self.effort = effort; self.speed = speed; self.usage = usage; self.usageIsPartial = usageIsPartial
@@ -83,7 +103,7 @@ public struct ActivityAccountingReceipt: Codable, Equatable, Identifiable, Senda
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, provider, sessionID, nativeTurnID, projectPath, kind, timestamp, intervalStart, intervalEnd
+        case id, provider, codexBackend, sessionID, nativeTurnID, projectPath, kind, timestamp, intervalStart, intervalEnd
         case observedAt, model, effort, speed, usage, usageIsPartial, countIsPartial, evidence, includedInTotals, timeBasis
     }
     private enum UsageKeys: String, CodingKey {
@@ -96,6 +116,7 @@ public struct ActivityAccountingReceipt: Codable, Equatable, Identifiable, Senda
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(id, forKey: .id); try c.encode(provider, forKey: .provider)
+        try c.encodeIfPresent(codexBackend, forKey: .codexBackend)
         try c.encode(sessionID, forKey: .sessionID); try c.encode(nativeTurnID, forKey: .nativeTurnID)
         try c.encode(projectPath, forKey: .projectPath); try c.encode(kind, forKey: .kind)
         try c.encode(timestamp, forKey: .timestamp); try c.encode(intervalStart, forKey: .intervalStart)

@@ -211,7 +211,12 @@ public struct LivePlanUsageReader: Sendable {
 }
 
 public enum PlanUsageStore {
+    /// Tests must not seed routing from a developer's real saved quota or
+    /// from a different test's write into the process-private scratch root.
+    static var underTest: Bool { TestIsolation.isRunning }
+
     public static func load() -> [String: QuotaEstimate] {
+        guard !underTest else { return [:] }
         guard let data = try? Data(contentsOf: BridgePaths.planUsageCache),
               let values = try? BridgeJSON.decoder.decode(
                   [String: QuotaEstimate].self,
@@ -222,6 +227,7 @@ public enum PlanUsageStore {
     }
 
     public static func save(_ values: [String: QuotaEstimate]) throws {
+        guard !underTest else { return }
         let url = BridgePaths.planUsageCache
         try FileManager.default.createDirectory(
             at: url.deletingLastPathComponent(),

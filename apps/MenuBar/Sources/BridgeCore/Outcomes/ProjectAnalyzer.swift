@@ -44,7 +44,7 @@ public struct ProjectAnalysis: Equatable, Sendable {
         var parts = ["\(sessionsAnalysed) of \(sessionsConsidered) Claude Code sessions analyzed"]
         if codexAnalysed > 0 || codexSessions > 0 { parts.append("\(codexAnalysed) of \(codexAnalysed + codexSessions) Codex sessions analyzed") }
         if sessionsWithoutTranscript > 0 { parts.append("\(sessionsWithoutTranscript) without a transcript on this Mac") }
-        if isPartial { parts.append("some long sessions were only partly read") }
+        if isPartial { parts.append("some sessions could not be read in full") }
         return parts.joined(separator: " · ")
     }
 }
@@ -54,7 +54,12 @@ public enum ProjectAnalyzer {
     public static let maximumSessions = 30
 
     private static let lock = NSLock()
-    private struct CacheKey: Hashable { var path: String; var size: UInt64; var modified: Date }
+    private struct CacheKey: Hashable {
+        var path: String
+        var size: UInt64
+        var modified: Date
+        var rolloutStamp: CodexRollout.Stamp? = nil
+    }
     private static var cache: [CacheKey: TranscriptAnalysis] = [:]
 
     /// Analyses the newest sessions of a project. Reads local transcript files only,
@@ -87,24 +92,30 @@ public enum ProjectAnalyzer {
         let codex = mine.filter { $0.provider == .codex }.sorted { $0.updatedAt > $1.updatedAt }
         let rollouts = codex.isEmpty ? [:] : codexIndex(root: codexRoot)
         var spent: UInt64 = 0
+        var incompleteRead = false
         var codexAnalysed: [TranscriptAnalysis] = []
         for session in codex {
+            if Task.isCancelled { incompleteRead = true; break }
             guard let url = rollouts[session.nativeID] else { continue }
-            let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
-            let size = (attributes?[.size] as? NSNumber)?.uint64Value ?? 0
-            let key = CacheKey(path: url.path, size: size, modified: (attributes?[.modificationDate] as? Date) ?? .distantPast)
+            guard let file = try? CodexRollout(url.path) else { incompleteRead = true; continue }
+            // Use the exact same opened file for identity, decoded-byte budget and analysis.
+            let size = file.size
+            let key = CacheKey(path: file.path, size: size, modified: .distantPast, rolloutStamp: file.stamp)
             lock.lock(); let cached = cache[key]; lock.unlock()
             if let cached { codexAnalysed.append(cached); continue }
-            guard spent + min(size, UInt64(TranscriptFindings.maximumBytes)) <= codexByteBudget else { continue }
+            guard spent + min(size, UInt64(TranscriptFindings.maximumBytes)) <= codexByteBudget else { incompleteRead = true; continue }
             spent += min(size, UInt64(TranscriptFindings.maximumBytes))
-            guard let result = TranscriptFindings.analyzeCodex(url: url, sessionID: session.id, project: session.projectPath ?? project, verifiers: verifiers) else { continue }
+            guard let result = TranscriptFindings.analyzeCodex(file: file, sessionID: session.id, project: session.projectPath ?? project, verifiers: verifiers) else {
+                incompleteRead = true
+                continue
+            }
             lock.lock(); if cache.count > 256 { cache.removeAll() }; cache[key] = result; lock.unlock()
             codexAnalysed.append(result)
         }
         let all = analyses + codexAnalysed
         var value = ProjectAnalysis(project: project, findings: ranked(all.flatMap(\.findings)), checks: merge(all.flatMap(\.checks)),
                                     sessionsConsidered: claude.count, sessionsAnalysed: analyses.count, sessionsWithoutTranscript: missing,
-                                    codexSessions: max(0, codex.count - codexAnalysed.count), isPartial: all.contains(where: \.isPartial), analysedAt: now)
+                                    codexSessions: max(0, codex.count - codexAnalysed.count), isPartial: incompleteRead || all.contains(where: \.isPartial), analysedAt: now)
         value.codexAnalysed = codexAnalysed.count
         let profiles = all.compactMap { analysis in analysis.context.map { profile -> ContextProfile in var p = profile; p.partial = analysis.isPartial; return p } }
         value.contextSessions = profiles.count
@@ -146,14 +157,23 @@ public enum ProjectAnalyzer {
         }.sorted { ($0.lastRunAt, $0.key) > ($1.lastRunAt, $1.key) }
     }
 
-    /// thread id → rollout, by the file names under the Codex sessions folder (…/rollout-<time>-<id>.jsonl).
+    /// One logical rollout per ID, whether plain, compressed, or both during migration.
     static func codexIndex(root: URL) -> [String: URL] {
         var result: [String: URL] = [:]
         guard let enumerator = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) else { return result }
-        for case let url as URL in enumerator where url.pathExtension == "jsonl" {
-            let stem = url.deletingPathExtension().lastPathComponent
+        for case let url as URL in enumerator {
+            guard !Task.isCancelled else { break }
+            let plain = url.pathExtension == "zst" ? url.deletingPathExtension() : url
+            guard plain.pathExtension == "jsonl" else { continue }
+            let stem = plain.deletingPathExtension().lastPathComponent
             guard stem.hasPrefix("rollout-"), stem.count >= 36 else { continue }
-            result[String(stem.suffix(36))] = url
+            let id = String(stem.suffix(36))
+            if let previous = result[id] {
+                if previous.pathExtension != url.pathExtension {
+                    if previous.pathExtension == "jsonl" { continue }
+                } else if previous.path >= url.path { continue }
+            }
+            result[id] = url
         }
         return result
     }

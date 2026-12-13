@@ -11,10 +11,29 @@ public enum BridgeBrand {
 }
 
 public enum CodexModelPresets {
+    public static let astra63 = "gpt-6.3-astra"
     public static let astra62 = "gpt-6.2-astra"
     public static let sol62 = "gpt-6.2-sol"
-    /// Suggestions, not an entitlement check or an allowlist for manual IDs.
-    public static let recommended = [sol62, astra62, "gpt-6.1-terra", "gpt-6-luna"]
+    /// Suggestions, not an entitlement check or an allowlist for manual IDs. Newest first, the order
+    /// Codex itself lists them; `CodexModelCatalog` adds whatever else the installed Codex offers.
+    public static let recommended = [astra63, sol62, astra62, "gpt-6.1-terra", "gpt-6-luna"]
+
+    /// The GPT generation in an ID such as `gpt-6.3-astra` (6.3) or `gpt-6-luna` (6.0); nil for any other shape.
+    public static func generation(of model: String) -> Double? {
+        let parts = model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().split(separator: "-", omittingEmptySubsequences: false)
+        guard parts.count >= 2, parts[0] == "gpt" else { return nil }
+        let digits = parts[1].split(separator: ".", omittingEmptySubsequences: false)
+        guard (1...2).contains(digits.count),
+              digits.allSatisfy({ !$0.isEmpty && $0.utf8.allSatisfy { (48...57).contains($0) } }),
+              let version = Double(parts[1]), version.isFinite, version >= 1 else { return nil }
+        return version
+    }
+
+    /// Prefer the desktop client for GPT-6 and later when available. An
+    /// explicit executable setting still wins, regardless of the model.
+    public static func needsDesktopClient(_ model: String) -> Bool {
+        (generation(of: model) ?? 0) >= 6
+    }
 }
 
 /// Gemini text models offered as suggestions, checked against Google's model list

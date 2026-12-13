@@ -43,7 +43,7 @@ public struct ContextFileRecord: Codable, Equatable, Sendable {
 public final class ContextFileHistory: @unchecked Sendable {
     /// Previews keep history in memory unless BRIDGE_CONTEXT_HISTORY names a scratch file.
     public static let shared: ContextFileHistory = {
-        let environment = ProcessInfo.processInfo.environment
+        let environment = TestIsolation.storageEnvironment()
         if environment["BRIDGE_UI_PREVIEW"] == "1" {
             return ContextFileHistory(url: environment["BRIDGE_CONTEXT_HISTORY"].flatMap { $0.hasPrefix("/") ? URL(fileURLWithPath: $0) : nil })
         }

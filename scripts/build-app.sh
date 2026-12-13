@@ -53,6 +53,8 @@ mkdir -p "$APP_PATH/Contents/MacOS" "$APP_PATH/Contents/Helpers" "$APP_PATH/Cont
 cp "$BIN_DIR/ClaudeCodexBridgeMenuBar" "$APP_PATH/Contents/MacOS/ClaudeCodexBridgeMenuBar"
 cp "$BIN_DIR/bridge" "$APP_PATH/Contents/Helpers/bridge"
 cp "$PROJECT_ROOT/packaging/Info.plist" "$APP_PATH/Contents/Info.plist"
+cp "$PROJECT_ROOT/packaging/zstd-LICENSE.txt" "$APP_PATH/Contents/Resources/zstd-LICENSE.txt"
+cmp "$PROJECT_ROOT/packaging/zstd-LICENSE.txt" "$APP_PATH/Contents/Resources/zstd-LICENSE.txt"
 cp \
   "$PROJECT_ROOT/prompts/meta_classifier_v1.txt" \
   "$APP_PATH/Contents/Resources/meta_classifier_v1.txt"
