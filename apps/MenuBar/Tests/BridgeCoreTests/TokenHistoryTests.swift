@@ -34,6 +34,72 @@ final class TokenHistoryTests: XCTestCase {
         ]), now: now, timeZone: utc)
     }
 
+    func testSavedHistoryIsNotTheRecentSessionOrTurnWindow() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.resolvingSymlinksInPath().appendingPathComponent("fixture.sqlite")
+        XCTAssertThrowsError(try SavedTokenHistory.read(at: url, imported: nil))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+        let db = try ActivityDatabase(url: url)
+        var first = session(.codex, model: "one", daysAgo: 20, tokens: 99, id: "old")
+        first.historyComplete = true
+        var sessions = (0..<250).map { session(.codex, model: "two", daysAgo: 1, tokens: 1, id: "s\($0)") }
+        var child = session(.codex, model: "two", daysAgo: 0, tokens: 2, id: "child")
+        child.parentSessionID = first.id
+        child.turns.append(first.turns[0])
+        sessions += [first, child]
+        var long = session(.claude, model: "three", daysAgo: 0, tokens: 1, id: "long")
+        long.turns = (0..<3001).map { index in
+            var turn = long.turns[0]
+            turn.id = "long-\(index)"
+            turn.modelSteps?[0].id = "step-\(index)"
+            return turn
+        }
+        sessions.append(long)
+        let health = ActivitySourceHealth(id: "fixture", status: "ready", checkedAt: now, message: "Example")
+        try db.merge([ActivityCollection(sessions: sessions, health: health)], now: now)
+        let window = try db.overview()
+        XCTAssertEqual(window.sessions.count, 250)
+        XCTAssertEqual(window.sessions.first { $0.id == long.id }?.turns.count, 3000)
+        let all = try XCTUnwrap(SavedTokenHistory.read(at: url, imported: nil, timeZone: utc))
+        XCTAssertEqual(all.total, 250 + 99 + 2 + 3001)
+        XCTAssertEqual(all.providers.first { $0.id == "codex" }?.tokens, 351)
+        XCTAssertEqual(all.total, all.modelTotals.reduce(0) { $0 + $1.tokens })
+        XCTAssertEqual(all.total, all.cumulative().last?.total)
+        XCTAssertEqual(all, TokenHistory.build(overview: ActivityOverview(generatedAt: now, sessions: sessions, sources: [health]), now: now, timeZone: utc))
+        XCTAssertEqual(try db.overview().sessions.count, 250)
+        let linked = directory.appendingPathComponent("linked.sqlite")
+        try FileManager.default.createSymbolicLink(at: linked, withDestinationURL: url)
+        XCTAssertThrowsError(try SavedTokenHistory.read(at: linked, imported: nil))
+    }
+
+    func testFileLocalTurnNumbersDoNotTransferReceiptsAcrossBackends() throws {
+        var first = session(.codex, model: "alpha", daysAgo: 3, tokens: 11, id: "earlier")
+        var second = session(.codex, model: "beta", daysAgo: 2, tokens: 13, id: "later")
+        first.codexBackend = .azure
+        second.codexBackend = .openai
+        first.turns[0].id = "codex:turn:rollout-2"
+        second.turns[0].id = first.turns[0].id
+        // Different sessions can reach the same cumulative counter from
+        // different baselines. The copied child below is still one step.
+        first.turns[0].modelSteps?[0].id = "codex:step:rollout-2:0:100"
+        second.turns[0].modelSteps?[0].id = "codex:step:rollout-2:0:100"
+        var inherited = second
+        inherited.id = "codex:child"
+        inherited.nativeID = "child"
+        inherited.parentSessionID = second.id
+        let snapshot = overview([inherited, second, first])
+        let report = ActivityAccounting.build(overview: snapshot, from: nil, to: now)
+        XCTAssertEqual(report.nativeObservations.count, 3)
+        XCTAssertEqual(report.receipts.filter(\.countsAsModelStep).count, 2)
+        XCTAssertEqual(Set(report.receipts.map(\.nativeTurnID)), ["codex:turn:rollout-2"])
+        let result = try XCTUnwrap(TokenHistory.build(overview: snapshot, now: now, timeZone: utc))
+        XCTAssertEqual(result.providers.first { $0.id == "codex" }?.tokens, 13)
+        XCTAssertEqual(result.providers.first { $0.id == "azure-openai" }?.tokens, 11)
+        XCTAssertEqual(result.total, 24)
+    }
+
     func testStartsAtTheFirstRecordedDayAndCountsOnlyDatedTokens() throws {
         let history = try XCTUnwrap(sample())
         XCTAssertEqual(history.total, 10_000)
@@ -160,6 +226,41 @@ final class TokenHistoryTests: XCTestCase {
         XCTAssertEqual(history.cumulative().last?.total, 3_500)
         XCTAssertEqual(history.modelTotals.first { $0.providerID == azure.id }?.tokens, 3_000)
         XCTAssertNil(history.modelTotals.first { $0.providerID == azure.id }?.modelID)
+    }
+
+    func testAzureCodexUsesOnlyMatchingBackendAndDayForImportTopUps() throws {
+        var azure = session(.codex, model: "gpt-6.1-sol", daysAgo: 1, tokens: 120, id: "az")
+        azure.codexBackend = .azure
+        var earlier = session(.codex, model: "gpt-6.1-sol", daysAgo: 2, tokens: 40, id: "earlier")
+        earlier.codexBackend = .azure
+        var direct = session(.codex, model: "gpt-6.1-sol", daysAgo: 1, tokens: 30, id: "direct")
+        direct.codexBackend = .openai
+        var other = session(.codex, model: "gpt-6.1-sol", daysAgo: 1, tokens: 15, id: "other")
+        other.codexBackend = .other
+        let observed = overview([azure, earlier, direct, other])
+        let native = try XCTUnwrap(TokenHistory.build(overview: observed, now: now, timeZone: utc))
+        XCTAssertEqual(native.total, 205)
+        XCTAssertEqual(native.providers.first { $0.id == "azure-openai" }?.tokens, 160)
+        XCTAssertEqual(native.providers.first { $0.id == "codex" }?.tokens, 30)
+        XCTAssertEqual(native.providers.first { $0.id == "codex:other" }?.tokens, 15)
+        let archive = importFile([
+            ("azure-openai", "Azure OpenAI", [isoDay(1): 100, isoDay(2): 70, isoDay(3): 90]),
+            ("codex", "Codex", [isoDay(1): 35]),
+            ("separate", "Azure OpenAI", [isoDay(1): 11]),
+        ])
+        let view = try XCTUnwrap(TokenHistory.build(overview: observed, now: now, timeZone: utc, imported: archive))
+        let entry = try XCTUnwrap(view.providers.first { $0.id == "azure-openai" })
+        XCTAssertFalse(entry.isImported)
+        XCTAssertEqual(entry.agent, .codex)
+        XCTAssertEqual(entry.recordedTokens, 160)
+        XCTAssertEqual(entry.importedTokens, 120)
+        XCTAssertEqual(entry.tokens, 280)
+        XCTAssertEqual(view.providers.first { $0.id == "codex" }?.tokens, 35)
+        XCTAssertEqual(view.providers.first { $0.id == "import:separate" }?.tokens, 11)
+        XCTAssertEqual(view.total, 341)
+        XCTAssertEqual(view.modelTotals.reduce(0) { $0 + $1.tokens }, view.total)
+        XCTAssertEqual(view.modelTotals.first { $0.providerID == entry.id && $0.modelID != nil }?.tokens, 120)
+        XCTAssertEqual(view.modelTotals.first { $0.providerID == entry.id && $0.modelID == nil }?.tokens, 160)
     }
 
     /// Claude Code and Codex are recorded here too. Adding an archive on top

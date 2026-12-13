@@ -213,18 +213,26 @@ public enum TranscriptFindings {
     /// Reads a Codex rollout once. Codex records each command with its exit code and
     /// output, and each file change as a diff, so the same patterns can be found.
     public static func analyzeCodex(url: URL, sessionID: String, project: String?, verifiers: ProjectVerifiers = .none) -> TranscriptAnalysis? {
-        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
-        defer { try? handle.close() }
-        guard let size = try? handle.seekToEnd() else { return nil }
-        let partial = size > UInt64(maximumBytes)
-        try? handle.seek(toOffset: partial ? size - UInt64(maximumBytes) : 0)
+        guard let file = try? CodexRollout(url.path) else { return nil }
+        return analyzeCodex(file: file, sessionID: sessionID, project: project, verifiers: verifiers)
+    }
+
+    static func analyzeCodex(file: CodexRollout, sessionID: String, project: String?, verifiers: ProjectVerifiers = .none,
+                             byteLimit: Int = maximumBytes) -> TranscriptAnalysis? {
+        guard byteLimit > 0, file.size > 0 else { return nil }
+        let budget = min(UInt64(byteLimit), file.size)
+        // A compressed seek would inflate the entire omitted prefix. Keep a
+        // bounded prefix instead and report partial coverage, never a full read.
+        let startOffset = file.compressed ? 0 : file.size - budget
+        do { try file.seek(toOffset: startOffset) } catch { return nil }
+        var partial = file.size > budget
         var events: [Event] = []
         var pendingChecks: [String: String] = [:]
         var tokens: [String: (at: Date, tokens: Int)] = [:]
         var contexts: [ContextPoint] = []
         var counter = 0
         var carry = Data()
-        var skipFirst = partial
+        var skipFirst = startOffset > 0
         let formatter = ISO8601DateFormatter(); formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         let plain = ISO8601DateFormatter()
         func date(_ value: Any?) -> Date? {
@@ -233,8 +241,8 @@ public enum TranscriptFindings {
         }
         func milliseconds(_ value: Any?) -> Date? { (value as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue / 1_000) } }
         func consume(_ line: Data) {
-            guard line.count <= maximumLineBytes, let root = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
-                  (root["type"] as? String) == "event_msg", let payload = root["payload"] as? [String: Any], let kind = payload["type"] as? String,
+            guard let root = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { partial = true; return }
+            guard (root["type"] as? String) == "event_msg", let payload = root["payload"] as? [String: Any], let kind = payload["type"] as? String,
                   let stamp = date(root["timestamp"]) else { return }
             if kind == "token_count" {
                 if let info = payload["info"] as? [String: Any], let last = info["last_token_usage"] as? [String: Any], let total = (last["total_tokens"] as? NSNumber)?.intValue {
@@ -291,18 +299,23 @@ public enum TranscriptFindings {
             default: break
             }
         }
-        while let chunk = try? handle.read(upToCount: 4 * 1_024 * 1_024), !chunk.isEmpty {
+        while file.offset < startOffset + budget {
+            let remaining = Int(startOffset + budget - file.offset)
+            guard let chunk = try? file.read(upToCount: min(remaining, 256 * 1_024)), !chunk.isEmpty else { return nil }
             carry.append(chunk)
             var start = carry.startIndex
             while let newline = carry[start...].firstIndex(of: 10) {
                 let line = carry[start ..< newline]
                 if skipFirst { skipFirst = false }
-                else if !line.isEmpty, line.count <= maximumLineBytes, line.range(of: Data("\"item_completed\"".utf8)) != nil || line.range(of: Data("\"token_count\"".utf8)) != nil { consume(Data(line)) }
+                else if line.count > maximumLineBytes { partial = true }
+                else if !line.isEmpty, line.range(of: Data("\"item_completed\"".utf8)) != nil || line.range(of: Data("\"token_count\"".utf8)) != nil { consume(Data(line)) }
                 start = carry.index(after: newline)
             }
             carry = Data(carry[start...])
-            if carry.count > maximumLineBytes { carry = Data() }
+            if carry.count > maximumLineBytes { carry = Data(); skipFirst = true; partial = true }
         }
+        guard file.isCurrent() else { return nil }
+        if !carry.isEmpty { partial = true }
         events.sort { $0.at < $1.at }
         return analyze(events: events, sessionID: sessionID, tokensByMessage: tokens, partial: partial, contexts: contexts)
     }

@@ -11,6 +11,9 @@ struct TokenHistoryView: View {
 
     @State private var history: TokenHistory?
     @State private var loaded = false
+    @State private var readFailed = false
+    @State private var recountRequested = false
+    @State private var isReading = false
     @State private var hoveredDay: Date?
     @State private var showTable = false
     @State private var showModels = false
@@ -40,7 +43,7 @@ struct TokenHistoryView: View {
         var outside = 0
         var result: [String: Color] = [:]
         for entry in history.providers {
-            if let agent = entry.agent { result[entry.id] = BridgeTheme.color(forParticipant: agent.rawValue) }
+            if let agent = entry.agent, entry.id == agent.rawValue { result[entry.id] = BridgeTheme.color(forParticipant: agent.rawValue) }
             else { result[entry.id] = BridgeTheme.importedTone(outside); outside += 1 }
         }
         return result
@@ -52,6 +55,12 @@ struct TokenHistoryView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                if readFailed {
+                    Label(history == nil ? "Saved history couldn’t be read. Refresh to try again." :
+                            "Showing the last successful count. Use Recount to try again.",
+                          systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(BridgeTheme.warning).font(BridgeFont.secondary)
+                }
                 if let history {
                     hero(history)
                     providerCards(history)
@@ -60,6 +69,8 @@ struct TokenHistoryView: View {
                     keyFacts(history)
                     weekly(history)
                     footer(history)
+                } else if readFailed {
+                    EmptyView()
                 } else if loaded && !isCollecting {
                     empty
                 } else {
@@ -73,17 +84,31 @@ struct TokenHistoryView: View {
             .frame(maxWidth: 1_120, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
-        // Rebuilt only when a newer snapshot arrives, and off the main thread:
-        // a year of history is a few thousand records.
+        // The dashboard is a recent-session window, not a lifetime ledger.
         .task(id: ReloadKey(overview: overview, importRevision: importRevision)) {
+            isReading = true
+            defer { if !Task.isCancelled { isReading = false; recountRequested = false } }
             let snapshot = overview
             let imported = TokenHistoryImportStore.shared.current()
-            let built = await Task.detached(priority: .utility) {
-                TokenHistory.build(overview: snapshot, now: snapshot.generatedAt, imported: imported)
-            }.value
-            guard !Task.isCancelled else { return }
-            history = built
-            loaded = true
+            let env = ProcessInfo.processInfo.environment
+            let fixture = TestIsolation.isRunning || env["BRIDGE_UI_PREVIEW"] == "1" || env["BRIDGE_REFRESH_FIXTURE"] != nil
+            do {
+                let built: TokenHistory?
+                if fixture {
+                    built = await Task.detached(priority: .utility) {
+                        TokenHistory.build(overview: snapshot, now: snapshot.generatedAt, imported: imported)
+                    }.value
+                } else {
+                    built = try await SavedTokenHistory.shared.load(asOf: snapshot.generatedAt, imported: imported,
+                                                                    force: recountRequested)
+                }
+                guard !Task.isCancelled else { return }
+                history = built
+                readFailed = false
+                loaded = true
+            } catch {
+                if !Task.isCancelled { readFailed = true }
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: TokenHistoryImportStore.didChange)) { _ in importRevision += 1 }
         .accessibilityIdentifier("bridge.token-history")
@@ -115,6 +140,17 @@ struct TokenHistoryView: View {
                     }
                     .help("\(history.total.formatted()) tokens")
                     Text(subtitle(history)).font(BridgeFont.secondary).foregroundStyle(BridgeTheme.textSecondary)
+                    HStack(spacing: 8) {
+                        Text("All saved sessions · as of \(history.generatedAt.formatted(date: .abbreviated, time: .shortened))")
+                            .font(BridgeFont.caption).foregroundStyle(BridgeTheme.textSecondary)
+                        Button {
+                            recountRequested = true; importRevision += 1
+                        } label: {
+                            Label(isReading ? "Counting…" : "Recount", systemImage: "arrow.clockwise")
+                        }
+                        .disabled(isReading).controlSize(.small)
+                        .help("Recalculate from saved receipts now. Automatic recounts are spaced at least five minutes apart.")
+                    }
                 }
                 Spacer(minLength: 12)
                 legend(history)

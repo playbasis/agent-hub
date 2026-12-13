@@ -144,11 +144,29 @@ public struct ActivityTurn: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
+/// Harness identity is independent of its inference backend. Never store a
+/// custom endpoint, organization name or arbitrary configured provider ID.
+public enum CodexModelBackend: String, Codable, Sendable {
+    case openai, azure, other
+
+    static func reported(_ value: Any?) -> Self? {
+        guard let value, !(value is NSNull) else { return nil }
+        guard let text = value as? String else { return .other }
+        switch text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "openai": return .openai
+        case "azure": return .azure
+        default: return .other
+        }
+    }
+}
+
 public struct ActivitySession: Codable, Equatable, Identifiable, Sendable {
     /// Provider-prefixed native session identity (codex:<id> or claude:<id>).
     public var id: String
     public var provider: AgentName
     public var nativeID: String
+    /// Nil on legacy records with no backend evidence.
+    public var codexBackend: CodexModelBackend? = nil
     public var title: String
     public var projectPath: String?
     public var createdAt: Date

@@ -3,7 +3,8 @@ import Foundation
 extension CodexActivityParser {
     /// Adds checkpoint metadata to existing native turn IDs. rootTurnId is a
     /// causal goal correlation (children can share it), never a turn alias.
-    static func enrichModelSteps(_ value: ActivitySession, telemetry: CodexModelStepReader.Result) -> ActivitySession {
+    static func enrichModelSteps(_ value: ActivitySession, telemetry: CodexModelStepReader.Result,
+                                 transcript: CodexActivityTranscript? = nil) -> ActivitySession {
         var session = value
         session.warnings.append(contentsOf: telemetry.warnings)
         var byID = Dictionary(session.turns.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
@@ -14,6 +15,16 @@ extension CodexActivityParser {
             // turn page. Do not manufacture turns from bare context alone.
             guard prior != nil || !metadata.modelSteps.isEmpty else { continue }
             var turn = prior ?? ActivityTurn(id: id, status: metadata.status)
+            // A migrated app-server may have no projected turns yet. The
+            // matching rollout can still establish recorded tools and edits.
+            // Never borrow from another turn or replace the checkpoint sum.
+            if prior == nil, let native = transcript?.turns[nativeID] {
+                turn.promptCount = native.observedPromptCount
+                turn.toolCount = native.observedToolCount
+                turn.categories = native.categories
+                turn.artifacts = native.artifacts.values.sorted { $0.id < $1.id }
+                if !native.skills.isEmpty { turn.skills = Array(native.skills.values).mergingSkillUses([]) }
+            }
             turn.startedAt = turn.startedAt ?? metadata.startedAt
             turn.completedAt = turn.completedAt ?? metadata.completedAt
             if turn.durationSeconds == nil, let start = turn.startedAt, let end = turn.completedAt, end >= start {
@@ -39,11 +50,11 @@ extension CodexActivityParser {
         }
         session.models = Array(Set(session.turns.compactMap(\.model) + session.turns.flatMap { ($0.modelSteps ?? []).compactMap(\.model) })).sorted()
         session.efforts = Array(Set(session.turns.compactMap(\.effort) + session.turns.flatMap { ($0.modelSteps ?? []).compactMap(\.effort) })).sorted()
-        if !telemetry.turns.isEmpty || telemetry.hitBudget || telemetry.hitDeadline || telemetry.hitLimit {
-            session.historyComplete = session.historyComplete && telemetry.finished && !telemetry.hitLimit
-        }
-        if telemetry.hitBudget || telemetry.hitDeadline || !telemetry.finished {
-            session.warnings.append("Model-step history is still being read in bounded passes. Counts are observed lower bounds; a later refresh resumes the saved position.")
+        session.historyComplete = session.historyComplete && telemetry.finished && !telemetry.hitLimit
+        if telemetry.hitBudget || telemetry.hitDeadline {
+            session.warnings.append("Model-step history is still being read in bounded passes. Counts are observed lower bounds; a later refresh can continue the scan.")
+        } else if !telemetry.finished {
+            session.warnings.append("Model-step history could not be fully verified. Missing usage is unknown, not zero.")
         }
         session.warnings = Array(Set(session.warnings)).sorted()
         return session

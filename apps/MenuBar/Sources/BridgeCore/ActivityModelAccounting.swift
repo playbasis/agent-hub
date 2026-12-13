@@ -100,6 +100,7 @@ public enum ActivityModelAccounting {
     private struct StepOwner {
         var session: String
         var native: NativeID
+        var rawTurnID: String
         var partial: Bool
         var intervalStart: Date?
         var intervalEnd: Date?
@@ -175,8 +176,8 @@ public enum ActivityModelAccounting {
         var buckets: [Key: Bucket] = [:]
         for receipt in receipts {
             if receipt.kind == .modelStep && !receipt.includedInTotals { continue }
-            let native = NativeID(provider: receipt.provider, id: receipt.nativeTurnID)
-            let owner = StepOwner(session: receipt.sessionID, native: native, partial: receipt.countIsPartial,
+            let native = NativeID(provider: receipt.provider, id: receipt.scopedTurnID)
+            let owner = StepOwner(session: receipt.sessionID, native: native, rawTurnID: receipt.nativeTurnID, partial: receipt.countIsPartial,
                 intervalStart: receipt.intervalStart, intervalEnd: receipt.intervalEnd)
             let observed = receipt.countsAsModelStep
             let unmeasured = receipt.kind == .unplacedNativeUsage || (receipt.kind == .unmeasured && receipt.countIsPartial)
@@ -274,9 +275,22 @@ public enum ActivityModelAccounting {
         func synthetic(_ turn: ActivityTurn) -> Bool {
             turn.usage.provenance == .unavailable && (turn.status == "submission_observed" || turn.id.hasSuffix(":pending-prompts"))
         }
-        func steps(_ turn: ActivityTurn, provider: AgentName) -> [ActivityModelStep]? {
-            if let values = turn.modelSteps { return values }
-            guard provider == .claude, !synthetic(turn) else { return nil }
+        func steps(_ turn: ActivityTurn, session: ActivitySession) -> [ActivityModelStep]? {
+            if let values = turn.modelSteps {
+                // A generated ordinal and cumulative count aren't globally
+                // unique across inference backends. Keep copies within each
+                // backend deduplicated, including after a timestamp rewrite.
+                guard NativeTurnScope.isLocal(session.provider, turn.id),
+                      let backend = session.codexBackend, backend != .openai else { return values }
+                let prefix = "codex:step:" + turn.id.dropFirst("codex:turn:".count) + ":"
+                return values.map { value in
+                    guard value.id.hasPrefix(prefix) else { return value }
+                    var scoped = value
+                    scoped.id += ":backend:" + backend.rawValue
+                    return scoped
+                }
+            }
+            guard session.provider == .claude, !synthetic(turn) else { return nil }
             return [ActivityModelStep(id: turn.id, timestamp: ActivityAnalytics.timestamp(turn), model: turn.model, effort: turn.effort,
                 usage: turn.usage, evidence: "claude-request/legacy", usageIsPartial: turn.usageIsPartial)]
         }
@@ -306,7 +320,7 @@ public enum ActivityModelAccounting {
         var canonical: [NativeID: ActivityModelStep] = [:]
         for session in byID.values.sorted(by: { $0.observedAt == $1.observedAt ? $0.id < $1.id : $0.observedAt < $1.observedAt }) {
             for turn in owned[session.id] ?? [] {
-                for step in steps(turn, provider: session.provider) ?? [] where normalized(step.id) != nil {
+                for step in steps(turn, session: session) ?? [] where normalized(step.id) != nil {
                     let identity = NativeID(provider: session.provider, id: step.id)
                     canonical[identity] = canonical[identity].map { merging($0, step) } ?? step
                 }
@@ -326,10 +340,11 @@ public enum ActivityModelAccounting {
                 : "\(key.provider.rawValue):turn:\(owner.native.id):\(kind.rawValue)"
             let included = kind == .modelStep || kind == .nativeUsageRemainder
             receipts.append(ActivityAccountingReceipt(id: identity, provider: key.provider, sessionID: owner.session,
-                nativeTurnID: owner.native.id, projectPath: source.projectPath, kind: kind,
+                nativeTurnID: owner.rawTurnID, projectPath: source.projectPath, kind: kind,
                 timestamp: kind == .modelStep ? date : nil,
                 intervalStart: owner.intervalStart, intervalEnd: owner.intervalEnd, observedAt: source.observedAt,
-                model: key.model, effort: effort, speed: speed, usage: metadataUsage ?? usage ?? TokenUsage(),
+                model: key.model, effort: effort, speed: speed, codexBackend: source.codexBackend,
+                usage: metadataUsage ?? usage ?? TokenUsage(),
                 usageIsPartial: receiptUsagePartial, countIsPartial: partial || unmeasured,
                 evidence: evidence, includedInTotals: included,
                 timeBasis: kind == .modelStep ? .providerEvent : (kind == .nativeUsageRemainder ? .nativeInterval : .unplaced)))
@@ -348,13 +363,13 @@ public enum ActivityModelAccounting {
         }
         for session in ordered {
             for turn in owned[session.id] ?? [] {
-                let native = NativeID(provider: session.provider, id: turn.id)
+                let native = NativeID(provider: session.provider, id: NativeTurnScope.key(session.provider, session.id, turn.id))
                 guard seenTurns.insert(native).inserted else { continue }
-                let values = steps(turn, provider: session.provider)
+                let values = steps(turn, session: session)
                 let unplaceable = values?.contains { normalized($0.id) == nil || ($0.timestamp == nil && (from != nil || to != nil)) } == true
                 let partial = (turn.modelSteps != nil ? turn.modelStepsComplete != true : turn.usageIsPartial == true)
                     || unplaceable || (turn.modelSteps == nil && session.provider == .claude && !session.historyComplete)
-                let owner = StepOwner(session: session.id, native: native, partial: partial,
+                let owner = StepOwner(session: session.id, native: native, rawTurnID: turn.id, partial: partial,
                     intervalStart: turn.startedAt, intervalEnd: turn.completedAt)
                 if let values {
                     for step in values where normalized(step.id) != nil {

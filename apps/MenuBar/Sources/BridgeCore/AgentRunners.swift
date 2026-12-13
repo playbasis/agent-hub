@@ -149,6 +149,13 @@ public struct CodexRunner: AgentRunner {
         self.configuration = configuration
     }
 
+    /// Which Codex launches a turn. GPT-6 and later go to the maintained desktop client, which reads and runs
+    /// newer models than the npm client on PATH; everything else, and any explicitly configured path, runs as set.
+    static func launchExecutable(model: String, command: String, desktopCandidates: [URL]? = nil) throws -> String {
+        guard CodexModelPresets.needsDesktopClient(model) else { return command }
+        return try CodexActivityCollector.reportingExecutable(command, desktopCandidates: desktopCandidates).path
+    }
+
     public func run(
         project: URL,
         prompt: String,
@@ -198,14 +205,7 @@ public struct CodexRunner: AgentRunner {
             initial.append("-")
             arguments = initial
         }
-        let executable: String
-        if [CodexModelPresets.sol62, CodexModelPresets.astra62].contains(configuration.codexModel) {
-            // The same installed native client that reads newer rollout formats
-            // is more likely to support these IDs. An explicit path still wins.
-            executable = try CodexActivityCollector.reportingExecutable(configuration.codexCommand).path
-        } else {
-            executable = configuration.codexCommand
-        }
+        let executable = try Self.launchExecutable(model: configuration.codexModel, command: configuration.codexCommand)
         let startedAt = Date()
         let process = try await ProcessRunner.run(
             executable: executable,
@@ -786,9 +786,8 @@ enum ClaudeTranscriptReader {
 }
 
 enum CodexTranscriptReader {
-    static func telemetry(sessionID: String, turnID: String?, startedAt: Date) -> AgentTelemetry {
-        let root = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".codex/sessions", isDirectory: true)
+    static func telemetry(sessionID: String, turnID: String?, startedAt: Date,
+                          root: URL = ProjectAnalyzer.defaultCodexRoot) -> AgentTelemetry {
         guard let enumerator = FileManager.default.enumerator(
             at: root,
             includingPropertiesForKeys: nil,
@@ -798,18 +797,32 @@ enum CodexTranscriptReader {
         }
         var transcript: URL?
         while let url = enumerator.nextObject() as? URL {
-            if url.pathExtension == "jsonl", url.deletingPathExtension().lastPathComponent.hasSuffix("-" + sessionID) {
-                transcript = url
-                break
-            }
+            guard !Task.isCancelled else { return AgentTelemetry(warnings: ["Codex transcript lookup interrupted."]) }
+            let plain = url.pathExtension == "zst" ? url.deletingPathExtension() : url
+            guard plain.pathExtension == "jsonl", plain.deletingPathExtension().lastPathComponent.hasSuffix("-" + sessionID) else { continue }
+            // Open the logical path so a matching live file always wins.
+            transcript = plain
+            if url.pathExtension == "jsonl" { break }
         }
-        guard let transcript, let file = try? LiveTailFile.stat(transcript) else {
+        guard let transcript, let file = try? CodexRollout(transcript.path) else {
             return AgentTelemetry(warnings: ["Codex transcript was unavailable."])
         }
         let end = file.size
         let limit: UInt64 = 8 * 1_024 * 1_024
+        // This post-run probe needs the very last turn. Never inflate an
+        // unbounded prefix or substitute an older turn from a partial archive.
+        guard !file.compressed || end <= limit else {
+            return AgentTelemetry(warnings: ["The compressed Codex transcript exceeded the turn lookup budget."])
+        }
         let offset = end > limit ? end - limit : 0
-        guard let bytes = try? LiveTailFile.read(transcript, expecting: file.identity, offset: offset, count: Int(end - offset)) else { return AgentTelemetry() }
+        var bytes = Data()
+        do {
+            try file.seek(toOffset: offset)
+            while let chunk = try file.read(upToCount: 65_536) { bytes.append(chunk) }
+            guard file.offset == end, file.isCurrent() else { throw CodexRollout.Failure.changed }
+        } catch {
+            return AgentTelemetry(warnings: ["The Codex transcript changed or could not be decoded."])
+        }
         let lines = bytes.split(separator: 0x0a).dropFirst(offset == 0 ? 0 : 1)
         return telemetry(lines: lines, turnID: turnID, startedAt: startedAt)
     }

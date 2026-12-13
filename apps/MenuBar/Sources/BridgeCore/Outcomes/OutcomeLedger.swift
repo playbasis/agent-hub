@@ -310,7 +310,7 @@ public final class OutcomeLedger: @unchecked Sendable {
     public static let didChange = Notification.Name("OutcomeLedgerDidChange")
 
     public static let shared: OutcomeLedger = {
-        let environment = ProcessInfo.processInfo.environment
+        let environment = TestIsolation.storageEnvironment()
         if environment["BRIDGE_UI_PREVIEW"] == "1" {
             return OutcomeLedger(url: environment["BRIDGE_OUTCOME_LEDGER"].flatMap { $0.hasPrefix("/") ? URL(fileURLWithPath: $0) : nil })
         }

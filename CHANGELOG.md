@@ -4,6 +4,15 @@
 
 ### Added
 
+- Read compressed Codex history directly, without a separate decoder
+  installation or temporary plain-text transcript copies. The first source
+  build resolves the pinned upstream Zstandard package.
+- Find attached side chats and older subagents as separate relationships.
+  Use `bridge codex` to check the local client, its models and feature flags.
+  Added GPT-6.3 Astra to the model suggestions and dated credit estimates.
+- Recount all saved sessions from **Usage → Token History**. The chart
+  shows the snapshot time while newer activity is being counted.
+
 - Optional operating handovers in Projects → Overview. Inspect a pinned
   local text document and switch between dated evidence and open sign-off
   checks. A target date is a plan, not a completed release. A local resumption
@@ -23,6 +32,16 @@
   and read the [Antigravity reporting guide](docs/ANTIGRAVITY-REPORTING.md).
 
 ### Fixed
+
+- A missing, damaged or partially projected rollout no longer authorizes
+  clearing saved turns. When the live file returns, it takes precedence.
+- File-local Codex turn numbers no longer mix unrelated model providers.
+  Copied model checkpoints still count once. Azure and other identified
+  external backends do not contribute to ChatGPT credit estimates.
+- Match native Azure usage only to the exact `azure-openai` import series.
+  For a matching day, keep the larger measurement rather than adding both.
+- Tests use separate Hub storage. The isolated test runner verifies that
+  the real Hub and provider folders cannot be read or written.
 
 - Projects can open from a compact local summary before loading full turn
   detail. Collection-clock updates no longer rebuild unchanged workstream
@@ -44,6 +63,11 @@
   Worktree checks read refs and ancestry without running worktree filters.
 
 ### Known limits
+
+- Older history arrives over multiple refreshes. Recount reads saved
+  evidence; it does not restore deleted sessions or contact a provider.
+  An archive with missing fields may still leave totals partial. Daily
+  overlap is not proof of request-level identity. See [history rules](docs/TOKEN-HISTORY-IMPORT.md).
 
 - Antigravity reads bounded, local history. A trajectory step is not a
   model request, a requested tool call is not a completed action, and

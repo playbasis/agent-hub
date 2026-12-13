@@ -21,9 +21,13 @@ final class JEVToolEvidenceProbeTests: XCTestCase {
         let data = try FileHandle(fileDescriptor: fd, closeOnDealloc: false).read(upToCount: 4_194_305) ?? Data()
         guard data.count <= 4_194_304 else { XCTFail("Mapping too large"); return }
         guard let mapping = try JSONSerialization.jsonObject(with: data) as? [String: [String: Any]] else { XCTFail("Invalid mapping"); return }
+        // BridgePaths redirects to scratch space under XCTest. Preserve the
+        // separate check against the real database for this explicit probe.
+        let operatorDatabase = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/ClaudeCodexBridge/activity.sqlite")
         var fixtureStat = stat()
         guard lstat(fixturePath, &fixtureStat) == 0, fixtureStat.st_mode & S_IFMT == S_IFREG, fixtureStat.st_uid == getuid(), fixtureStat.st_mode & 0o077 == 0, fixtureStat.st_nlink == 1,
-              URL(fileURLWithPath: fixturePath).resolvingSymlinksInPath() != BridgePaths.applicationSupport.appendingPathComponent("activity.sqlite").resolvingSymlinksInPath() else { XCTFail("Private database fixture required"); return }
+              URL(fileURLWithPath: fixturePath).resolvingSymlinksInPath() != operatorDatabase.resolvingSymlinksInPath() else { XCTFail("Private database fixture required"); return }
         let overview = try await ActivityReportingService(databaseURL: URL(fileURLWithPath: fixturePath)).overview()
         func normalizedStatus(_ value: String) -> String {
             switch value.lowercased() {

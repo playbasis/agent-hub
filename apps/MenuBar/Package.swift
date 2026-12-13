@@ -15,11 +15,15 @@ let package = Package(
     ],
     dependencies: [
         .package(path: "../../packages/WorkspaceContracts"),
+        // Link the upstream decoder into both executables. No PATH lookup,
+        // Homebrew installation, or external process is needed at runtime.
+        .package(url: "https://github.com/facebook/zstd.git", exact: "1.5.7"),
     ],
     targets: [
         .target(
             name: "BridgeCore",
-            dependencies: [.product(name: "WorkspaceContracts", package: "WorkspaceContracts")],
+            dependencies: [.product(name: "WorkspaceContracts", package: "WorkspaceContracts"),
+                           .product(name: "libzstd", package: "zstd")],
             resources: [.process("Resources")],
             linkerSettings: [
                 .linkedLibrary("sqlite3"),
@@ -43,7 +47,8 @@ let package = Package(
         ),
         .testTarget(
             name: "BridgeCoreTests",
-            dependencies: ["BridgeCore", .product(name: "WorkspaceContracts", package: "WorkspaceContracts")]
+            dependencies: ["BridgeCore", .product(name: "WorkspaceContracts", package: "WorkspaceContracts"),
+                           .product(name: "libzstd", package: "zstd")]
         ),
         .testTarget(
             name: "BridgeUITests",

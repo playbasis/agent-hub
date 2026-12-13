@@ -819,6 +819,10 @@
           "type": "string",
           "minLength": 1
         },
+        "codexBackend": {
+          "enum": ["openai", "azure", "other"],
+          "description": "Optional model backend recorded by the Codex harness, not a billing plan. Omitted for older records or when unknown."
+        },
         "nativeTurnID": {
           "type": "string",
           "minLength": 1

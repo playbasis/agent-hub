@@ -7,7 +7,7 @@ import Foundation
 public final class EstimateStore: @unchecked Sendable {
     /// Previews keep forecasts in memory unless BRIDGE_ESTIMATE_RECORD names a scratch file.
     public static let shared: EstimateStore = {
-        let environment = ProcessInfo.processInfo.environment
+        let environment = TestIsolation.storageEnvironment()
         if environment["BRIDGE_UI_PREVIEW"] == "1" {
             return EstimateStore(url: environment["BRIDGE_ESTIMATE_RECORD"].flatMap { $0.hasPrefix("/") ? URL(fileURLWithPath: $0) : nil })
         }

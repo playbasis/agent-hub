@@ -182,7 +182,7 @@ public enum LiveWork {
             guard let at = latestDate(item) else { continue }
             if latest == nil || at > latestAt || (at == latestAt && item.id > latest!.id) { latest = item; latestAt = at }
         }
-        let newestTurnSteps = latest.map { item in steps.filter { item.id == $0.provider.rawValue + ":" + $0.nativeTurnID } } ?? steps
+        let newestTurnSteps = latest.map { item in steps.filter { item.id == $0.observationID } } ?? steps
         let latestStep = newestTurnSteps.max { ($0.timestamp ?? .distantPast) < ($1.timestamp ?? .distantPast) }
         let stamps = native.flatMap { [$0.startedAt, $0.completedAt].compactMap { $0 } }.filter { valid($0, at: clock) }
             + steps.compactMap(\.timestamp)

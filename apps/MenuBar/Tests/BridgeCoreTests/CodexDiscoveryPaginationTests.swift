@@ -7,6 +7,195 @@ import XCTest
 final class CodexDiscoveryPaginationTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
 
+    func testAttachedChatsAreOwnerScopedDeduplicatedAndNotSpawnedAgents() async throws {
+        let state = CodexDiscoveryPagination()
+        let collector = makeCollector(state)
+        var calls: [String] = []
+        var reads: [String] = []
+        var owner = thread("parent"); owner["attachedToThreadId"] = NSNull()
+        var side = thread("side"); side["attachedToThreadId"] = "parent"; side["forkedFromId"] = "another"
+        var changed = thread("changed"); changed["attachedToThreadId"] = "parent"
+        let result = await collector.collect(now: now, knownSessions: []) { method, params in
+            let p = params ?? [:], id = params?["threadId"] as? String ?? ""
+            switch method {
+            case "account/usage/read": return ["summary": [:]]
+            case "thread/list":
+                XCTAssertEqual(p["modelProviders"] as? [String], [])
+                XCTAssertNil(p["includeAttachedThreads"])
+                XCTAssertEqual(p["useStateDbOnly"] as? Bool, true)
+                if let parent = p["attachedToThreadId"] as? String {
+                    XCTAssertNil(p["ancestorThreadId"])
+                    XCTAssertNil(p["parentThreadId"])
+                    calls.append(parent)
+                    return ["data": [side, side, changed]]
+                }
+                return ["data": p["ancestorThreadId"] == nil ? [owner] : []]
+            case "thread/goal/get": return ["goal": NSNull()]
+            case "thread/read":
+                reads.append(id)
+                if id == "side" { return ["thread": side] }
+                if id == "changed" {
+                    var stale = changed; stale["attachedToThreadId"] = "someone-else"
+                    return ["thread": stale]
+                }
+                return ["thread": owner]
+            case "thread/turns/list": return ["data": []]
+            default: XCTFail("Unexpected method \(method)"); return [:]
+            }
+        }
+        XCTAssertEqual(calls, ["parent"])
+        XCTAssertEqual(reads.filter { $0 == "side" }.count, 1)
+        XCTAssertEqual(Set(result.sessions.map(\.nativeID)), ["parent", "side"])
+        let chat = try XCTUnwrap(result.sessions.first { $0.nativeID == "side" })
+        XCTAssertNil(chat.parentSessionID)
+        XCTAssertFalse(chat.isChild)
+        XCTAssertTrue(chat.warnings.contains { $0.contains("Attached side chat") })
+        XCTAssertTrue(chat.warnings.contains { $0.contains("Forked conversation") })
+        XCTAssertTrue(result.health.message.contains("changed ownership"))
+    }
+
+    func testOwnerAndSideChatCursorsAreIndependentOfGlobalAndSpawnedHistory() async {
+        let collector = makeCollector()
+        var owners: [String] = [], sideCursors: [String] = []
+        var owner = thread("parent"); owner["attachedToThreadId"] = NSNull()
+        var side = thread("side"); side["attachedToThreadId"] = "parent"
+        let list: ([String: Any]) throws -> [String: Any] = { params in
+            let cursor = params["cursor"] as? String
+            if params["ancestorThreadId"] != nil { return ["data": []] }
+            if let attached = params["attachedToThreadId"] as? String {
+                sideCursors.append(attached + ":" + (cursor ?? "start"))
+                if attached == "parent" {
+                    if cursor == nil { return ["data": [side], "nextCursor": "side-page"] }
+                    // A legacy server ignoring the owner filter must not leak
+                    // some unrelated global page into the side-chat slot.
+                    return ["data": [self.thread("wrong")]]
+                }
+                return ["data": []]
+            }
+            if !(params["sourceKinds"] as? [String] ?? []).contains("subAgent") {
+                owners.append(cursor ?? "start")
+                if cursor == nil { return ["data": [owner], "nextCursor": "owner-page"] }
+                return ["data": [self.thread("older-owner")]]
+            }
+            return cursor == nil ? ["data": [owner], "nextCursor": "global-page"] : ["data": []]
+        }
+        let first = await collect(collector, attachments: ["side": "parent"], list: list)
+        let second = await collect(collector, list: list)
+        _ = await collect(collector, list: list)
+        XCTAssertTrue(first.sessions.contains { $0.nativeID == "side" })
+        XCTAssertEqual(owners, ["start", "owner-page"])
+        XCTAssertEqual(sideCursors, ["parent:start", "parent:side-page", "older-owner:start"])
+        XCTAssertTrue(second.health.message.contains("did not match its owner"))
+        XCTAssertFalse(second.sessions.contains { $0.nativeID == "wrong" })
+    }
+
+    func testLegacyProviderRejectionFallsBackOnceAndNeverProbesUnadvertisedAttachments() async {
+        let collector = makeCollector()
+        var retries = 0
+        let result = await collector.collect(now: now, knownSessions: []) { method, params in
+            switch method {
+            case "thread/list":
+                XCTAssertNil(params?["attachedToThreadId"])
+                if params?["modelProviders"] != nil {
+                    retries += 1
+                    throw CodexAppServerSession.RPCError(message: "Unknown field modelProviders")
+                }
+                return ["data": params?["ancestorThreadId"] == nil ? [self.thread("one")] : []]
+            case "thread/read": return ["thread": self.thread("one")]
+            case "thread/turns/list": return ["data": []]
+            case "thread/goal/get": return ["goal": NSNull()]
+            case "account/usage/read": return ["summary": [:]]
+            default: XCTFail("Unexpected method \(method)"); return [:]
+            }
+        }
+        XCTAssertEqual(retries, 1)
+        XCTAssertEqual(result.sessions.map(\.nativeID), ["one"])
+        XCTAssertTrue(result.health.message.contains("default history"))
+        XCTAssertTrue(result.health.message.contains("attached history is unconfirmed"))
+    }
+
+    func testModernGlobalListHidingSubagentsStillSweepsOlderOwnersWhileGoalRuns() async {
+        let state = CodexDiscoveryPagination()
+        let collector = makeCollector(state)
+        let owners = (0..<9).map { i -> [String: Any] in
+            var value = thread("owner-\(i)")
+            value["parentThreadId"] = NSNull()
+            value["attachedToThreadId"] = NSNull()
+            return value
+        }
+        var covered = Set<String>(), deepPages = [Int](), found = Set<String>(), visits = 0
+        let list: ([String: Any]) throws -> [String: Any] = { params in
+            if params["attachedToThreadId"] != nil { return ["data": []] }
+            guard let ancestor = params["ancestorThreadId"] as? String else {
+                // The new global listing returns *no* subagents, even when
+                // explicitly requested. No cursor: all nine roots fit.
+                return ["data": owners]
+            }
+            let limit = params["limit"] as? Int ?? 0
+            if ancestor == "owner-0" {
+                return ["data": [self.thread("active-child", parent: ancestor)]]
+            }
+            visits += 1
+            covered.insert(ancestor)
+            if ancestor == "owner-1" {
+                let start = Int(params["cursor"] as? String ?? "0") ?? 0
+                deepPages.append(start)
+                return self.children(params, count: 47)
+            }
+            XCTAssertGreaterThan(limit, 0)
+            return ["data": [self.thread("hidden-\(ancestor)", parent: ancestor)]]
+        }
+        for _ in 0..<24 {
+            visits = 0
+            let result = await collect(collector, goals: ["owner-0"], list: list)
+            XCTAssertLessThanOrEqual(visits, 4)
+            XCTAssertLessThanOrEqual(result.sessions.count, 90)
+            XCTAssertTrue(result.sessions.contains { $0.nativeID == "active-child" })
+            found.formUnion(result.sessions.map(\.nativeID))
+            if found.contains("child-46") { break }
+        }
+        XCTAssertEqual(covered, Set((1..<9).map { "owner-\($0)" }))
+        XCTAssertTrue(found.contains("hidden-owner-8"))
+        XCTAssertTrue(found.contains("child-46"), "Even the final partial page must be hydrated")
+        XCTAssertEqual(deepPages, deepPages.sorted())
+        XCTAssertEqual(Set(deepPages).count, deepPages.count, "A large old tree must not restart from the head")
+    }
+
+    func testModernOwnerSweepReservesSlotsAgainstPriorityAndDeferredPressure() async {
+        let state = CodexDiscoveryPagination()
+        var progress = state.snapshot()
+        progress.deferredIDs = (0..<8).map { "deferred-\($0)" }
+        state.store(progress)
+        let known = (0..<30).map { self.known("pinned-\($0)", goal: $0 < 25) }
+        var root = thread("old-root")
+        root["parentThreadId"] = NSNull()
+        root["attachedToThreadId"] = NSNull()
+        var ownerSweep = false, activeSweep = false
+        let result = await collect(makeCollector(state), known: known, goals: ["pinned-0"]) { params in
+            let limit = params["limit"] as? Int ?? 0
+            XCTAssertGreaterThan(limit, 0)
+            if let ancestor = params["ancestorThreadId"] as? String {
+                if ancestor == "old-root" { ownerSweep = true }
+                if ancestor == "pinned-0" { activeSweep = true }
+                return ["data": (0..<limit).map { self.thread("\(ancestor)-child-\($0)", parent: ancestor) }]
+            }
+            if params["attachedToThreadId"] != nil { return ["data": []] }
+            if !(params["sourceKinds"] as? [String] ?? []).contains("subAgent") { return ["data": [root]] }
+            let older = params["cursor"] != nil
+            let entries = (0..<limit).map { index -> [String: Any] in
+                var row = self.thread((older ? "old-" : "fresh-") + String(index))
+                row["attachedToThreadId"] = NSNull()
+                return row
+            }
+            return ["data": entries, "nextCursor": older ? "next" : "older"]
+        }
+        XCTAssertTrue(ownerSweep && activeSweep)
+        XCTAssertTrue(result.sessions.contains { $0.nativeID == "old-root-child-0" })
+        XCTAssertTrue(result.sessions.contains { $0.nativeID == "pinned-0-child-0" })
+        XCTAssertTrue(result.sessions.contains { $0.nativeID == "old-0" })
+        XCTAssertLessThanOrEqual(result.sessions.count, 90)
+    }
+
     func testSecondRootPageDiscoversAstraAndSolSessions() async {
         let collector = makeCollector()
         var cursors: [String] = []
@@ -200,6 +389,7 @@ final class CodexDiscoveryPaginationTests: XCTestCase {
     }
 
     private func collect(_ collector: CodexActivityCollector, known: [ActivitySession] = [], goals: Set<String> = [], onRead: ((String) throws -> Void)? = nil,
+                         attachments: [String: String] = [:],
                          list: ([String: Any]) throws -> [String: Any]) async -> ActivityCollection {
         await collector.collect(now: now, knownSessions: known) { method, params in
             let params = params ?? [:]
@@ -207,6 +397,7 @@ final class CodexDiscoveryPaginationTests: XCTestCase {
             switch method {
             case "account/usage/read": return ["summary": [:]]
             case "thread/list":
+                XCTAssertEqual(params["modelProviders"] as? [String], [])
                 XCTAssertEqual(params["sortKey"] as? String, "updated_at")
                 XCTAssertEqual(params["useStateDbOnly"] as? Bool, true)
                 XCTAssertLessThanOrEqual(params["limit"] as? Int ?? 0, params["ancestorThreadId"] == nil ? 25 : 50)
@@ -217,7 +408,9 @@ final class CodexDiscoveryPaginationTests: XCTestCase {
             case "thread/read":
                 XCTAssertEqual(params["includeTurns"] as? Bool, false)
                 try onRead?(id)
-                return ["thread": thread(id)]
+                var value = thread(id)
+                if let owner = attachments[id] { value["attachedToThreadId"] = owner }
+                return ["thread": value]
             case "thread/turns/list":
                 XCTAssertEqual(params["itemsView"] as? String, "summary")
                 return ["data": []]

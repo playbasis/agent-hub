@@ -17,6 +17,58 @@ final class ActivityDatabase {
     /// SQLite's count of other connections' commits (the CLI shares the file).
     private var cachedDataVersion: Int64?
 
+    /// An independent snapshot for the lifetime chart. Never initialize,
+    /// migrate, change permissions, or take a writer lock on the user's file.
+    private init(readOnly url: URL) throws {
+        // Foundation can collapse /private/var to /var. Resolve the directory
+        // once; the final database file itself must never be a symlink.
+        guard url.isFileURL, let dir = realpath(url.deletingLastPathComponent().path, nil) else {
+            throw BridgeError.configuration("Saved activity is unavailable.")
+        }
+        defer { free(dir) }
+        let path = String(cString: dir) + "/" + url.lastPathComponent
+        var info = stat()
+        guard lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_uid == geteuid(),
+              sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_NOFOLLOW, nil) == SQLITE_OK else {
+            if let db { sqlite3_close(db) }; db = nil
+            throw BridgeError.configuration("Saved activity is unavailable.")
+        }
+        sqlite3_busy_timeout(db, 3_000)
+    }
+
+    static func savedTokenOverview(at url: URL) throws -> ActivityOverview {
+        let reader = try ActivityDatabase(readOnly: url)
+        return try reader.readTokenSnapshot()
+    }
+
+    /// Keep lineage and every receipt together: independent per-page sums
+    /// double count turns inherited across pages. Discard unrelated detail
+    /// before retaining each row. The normal Overview stays windowed.
+    private func readTokenSnapshot() throws -> ActivityOverview {
+        try exec("BEGIN DEFERRED")
+        defer { try? exec("ROLLBACK") }
+        let date: Date? = try metadata("last-refresh")
+        let sources: [ActivitySourceHealth] = try read("SELECT payload FROM activity_meta WHERE key LIKE 'source:%' ORDER BY key")
+        var sessions: [ActivitySession] = try read("SELECT payload FROM activity_sessions ORDER BY id")
+        for index in sessions.indices {
+            try Task.checkCancellation()
+            let id = sessions[index].id
+            sessions[index].title = ""
+            sessions[index].warnings = []
+            sessions[index].startContext = nil
+            sessions[index].goal = nil
+            sessions[index].projectPath = nil
+            sessions[index].turns = try autoreleasepool {
+                var turns: [ActivityTurn] = try read("SELECT payload FROM activity_turns WHERE session_id=? ORDER BY event_time, id", strings: [id])
+                for i in turns.indices {
+                    turns[i].artifacts = []; turns[i].skills = nil; turns[i].categories = [:]
+                }
+                return turns
+            }
+        }
+        return ActivityOverview(generatedAt: date ?? Date(), sessions: sessions, sources: sources)
+    }
+
     init(url: URL) throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         guard sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK else {
@@ -88,6 +140,9 @@ final class ActivityDatabase {
                     var mergedByID = previousByID
                     var metadata = session
                     metadata.turns = []
+                    if metadata.provider == .codex, metadata.codexBackend == nil {
+                        metadata.codexBackend = stored.first?.codexBackend
+                    }
                     if session.provider == .antigravity, session.source == "antigravity-summary-index/1",
                        let prior = stored.first, prior.source == "antigravity-transcript/1" {
                         metadata.createdAt = prior.createdAt

@@ -16,6 +16,13 @@ See the [changelog](CHANGELOG.md) for the latest source changes and limits.
 
 ### New in this checkpoint
 
+- **Codex history recovery:** Read plain and compressed rollouts, discover
+  attached conversations and older agent trees, and inspect the local
+  client and model catalog with `bridge codex`. See [Codex compatibility](docs/CODEX-COMPATIBILITY.md).
+- **Lifetime totals:** Usage → Token History now reads all saved sessions,
+  not just the recent dashboard window. Use **Recount** after a backfill.
+  Azure-backed work is kept out of Codex subscription estimates.
+
 - **Lighter project refreshes:** Projects can display a private startup
   summary before full activity is requested. Older facts and milestone
   details expand on demand; a newer poll isn't itself new agent work.

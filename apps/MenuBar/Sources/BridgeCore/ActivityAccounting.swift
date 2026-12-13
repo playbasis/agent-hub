@@ -478,7 +478,7 @@ public enum ActivityAccounting {
         let accounting = ActivityModelAccounting.inspect(sessions: valid ? selected : [], ownershipContext: metadata, from: from, to: to)
         let receipts = valid ? accounting.receipts : []
         let receiptNativeIDs = Set(receipts.filter { $0.includedInTotals || $0.timestamp.map { inWindow($0, from: from, to: to) } == true }
-            .map { $0.provider.rawValue + ":" + $0.nativeTurnID })
+            .map(\.observationID))
         let native = valid ? nativeObservations(metadata, selectedIDs: selectedIDs, supportingIDs: receiptNativeIDs, from: from, to: to) : []
         let openGoals = valid ? Set(selected.filter { $0.goal.map { $0.isOpen && finite($0.createdAt) && $0.createdAt < to } == true }.map(\.id)) : []
         // Filed under the project a folder belongs to (worktrees of one repository
@@ -508,7 +508,7 @@ public enum ActivityAccounting {
         let from = scope.from, to = scope.to
         let receipts = accounting.receipts
         let receiptNativeIDs = Set(receipts.filter { $0.includedInTotals || $0.timestamp.map { inWindow($0, from: from, to: to) } == true }
-            .map { $0.provider.rawValue + ":" + $0.nativeTurnID })
+            .map(\.observationID))
         let clocks = nativePeriod(native, from: from, to: to)
         let allocatedNative = native.filter { nativeCounterFits($0, from: from, to: to) }
         let unallocatedNative = native.filter { !nativeCounterFits($0, from: from, to: to) }
@@ -591,16 +591,28 @@ public enum ActivityAccounting {
     /// provider lines. No provider or model is inferred for archive amounts.
     struct DatedModelTokens: Sendable {
         var day: Date
-        var provider: AgentName
+        var providerID: String
         var modelID: String
         var rawModelIDs: [String]
         var tokens: Int
     }
 
     static func tokenHistorySeries(_ report: Report, timeZone: TimeZone) -> (series: Series, models: [DatedModelTokens]) {
+        struct ModelKey: Hashable {
+            let providerID: String
+            let modelID: String
+        }
+        func seriesID(_ receipt: ActivityAccountingReceipt) -> String {
+            guard receipt.provider == .codex else { return receipt.provider.rawValue }
+            switch receipt.codexBackend {
+            case .azure: return TokenHistory.azureID
+            case .other: return TokenHistory.otherCodexID
+            case .openai, nil: return receipt.provider.rawValue
+            }
+        }
         var evidence: [DatedModelTokens] = []
-        let series = Self.series(report, granularity: .day, timeZone: timeZone) { day, receipts in
-            var grouped: [ActivityModelAccounting.Key: (amounts: [Int?], raw: Set<String>)] = [:]
+        let series = Self.series(report, granularity: .day, timeZone: timeZone, providerKey: seriesID) { day, receipts in
+            var grouped: [ModelKey: (amounts: [Int?], raw: Set<String>)] = [:]
             for receipt in receipts where contributesUsage(receipt) && receipt.usage.hasAuthoritativeProvenance {
                 // Codex legacy and turn-context associations remain available
                 // to Models and estimates, but aren't event-level evidence.
@@ -608,13 +620,13 @@ public enum ActivityAccounting {
                 guard let amount = nonnegative(receipt.usage.total), amount > 0,
                       let raw = ActivityModelAccounting.normalized(receipt.model),
                       let modelID = RecordedModelIdentity.accountingModel(raw, provider: receipt.provider) else { continue }
-                let key = ActivityModelAccounting.Key(provider: receipt.provider, model: modelID)
+                let key = ModelKey(providerID: seriesID(receipt), modelID: modelID)
                 grouped[key, default: ([], [])].amounts.append(amount)
                 grouped[key, default: ([], [])].raw.insert(raw)
             }
             for (key, value) in grouped {
-                guard let modelID = key.model, let tokens = knownTotal(value.amounts).value else { continue }
-                evidence.append(DatedModelTokens(day: day, provider: key.provider, modelID: modelID,
+                guard let tokens = knownTotal(value.amounts).value else { continue }
+                evidence.append(DatedModelTokens(day: day, providerID: key.providerID, modelID: key.modelID,
                                                 rawModelIDs: value.raw.sorted(), tokens: tokens))
             }
         }
@@ -622,6 +634,7 @@ public enum ActivityAccounting {
     }
 
     private static func series(_ report: Report, granularity: ActivityAnalytics.Granularity, timeZone: TimeZone,
+                               providerKey: (ActivityAccountingReceipt) -> String = { $0.provider.rawValue },
                                datedReceipts: ((Date, [ActivityAccountingReceipt]) -> Void)? = nil) -> Series {
         var calendar = Calendar(identifier: .gregorian); calendar.timeZone = timeZone
         let component: Calendar.Component = granularity == .hour ? .hour : .day
@@ -652,15 +665,15 @@ public enum ActivityAccounting {
                 item.timestamp.map { $0 >= bound.1 && $0 < bound.2 } == true || overlaps(item, from: bound.1, to: bound.2)
             }
             let clocks = nativePeriod(native, from: bound.1, to: bound.2)
-            let nativeIDs = Set(native.map(\.id)).union(assigned[index].map { $0.provider.rawValue + ":" + $0.nativeTurnID })
+            let nativeIDs = Set(native.map(\.id)).union(assigned[index].map(\.observationID))
             let sessionIDs = Set(native.map(\.sessionID)).union(assigned[index].map(\.sessionID))
             return Point(start: bound.0, windowStart: bound.1, end: bound.2, usage: usageTotals(assigned[index]),
                          nativeRecords: nativeIDs.count, nativeRecordIDs: nativeIDs.sorted(), sessionIDs: sessionIDs.sorted(),
                          activeSeconds: clocks.activeSeconds, agentSeconds: clocks.agentSeconds,
-                         byProvider: Dictionary(grouping: assigned[index], by: { $0.provider.rawValue }).mapValues(usageTotals),
+                         byProvider: Dictionary(grouping: assigned[index], by: providerKey).mapValues(usageTotals),
                          closedIntervalReceipts: native.filter { overlaps($0, from: bound.1, to: bound.2) }.count)
         }
-        let allNativeIDs = Set(report.nativeObservations.map(\.id)).union(report.receipts.filter(\.includedInTotals).map { $0.provider.rawValue + ":" + $0.nativeTurnID })
+        let allNativeIDs = Set(report.nativeObservations.map(\.id)).union(report.receipts.filter(\.includedInTotals).map(\.observationID))
         let plottedNativeIDs = Set(points.flatMap(\.nativeRecordIDs))
         let plottedSessions = Set(points.flatMap(\.sessionIDs))
         return Series(scope: report.scope, granularity: granularity == .hour ? "hour" : "day", timeZone: timeZone.identifier,
@@ -782,7 +795,7 @@ public enum ActivityAccounting {
         var seen = Set<String>(), values: [NativeObservation] = []
         for session in ordered {
             for turn in owned[session.id] ?? [] {
-                let identity = session.provider.rawValue + ":" + turn.id
+                let identity = session.provider.rawValue + ":" + NativeTurnScope.key(session.provider, session.id, turn.id)
                 guard seen.insert(identity).inserted, selectedIDs.contains(session.id) else { continue }
                 let stamp = ActivityAnalytics.timestamp(turn).flatMap(ActivityAccountingPrecision.date)
                 let counted = stamp.map { inWindow($0, from: from, to: to) } ?? (from == nil && turn.startedAt == nil && turn.completedAt == nil)

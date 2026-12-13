@@ -185,31 +185,34 @@ enum CodexStartContextReader {
     private static let instructionMarkers = ["AGENTS.md instructions", "<user_instructions>"].map { Data($0.utf8) }
     private static let skillsMarker = Data("<skills_instructions>".utf8)
 
-    static func read(path: String?) -> ActivityStartContext? {
-        guard let path, path.hasPrefix("/"), URL(fileURLWithPath: path).pathExtension == "jsonl" else { return nil }
-        return store.read(path)
+    static func read(path: String?, deadline: Date = .distantFuture) -> ActivityStartContext? {
+        guard let path = CodexRollout.resolve(path) else { return nil }
+        return store.read(path, deadline: deadline)
     }
 
     private struct Entry {
         var inode: UInt64?
         var value: ActivityStartContext?
         var complete: Bool
+        var archive: CodexRollout.Stamp?
     }
 
     final class Store: @unchecked Sendable {
         private let lock = NSLock()
         private var entries: [String: Entry] = [:]
 
-        func read(_ path: String) -> ActivityStartContext? {
-            let attributes = try? FileManager.default.attributesOfItem(atPath: path)
-            let inode = (attributes?[.systemFileNumber] as? NSNumber)?.uint64Value
+        func read(_ path: String, deadline: Date = .distantFuture) -> ActivityStartContext? {
+            guard let file = try? CodexRollout(path, deadline: deadline) else { return nil }
+            let inode = UInt64(file.stamp.inode)
+            let archive = file.compressed ? file.stamp : nil
             lock.lock()
-            if let entry = entries[path], entry.inode == inode, entry.complete { lock.unlock(); return entry.value }
+            if let entry = entries[path], entry.inode == inode, entry.archive == archive, entry.complete { lock.unlock(); return entry.value }
             lock.unlock()
-            let (value, complete) = CodexStartContextReader.scan(path)
+            let (value, complete) = CodexStartContextReader.scan(file)
+            if file.compressed && !file.isCurrent() { return nil }
             lock.lock()
             if entries.count > 6_000 { entries.removeAll(keepingCapacity: true) }
-            entries[path] = Entry(inode: inode, value: value, complete: complete)
+            entries[path] = Entry(inode: inode, value: value, complete: complete, archive: archive)
             lock.unlock()
             return value
         }
@@ -218,8 +221,11 @@ enum CodexStartContextReader {
     /// Returns what was found and whether the start of the file is complete
     /// (the first turn began, or the scan bound was reached).
     static func scan(_ path: String) -> (ActivityStartContext?, Bool) {
-        guard let handle = FileHandle(forReadingAtPath: path) else { return (nil, false) }
-        defer { try? handle.close() }
+        guard let file = try? CodexRollout(path) else { return (nil, false) }
+        return scan(file)
+    }
+
+    private static func scan(_ handle: CodexRollout) -> (ActivityStartContext?, Bool) {
         var pending = Data()
         var discarding = false
         var scanned: UInt64 = 0

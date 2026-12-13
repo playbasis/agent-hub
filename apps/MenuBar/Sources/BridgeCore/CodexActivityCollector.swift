@@ -92,6 +92,10 @@ public struct CodexActivityCollector {
         for session in selectedPriority {
             include(["id": session.nativeID])
         }
+        // Retain a few resumable reads even after the discovery cursor
+        // passes them. Do not spin on invalid archives or partial last lines.
+        let continuing = progress.backfills
+        for id in continuing { include(["id": id]) }
         let selectedIDs = Set(selectedPriority.map(\.nativeID))
         let olderKnown = known.filter { !selectedIDs.contains($0.nativeID) }
         for session in Self.rotated(olderKnown, offset: progress.knownOffset, limit: 5) { include(["id": session.nativeID]) }
@@ -100,16 +104,39 @@ public struct CodexActivityCollector {
         for id in deferred { include(["id": id]) }
         if !progress.deferredIDs.isEmpty { progress.deferredOffset = (progress.deferredOffset + min(8, progress.deferredIDs.count)) % progress.deferredIDs.count }
 
-        func listPage(cursor: String?, ancestor: String?, limit: Int) async throws -> (records: [[String: Any]], nextCursor: String?) {
+        var supportsAttachments = false
+        var globalHistoryPaged = false
+        var ordinaryHead: [[String: Any]] = []
+        var allProviders = true
+        let interactiveKinds = ["cli", "vscode", "exec", "appServer", "unknown"]
+        let allKinds = interactiveKinds + ["subAgent", "subAgentReview", "subAgentCompact", "subAgentThreadSpawn", "subAgentOther"]
+        func listPage(cursor: String?, ancestor: String?, limit: Int,
+                      attachedTo: String? = nil, ownersOnly: Bool = false) async throws -> (records: [[String: Any]], nextCursor: String?) {
             var params: [String: Any] = [
                 "limit": limit, "sortKey": "updated_at", "sortDirection": "desc", "useStateDbOnly": true,
-                // Global history must include agents of non-goal roots too;
-                // ancestor expansion is enrichment, not their only discovery.
-                "sourceKinds": ["cli", "vscode", "exec", "appServer", "subAgent", "subAgentReview", "subAgentCompact", "subAgentThreadSpawn", "subAgentOther", "unknown"],
+                // Request every known kind. Some modern clients still hide
+                // spawned agents unless explicitly queried by ancestor.
+                "sourceKinds": ownersOnly ? interactiveKinds : allKinds,
             ]
+            // Omitting the provider filter means *the current provider only*.
+            // [] is the protocol spelling of all locally recorded providers.
+            if allProviders { params["modelProviders"] = [String]() }
             if let cursor { params["cursor"] = cursor }
             if let ancestor { params["ancestorThreadId"] = ancestor }
-            let page = try Self.readPage(try await fetch("thread/list", params))
+            if let attachedTo { params["attachedToThreadId"] = attachedTo }
+            let result: [String: Any]
+            do { result = try await fetch("thread/list", params) }
+            catch {
+                // Only retry a rejected first-page parameter. Never silently
+                // reinterpret an invalid page or cursor in another scope.
+                guard cursor == nil, ancestor == nil, attachedTo == nil, !ownersOnly,
+                      error.localizedDescription.lowercased().contains("modelproviders") else { throw error }
+                allProviders = false
+                params.removeValue(forKey: "modelProviders")
+                messages.append("This Codex client could not list all providers; only its default history was requested.")
+                result = try await fetch("thread/list", params)
+            }
+            let page = try Self.readPage(result)
             guard page.records.count <= limit else {
                 throw CodexAppServerSession.RPCError(message: "Native history exceeded the requested page size.")
             }
@@ -118,13 +145,28 @@ public struct CodexActivityCollector {
         var listingSucceeded = false
         do {
             let first = try await listPage(cursor: nil, ancestor: nil, limit: Self.recentLimit)
+            // Older servers silently ignore unknown filters. A modern list
+            // advertises attachment ownership even for an unattached row
+            // (null). Never mistake an unfiltered legacy page for side chats.
+            supportsAttachments = first.records.contains { $0["attachedToThreadId"] != nil }
+            globalHistoryPaged = first.nextCursor != nil
+            ordinaryHead = first.records
+            if progress.allProviders != allProviders {
+                progress.resetListCursors()
+                progress.allProviders = allProviders
+            }
             for thread in first.records { include(thread) }
             listingSucceeded = true
             if first.nextCursor != nil {
                 messages.append("Root history is paginated; older tasks rotate through a bounded discovery window.")
                 if let cursor = progress.root.next ?? first.nextCursor, orderedIDs.count < Self.sessionLimit {
                     do {
-                        let older = try await listPage(cursor: cursor, ancestor: nil, limit: min(Self.recentLimit, Self.sessionLimit - orderedIDs.count))
+                        // Reserve space for side chats, a rolling ancestor
+                        // sweep and the focused goal trees even when the
+                        // pinned, deferred and global pages hardly overlap.
+                        let reserve = supportsAttachments ? 20 : 0
+                        let older = try await listPage(cursor: cursor, ancestor: nil,
+                            limit: min(Self.recentLimit, max(1, Self.sessionLimit - orderedIDs.count - reserve)))
                         for thread in older.records { include(thread) }
                         if !progress.root.advance(consumed: cursor, next: older.nextCursor) {
                             messages.append("Root-history cursor repeated; discovery will restart on the next refresh.")
@@ -136,6 +178,84 @@ public struct CodexActivityCollector {
                 } else if progress.root.next == nil { progress.root.next = first.nextCursor }
             } else { progress.root = .init() }
         } catch { messages.append("Recent-task listing unavailable.") }
+
+        // Side chats are hidden from both ordinary lists and ancestor queries.
+        // Rotate a separate owner-only page so a long tail of spawned agents
+        // cannot starve less-recent interactive parents. Cursors are scoped
+        // to exactly one owner and never shared with the spawn tree.
+        var attachmentOwners: [String: String] = [:]
+        if supportsAttachments {
+            let ownerLimit = 8
+            // Back-pressure, not eviction: a full sweep queue defers the
+            // next owner page. Never lose a deep tree's continuation cursor.
+            // At most 24 queued plus one owner page (8 or an unpaged 25).
+            if progress.attachments.isEmpty && progress.agentTrees.count <= 24 {
+                do {
+                    let records: [[String: Any]]
+                    if globalHistoryPaged {
+                        let cursor = progress.owners.next
+                        let page = try await listPage(cursor: cursor, ancestor: nil, limit: ownerLimit, ownersOnly: true)
+                        records = page.records
+                        if let cursor {
+                            if !progress.owners.advance(consumed: cursor, next: page.nextCursor) {
+                                messages.append("Side-chat owner cursor repeated; discovery will restart.")
+                            }
+                        } else { progress.owners = .init(next: page.nextCursor) }
+                    } else {
+                        progress.owners = .init()
+                        records = ordinaryHead
+                    }
+                    var seen = Set<String>()
+                    let pendingTrees = Set(progress.agentTrees.map(\.owner))
+                    for row in records where CodexActivityParser.string(row["parentThreadId"]) == nil &&
+                                                 CodexActivityParser.string(row["attachedToThreadId"]) == nil {
+                        guard let owner = CodexActivityParser.string(row["id"]), seen.insert(owner).inserted else { continue }
+                        progress.attachments.append(.init(owner: owner))
+                        if !pendingTrees.contains(owner) { progress.agentTrees.append(.init(owner: owner)) }
+                    }
+                } catch {
+                    progress.owners = .init()
+                    messages.append("The side-chat owner list was unavailable; discovery will restart.")
+                }
+            }
+            var budget = min(8, Self.sessionLimit - orderedIDs.count)
+            let pendingCount = min(ownerLimit, progress.attachments.count)
+            for _ in 0..<pendingCount {
+                guard budget > 0, Date() < deadline, !Task.isCancelled else { break }
+                var item = progress.attachments.removeFirst()
+                do {
+                    let cursor = item.cursor.next
+                    let page = try await listPage(cursor: cursor, ancestor: nil, limit: min(4, budget), attachedTo: item.owner)
+                    guard page.records.allSatisfy({
+                        CodexActivityParser.string($0["attachedToThreadId"]) == item.owner &&
+                        CodexActivityParser.string($0["id"]) != item.owner
+                    }) else {
+                        messages.append("A side-chat page did not match its owner and was ignored.")
+                        continue
+                    }
+                    for row in page.records {
+                        guard let id = CodexActivityParser.string(row["id"]), metadata[id] == nil else { continue }
+                        include(row)
+                        attachmentOwners[id] = item.owner
+                        budget -= 1
+                    }
+                    if let cursor {
+                        if !item.cursor.advance(consumed: cursor, next: page.nextCursor) {
+                            messages.append("A side-chat cursor repeated; the owner will be revisited.")
+                        }
+                    } else { item.cursor = .init(next: page.nextCursor) }
+                    if item.cursor.next != nil { progress.attachments.append(item) }
+                } catch {
+                    messages.append("Some attached side chats could not be listed; saved observations were retained.")
+                    if Self.endpointUnavailable(error) { break }
+                }
+            }
+            if progress.owners.next != nil || !progress.attachments.isEmpty {
+                messages.append("Attached side chats rotate through a bounded discovery window.")
+            }
+        } else if listingSucceeded && !orderedIDs.isEmpty {
+            messages.append("This Codex listing did not expose side-chat ownership; attached history is unconfirmed.")
+        }
 
         var goals: [String: ActivityGoal] = [:]
         var goalReads = Set<String>()
@@ -159,10 +279,54 @@ public struct CodexActivityCollector {
             goals[id]?.isOpen == true || (failedGoalReads.contains(id) && known.first(where: { $0.nativeID == id })?.goal?.isOpen == true)
         }
         let roots: [String]
-        if goalRoots.isEmpty { roots = Array(orderedIDs.filter { metadata[$0]?["parentThreadId"] == nil }.prefix(2)) }
+        if goalRoots.isEmpty {
+            roots = Array(orderedIDs.filter {
+                CodexActivityParser.string(metadata[$0]?["parentThreadId"]) == nil &&
+                CodexActivityParser.string(metadata[$0]?["attachedToThreadId"]) == nil
+            }.prefix(2))
+        }
         else {
             roots = Array(goalRoots.prefix(1)) + Self.rotated(Array(goalRoots.dropFirst()), offset: progress.goalOffset, limit: 2)
             if goalRoots.count > 3 { messages.append("Agent trees for additional open goals rotate between refreshes.") }
+        }
+        // The ordinary list can contain only interactive threads even when
+        // all source kinds were requested. Sweep non-focused trees alongside
+        // the live goal(s). Each gets at most one page per pass and rejoins
+        // at the back of the queue until the server returns a final page.
+        // Do not share cursor state with the goal's head-plus-history read.
+        var backfilled = [String]()
+        if supportsAttachments {
+            let focused = Set(roots)
+            progress.agentTrees.removeAll { focused.contains($0.owner) }
+            let visits = min(4, progress.agentTrees.count)
+            var budget = min(20, (Self.sessionLimit - orderedIDs.count) / 2)
+            for index in 0..<visits {
+                guard budget > 0, Date() < deadline, !Task.isCancelled else { break }
+                var item = progress.agentTrees.removeFirst()
+                let cursor = item.cursor.next
+                let limit = max(1, budget / (visits - index))
+                do {
+                    let page = try await listPage(cursor: cursor, ancestor: item.owner, limit: limit)
+                    for thread in page.records {
+                        guard let id = CodexActivityParser.string(thread["id"]), id != item.owner, metadata[id] == nil else { continue }
+                        include(thread)
+                        backfilled.append(id)
+                        budget -= 1
+                    }
+                    if let cursor {
+                        if !item.cursor.advance(consumed: cursor, next: page.nextCursor) {
+                            messages.append("An older agent-tree cursor repeated; the tree will be revisited.")
+                        }
+                    } else { item.cursor = .init(next: page.nextCursor) }
+                    if item.cursor.next != nil { progress.agentTrees.append(item) }
+                } catch {
+                    messages.append("An older agent tree was unavailable; saved observations were retained.")
+                    if Self.endpointUnavailable(error) { break }
+                }
+            }
+            if progress.owners.next != nil || !progress.agentTrees.isEmpty {
+                messages.append("Earlier agent trees rotate between refreshes; agent coverage is partial.")
+            }
         }
         var visitedRotatingRoots = 0
         for (rootIndex, root) in roots.enumerated() where orderedIDs.count < Self.sessionLimit {
@@ -211,7 +375,8 @@ public struct CodexActivityCollector {
             return goalRoots.contains(parent)
         }
         var hydrationSeen = Set<String>()
-        let hydrationIDs = ((known.first.map { [$0.nativeID] } ?? []) + goalRoots + deferred + descendants + orderedIDs)
+        let priorityIDs = (known.first.map { [$0.nativeID] } ?? []) + continuing + goalRoots + deferred + descendants
+        let hydrationIDs = (priorityIDs + backfilled + orderedIDs)
             .filter { metadata[$0] != nil && hydrationSeen.insert($0).inserted }
         for id in hydrationIDs.prefix(Self.sessionLimit) {
             if Task.isCancelled || Date() >= deadline {
@@ -222,6 +387,12 @@ public struct CodexActivityCollector {
                 let response = try await fetch("thread/read", ["threadId": id, "includeTurns": false])
                 guard let thread = response["thread"] as? [String: Any],
                       CodexActivityParser.string(thread["id"]) == id else { failures += 1; continue }
+                if let expected = attachmentOwners[id],
+                   CodexActivityParser.string(thread["attachedToThreadId"]) != expected {
+                    failures += 1
+                    messages.append("A side chat changed ownership during refresh; its saved observations were retained.")
+                    continue
+                }
                 var rawTurns: [[String: Any]] = []
                 var nextCursor: String?
                 var seenCursors = Set<String>()
@@ -271,8 +442,15 @@ public struct CodexActivityCollector {
                     goals[id] = known.first { $0.nativeID == id }?.goal
                 }
                 if let path = CodexActivityParser.string(thread["path"]) { transcriptPaths[id] = path }
-                if let session = CodexActivityParser.session(thread, turns: rawTurns, goal: goals[id],
+                if var session = CodexActivityParser.session(thread, turns: rawTurns, goal: goals[id],
                     telemetry: CodexActivityTranscript(), historyComplete: historyComplete, now: now, warnings: warnings) {
+                    let listed = CodexModelBackend.reported(metadata[id]?["modelProvider"] ?? metadata[id]?["model_provider"])
+                    if let read = session.codexBackend, let listed, read != listed {
+                        session.codexBackend = .other
+                        session.warnings.append("Conflicting model providers; excluded from Codex credit estimates.")
+                    } else if session.codexBackend == nil {
+                        session.codexBackend = listed ?? known.first { $0.nativeID == id }?.codexBackend
+                    }
                     sessions.append(session)
                     hydrated.insert(id)
                 }
@@ -291,8 +469,10 @@ public struct CodexActivityCollector {
         // Complete inexpensive metadata discovery first. Heavy native logs must
         // not hide the goal's agent tree while its token details are imported.
         var pendingStepHistories = 0
+        var nextBackfills: [String] = []
         for index in sessions.indices {
             if Date() >= deadline || Task.isCancelled {
+                sessions[index].historyComplete = false
                 sessions[index].warnings.append("Model and usage enrichment deferred by the refresh time budget.")
                 pendingStepHistories += 1
                 continue
@@ -302,21 +482,36 @@ public struct CodexActivityCollector {
             let telemetry = CodexActivityTranscript.read(path: transcriptPaths[sessions[index].nativeID],
                 deadline: min(deadline, Date().addingTimeInterval(isGoal ? 1.5 : 0.3)), maximumBytes: UInt64(bytes))
             sessions[index] = CodexActivityParser.enrich(sessions[index], telemetry: telemetry)
-            // The instructions and skill list the task started with; read once per rollout.
-            if let start = CodexStartContextReader.read(path: transcriptPaths[sessions[index].nativeID]) {
-                sessions[index].startContext = sessions[index].startContext.map { $0.merging(start) } ?? start
-            }
             // Step identity must come from the file's own context, not its
             // moving tail or the thread's currently configured model. The
             // bounded reader resumes historical progress on later refreshes.
-            let priority = isGoal || index == 0
+            let nativeID = sessions[index].nativeID
+            let priority = isGoal || index == 0 || continuing.contains(nativeID)
             let steps = CodexModelStepReader.read(path: transcriptPaths[sessions[index].nativeID],
                 deadline: min(deadline, Date().addingTimeInterval(priority ? 4 : 0.8)), priority: priority)
-            sessions[index] = CodexActivityParser.enrichModelSteps(sessions[index], telemetry: steps)
+            let projectedTurnIDs = Set(sessions[index].turns.map(\.id))
+            // An archive prefix alone doesn't prove the frame is intact.
+            let path = transcriptPaths[nativeID]
+            if (steps.finished || CodexRollout.resolve(path)?.hasSuffix(".zst") != true),
+               let start = CodexStartContextReader.read(path: path, deadline: deadline) {
+                sessions[index].startContext = sessions[index].startContext.map { $0.merging(start) } ?? start
+            }
+            sessions[index] = CodexActivityParser.enrichModelSteps(sessions[index], telemetry: steps, transcript: telemetry)
+            // A valid server page does not prove the local archive was read.
+            // A missing/replaced rollout must never authorize deleting turns.
+            let rolloutTurnIDs = Set(steps.turns.keys.map { "codex:turn:" + $0 })
+            if telemetry.scanTruncated || !steps.finished || steps.hitLimit ||
+                projectedTurnIDs.isEmpty || projectedTurnIDs != rolloutTurnIDs {
+                sessions[index].historyComplete = false
+            }
             if !steps.finished || steps.hitLimit { pendingStepHistories += 1 }
+            if (steps.hitDeadline || steps.hitBudget), steps.bytesRead > 0, !steps.hitLimit, nextBackfills.count < 3 {
+                nextBackfills.append(nativeID)
+            }
         }
+        progress.backfills = nextBackfills
         if pendingStepHistories > 0 {
-            messages.append("Model-step details are incomplete for \(pendingStepHistories) tasks; bounded history reading resumes on later refreshes. Counts are observed lower bounds.")
+            messages.append("Model-step details are incomplete for \(pendingStepHistories) tasks. Counts are lower bounds; later refreshes can continue bounded scans.")
         }
         if failures > 0 { messages.append("\(failures) saved tasks could not be refreshed.") }
         if !failedGoalReads.isEmpty { messages.append("Some native goal states could not be read.") }
@@ -326,7 +521,9 @@ public struct CodexActivityCollector {
             id: "codex-activity", status: succeeded ? "partial" : "unavailable", checkedAt: now,
             lastSuccessAt: succeeded ? now : nil, message: Array(Set(messages)).sorted().joined(separator: " ")
         ), accountUsage: accountUsage, sourceFiles: Dictionary(sessions.compactMap { session in
-            transcriptPaths[session.nativeID].map { (session.id, $0) }
+            // Observers follow only the logical live path, not a compressed
+            // byte stream. Codex may restore it when a thread resumes.
+            transcriptPaths[session.nativeID].map { (session.id, $0.hasSuffix(".jsonl.zst") ? String($0.dropLast(4)) : $0) }
         }, uniquingKeysWith: { first, _ in first }))
     }
 
@@ -405,7 +602,15 @@ final class CodexDiscoveryPagination: @unchecked Sendable {
         }
     }
     struct Snapshot: Sendable {
+        struct OwnerPage: Sendable {
+            var owner: String
+            var cursor = Cursor()
+        }
         fileprivate var revision: UInt64 = 0
+        var allProviders = true
+        var owners = Cursor()
+        var attachments: [OwnerPage] = []
+        var agentTrees: [OwnerPage] = []
         var root = Cursor()
         var descendants: [String: Cursor] = [:]
         private var descendantOrder: [String] = []
@@ -414,7 +619,17 @@ final class CodexDiscoveryPagination: @unchecked Sendable {
         var goalOffset = 0
         var deferredOffset = 0
         var deferredIDs: [String] = []
+        var backfills: [String] = []
         init() {}
+
+        mutating func resetListCursors() {
+            root = .init()
+            owners = .init()
+            attachments.removeAll()
+            agentTrees.removeAll()
+            descendants.removeAll()
+            descendantOrder.removeAll()
+        }
 
         mutating func rememberDescendants(_ cursor: Cursor, for id: String) {
             descendantOrder.removeAll { $0 == id }
@@ -514,6 +729,9 @@ enum CodexActivityParser {
         let subagent = (source?["subAgent"] ?? source?["subagent"]) as? [String: Any]
         let spawn = subagent?["thread_spawn"] as? [String: Any]
         let parent = string(thread["parentThreadId"]) ?? string(spawn?["parent_thread_id"])
+        if string(thread["attachedToThreadId"]) != nil {
+            warnings.append("Attached side chat. Attachment alone does not indicate a spawned agent.")
+        }
         let agentLabel = string(spawn?["agent_path"]).map { URL(fileURLWithPath: $0).lastPathComponent.replacingOccurrences(of: "_", with: " ") }
         if string(thread["forkedFromId"]) != nil { warnings.append("Forked conversation: inherited turns share their original evidence IDs.") }
         let state = (thread["status"] as? [String: Any]).flatMap { string($0["type"]) } ?? string(thread["status"]) ?? "unknown"
@@ -521,12 +739,14 @@ enum CodexActivityParser {
         var seen = Set<String>()
         let turns = rawTurns.compactMap { turn($0, telemetry: telemetry) }.filter { seen.insert($0.id).inserted }
             .sorted { ($0.startedAt ?? .distantPast) < ($1.startedAt ?? .distantPast) }
-        return ActivitySession(id: "codex:\(id)", provider: .codex, nativeID: id,
+        var value = ActivitySession(id: "codex:\(id)", provider: .codex, nativeID: id,
             title: TraceRedactor.redact(string(thread["name"]) ?? agentLabel ?? string(thread["agentNickname"]) ?? goal.map { String($0.objective.prefix(100)) } ?? "Codex \(id.prefix(8))", maximumCharacters: 180),
             projectPath: string(thread["cwd"]), createdAt: created, updatedAt: updated, observedAt: now, runtimeState: state,
             parentSessionID: parent.map { "codex:\($0)" },
             models: Array(Set(turns.compactMap(\.model))).sorted(), efforts: Array(Set(turns.compactMap(\.effort))).sorted(),
             goal: goal, turns: turns, historyComplete: historyComplete, source: "codex-app-server/1", warnings: warnings)
+        value.codexBackend = CodexModelBackend.reported(thread["modelProvider"] ?? thread["model_provider"])
+        return value
     }
     static func turn(_ raw: [String: Any], telemetry: CodexActivityTranscript = CodexActivityTranscript()) -> ActivityTurn? {
         guard let id = string(raw["id"]) else { return nil }
@@ -690,20 +910,17 @@ struct CodexActivityTranscript {
 
     static func read(path: String?, deadline: Date = Date().addingTimeInterval(10), maximumBytes: UInt64 = 8 * 1_024 * 1_024) -> CodexActivityTranscript {
         var result = CodexActivityTranscript()
-        guard let path, path.hasPrefix("/"), URL(fileURLWithPath: path).pathExtension == "jsonl",
-              let file = try? FileHandle(forReadingFrom: URL(fileURLWithPath: path)) else {
+        guard let file = try? CodexRollout(path, deadline: deadline) else {
+            result.scanTruncated = true
             result.warnings.append("Per-turn model and usage transcript is unavailable."); return result
         }
-        defer { try? file.close() }
-        let attributes = try? FileManager.default.attributesOfItem(atPath: path)
-        var key: TranscriptCache.Key?
-        if let size = (attributes?[.size] as? NSNumber)?.uint64Value, let modified = attributes?[.modificationDate] as? Date {
-            key = TranscriptCache.Key(path: path, size: size, modified: modified, maximumBytes: maximumBytes)
-        }
-        if let key, let cached = cache.value(for: key) { return cached }
+        let key = TranscriptCache.Key(path: file.path, size: file.size,
+            modified: Date(timeIntervalSince1970: TimeInterval(file.stamp.modified.tv_sec)),
+            maximumBytes: maximumBytes, stamp: file.stamp)
+        if let cached = cache.value(for: key) { return cached }
         var hitDeadline = false, failed = false
         do {
-            let length = try file.seekToEnd()
+            let length = file.size
             let start = length > maximumBytes ? length - maximumBytes : 0
             try file.seek(toOffset: start)
             var buffer = Data(), skipFirst = start > 0, oversized = false
@@ -736,12 +953,19 @@ struct CodexActivityTranscript {
             }
             // A trailing partial JSONL line belongs to the next refresh.
             if !buffer.isEmpty { result.scanTruncated = true }
+        } catch CodexRollout.Failure.interrupted {
+            hitDeadline = true
+            result.scanTruncated = true
+            result.warnings.append("Transcript scan reached the refresh time budget; usage coverage is partial.")
         } catch {
             failed = true
             result.scanTruncated = true
             result.warnings.append("Native transcript could not be completely read.")
         }
-        if let key, !hitDeadline, !failed { cache.store(result, for: key) }
+        if file.compressed && (hitDeadline || failed || !file.isCurrent()) {
+            return CodexActivityTranscript(warnings: ["Compressed history could not be fully checked; saved evidence is retained."], scanTruncated: true)
+        }
+        if !hitDeadline, !failed, file.isCurrent() { cache.store(result, for: key) }
         return result
     }
 
@@ -887,6 +1111,7 @@ final class TranscriptCache: @unchecked Sendable {
         var size: UInt64
         var modified: Date
         var maximumBytes: UInt64
+        var stamp: CodexRollout.Stamp? = nil
     }
     struct Diagnostics: Equatable {
         var entryCount: Int

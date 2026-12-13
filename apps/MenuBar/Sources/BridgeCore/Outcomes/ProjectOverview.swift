@@ -770,7 +770,7 @@ public struct WorktreeReader: Sendable {
 /// Loads every profile in the private profiles folder, keyed by project path.
 public enum ProjectProfileStore {
     public static var directory: URL {
-        if let override = ProcessInfo.processInfo.environment["BRIDGE_PROJECT_PROFILES"], override.hasPrefix("/") { return URL(fileURLWithPath: override) }
+        if let override = TestIsolation.storageEnvironment()["BRIDGE_PROJECT_PROFILES"], override.hasPrefix("/") { return URL(fileURLWithPath: override) }
         return BridgePaths.applicationSupport.appendingPathComponent("project-profiles")
     }
 

@@ -18,6 +18,10 @@ public struct TokenHistory: Equatable, Sendable {
     /// Series ids for imported history carry this prefix, so they can never
     /// collide with a provider the app records itself.
     public static let importedPrefix = "import:"
+    // Split only the history/import projection. Session and agent attribution
+    // still use Codex as the harness; custom backend names are never exposed.
+    static let azureID = "azure-openai"
+    static let otherCodexID = "codex:other"
 
     public struct Day: Identifiable, Equatable, Sendable {
         /// Start of the calendar day in `timeZone`.
@@ -166,8 +170,8 @@ public struct TokenHistory: Equatable, Sendable {
             guard observedDays.insert(day).inserted else { return nil }
             var byProvider: [String: Int] = [:]
             for (name, usage) in point.byProvider {
-                guard let agent = AgentName(rawValue: name) else { continue }
-                if let tokens = usage.tokensKnown, tokens > 0 { byProvider[agent.rawValue] = tokens }
+                guard AgentName(rawValue: name) != nil || name == azureID || name == otherCodexID else { continue }
+                if let tokens = usage.tokensKnown, tokens > 0 { byProvider[name] = tokens }
                 if usage.tokensArePartial || usage.tokenOverflow { partial = true }
             }
             guard byProvider.values.allSatisfy(admit) else { return nil }
@@ -178,7 +182,7 @@ public struct TokenHistory: Equatable, Sendable {
             if known > 0 { table[day] = byProvider }
         }
 
-        // Added by the person. An outside provider (Azure, say) becomes its
+        // Added by the person. An outside provider becomes its
         // own labelled series. For a provider recorded here, an imported day
         // tops up that provider by the amount above the recorded count, so the
         // larger of the two is kept and the provider stays one series.
@@ -186,10 +190,15 @@ public struct TokenHistory: Equatable, Sendable {
         var importedByProvider: [String: Int] = [:]
         var importWinners = Set<DayProvider>()
         let recordedTable = table
+        let hasNativeAzure = recordedTable.values.contains { $0[azureID] != nil }
         if let imported {
-            let taken = Set(AgentName.allCases.map { displayName(forID: $0.rawValue) })
+            var taken = Set(AgentName.allCases.map { displayName(forID: $0.rawValue) })
+            if hasNativeAzure { taken.insert(displayName(forID: azureID)) }
+            taken.insert(displayName(forID: otherCodexID))
             for entry in imported.series {
-                let local = TokenHistoryImport.localProviders.contains(entry.id)
+                // No label guessing: only the reserved exact ID shares these
+                // dates. A purely imported history keeps its original identity.
+                let local = TokenHistoryImport.localProviders.contains(entry.id) || (hasNativeAzure && entry.id == azureID)
                 let id = local ? entry.id : importedPrefix + entry.id
                 if !local {
                     var label = entry.label
@@ -227,7 +236,7 @@ public struct TokenHistory: Equatable, Sendable {
             for (id, tokens) in day.byProvider { sums[id, default: 0] += tokens }
         }
         let grouped = Dictionary(grouping: datedModels) { entry in
-            DayProvider(day: entry.day, providerID: entry.provider.rawValue)
+            DayProvider(day: entry.day, providerID: entry.providerID)
         }
         var modelAmounts: [ModelKey: (tokens: Int, raw: Set<String>)] = [:]
         for day in days {
@@ -270,7 +279,7 @@ public struct TokenHistory: Equatable, Sendable {
         let modelRowsByProvider = Dictionary(grouping: modelTotals, by: \.providerID)
         let providers = sums.keys.map { id -> ProviderTotal in
             let isImported = id.hasPrefix(importedPrefix)
-            let agent = isImported ? nil : AgentName(rawValue: id)
+            let agent = isImported ? nil : (id == azureID || id == otherCodexID ? AgentName.codex : AgentName(rawValue: id))
             let best = modelRowsByProvider[id]?.first { $0.modelID != nil }
             return ProviderTotal(id: id, name: isImported ? (names[id] ?? id) : displayName(forID: id), agent: agent, isImported: isImported,
                                  tokens: sums[id] ?? 0, importedTokens: importedByProvider[id] ?? 0, share: Double(sums[id] ?? 0) / Double(total),
@@ -373,8 +382,10 @@ public struct TokenHistory: Equatable, Sendable {
     }
 
     static func displayName(forID id: String) -> String {
-        AgentName(rawValue: id).map(displayName) ?? id
+        if id == azureID { return "Azure OpenAI" }
+        if id == otherCodexID { return "Codex · other providers" }
+        return AgentName(rawValue: id).map(displayName) ?? id
     }
 
-    public static let method = "Counted from the Claude Code and Codex session records on this Mac, with no account or network involved. A token count is fresh input + cache reads + cache writes + output, so it measures volume, not cost; cached rereads make large totals normal. Days follow this Mac's time zone. The line starts at the first day a record carries a token count, and anything that was deleted or never written locally isn't included. History you import from Settings is drawn as its own labelled series; for Claude Code or Codex it only adds what is above the count recorded here, so nothing is counted twice."
+    public static let method = "Recorded token volume, not cost. Days use this Mac’s time zone. History uses the larger native or imported count per matching provider and day, not both. Codex sessions marked Azure share the azure-openai import series, separate from Codex subscription estimates. Other import IDs stay separate; overlapping exports cannot be deduplicated by name. Missing records are not zero."
 }

@@ -149,7 +149,7 @@ public final class TokenHistoryImportStore: @unchecked Sendable {
 
     /// Previews keep it in memory unless BRIDGE_TOKEN_IMPORT names a scratch file.
     public static let shared: TokenHistoryImportStore = {
-        let environment = ProcessInfo.processInfo.environment
+        let environment = TestIsolation.storageEnvironment()
         if environment["BRIDGE_UI_PREVIEW"] == "1" {
             return TokenHistoryImportStore(url: environment["BRIDGE_TOKEN_IMPORT"].flatMap { $0.hasPrefix("/") ? URL(fileURLWithPath: $0) : nil })
         }

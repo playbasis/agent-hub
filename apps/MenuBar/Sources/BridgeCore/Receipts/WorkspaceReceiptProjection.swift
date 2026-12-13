@@ -32,7 +32,7 @@ public enum WorkspaceReceiptProjection {
             let completeness: WorkspaceReceipt.Completeness = negative || receipt.usageIsPartial == true || receipt.countIsPartial ? .partial
                 : (receipt.usageIsPartial == false ? .complete : .unknown)
             // Turn counters belong to the turn record, never to each model step.
-            let observation = unit == .conversationTurn ? native[receipt.provider.rawValue + ":" + receipt.nativeTurnID] : nil
+            let observation = unit == .conversationTurn ? native[receipt.observationID] : nil
             let aggregates = observation.map { WorkspaceReceipt.Aggregates(toolCalls: $0.toolCalls, submittedPrompts: $0.submittedPrompts, confirmedHumanPrompts: $0.confirmedHumanPrompts) }
             let time = WorkspaceReceipt.Time(basis: basis, at: basis == .providerEvent ? receipt.timestamp : nil,
                                              start: receipt.intervalStart, end: receipt.intervalEnd)

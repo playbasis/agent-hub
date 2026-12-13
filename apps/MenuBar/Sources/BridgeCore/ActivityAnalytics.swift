@@ -591,7 +591,8 @@ public enum ActivityAnalytics {
             }
             let receipts = receiptsByProvider[subject.provider] ?? [:]
             result[subject.id] = uniqueTurns(subject.turns).compactMap { turn in
-                inherited.contains(turn.id) ? nil : receipts[turn.id]
+                if NativeTurnScope.isLocal(subject.provider, turn.id) { return turn }
+                return inherited.contains(turn.id) ? nil : receipts[turn.id]
             }
         }
         return result

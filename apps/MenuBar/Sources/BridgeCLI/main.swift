@@ -125,6 +125,16 @@ enum BridgeCLI {
                     let request = try ProjectMemorySeedImporter.Request(arguments: Array(arguments.dropFirst()))
                     printJSON(try ProjectMemorySeedImporter.execute(request))
                 }
+            case "codex":
+                // Do not initialize a Hub configuration or start a model turn.
+                let agents: AgentConfiguration
+                if FileManager.default.fileExists(atPath: BridgePaths.configuration.path) ||
+                    ProcessInfo.processInfo.environment["CCB_CONFIG_FILE"] != nil {
+                    agents = try ConfigurationStore.load(create: false).agents
+                } else {
+                    agents = AgentConfiguration()
+                }
+                print(await CodexInstallation.inspect(configuration: agents).text())
             case "overview":
                 // Read-only: the private profile plus local Git; nothing is written or sent.
                 let directory = options.value("--profiles").map { URL(fileURLWithPath: $0) } ?? ProjectProfileStore.directory
@@ -723,6 +733,7 @@ enum BridgeCLI {
           bridge serve
           bridge app-quit
           bridge status
+          bridge codex                   (inspect local client versions, models, credit coverage and flags)
           bridge usage
           bridge credits history|verify [--window 24h|7d|all] [--scope ID] [--offline]
           bridge credits refresh
