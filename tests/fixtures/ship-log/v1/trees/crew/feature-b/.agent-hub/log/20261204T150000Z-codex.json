@@ -1,0 +1,23 @@
+{
+  "schema": "ship-log/1",
+  "id": "20261204T150000Z-codex",
+  "type": "decision",
+  "at": "2026-12-04T15:00:00Z",
+  "author": {
+    "agent": "codex"
+  },
+  "summary": "A decision whose choice is not an option.",
+  "status": "made",
+  "options": [
+    {
+      "name": "A"
+    },
+    {
+      "name": "B"
+    }
+  ],
+  "choice": "C",
+  "reasoning": "Oops.",
+  "reversible": true,
+  "decided_by": "agent"
+}

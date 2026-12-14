@@ -1,0 +1,156 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:playbasis:ai-agent-hub:ship-log-entry:1",
+  "title": "Ship's log entry",
+  "description": "One entry in a project's ship's log: a small JSON file at .agent-hub/log/<id>.json, written by an agent or a person and never edited afterwards. Two kinds exist in ship-log/1. An end-of-watch note says what a session leaves behind. A decision records a choice between real options and whether it can be undone. Entries are assertions by their authors, never verified outcomes. Writers use only the properties below (plus x- extensions); readers keep an entry that carries other properties and warn about them. Timestamps are UTC to the second, YYYY-MM-DDTHH:MM:SSZ, so file names sort in time order. An empty list is a statement that there is nothing to report. The rules JSON Schema cannot express (the id equals the file name and spells the time and the author, a decision's choice names one of its options, a proposal carries no ruling fields, references point at earlier entries and resolve across files) are specified in docs/SHIP-LOG.md and enforced by every reader against tests/fixtures/ship-log/v1.",
+  "type": "object",
+  "required": ["schema", "id", "type", "at", "author", "summary"],
+  "properties": {
+    "type": { "enum": ["end-of-watch", "decision"] }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "type": { "const": "end-of-watch" } }, "required": ["type"] },
+      "then": { "$ref": "#/$defs/endOfWatch" }
+    },
+    {
+      "if": { "properties": { "type": { "const": "decision" } }, "required": ["type"] },
+      "then": { "$ref": "#/$defs/decision" }
+    }
+  ],
+  "$defs": {
+    "id": {
+      "description": "UTC time to the second, then the author's agent slug. Equals the file name without .json.",
+      "type": "string",
+      "pattern": "^[0-9]{8}T[0-9]{6}Z-[a-z0-9][a-z0-9-]{0,39}$"
+    },
+    "timestamp": {
+      "description": "UTC to the second. The id spells the same instant: 20261208T143005Z for 2026-12-08T14:30:05Z.",
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+    },
+    "agentSlug": {
+      "description": "A lowercase slug for the tool or person: claude-code, codex, antigravity, human.",
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,31}$"
+    },
+    "revision": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{7,64}$"
+    },
+    "summary": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 280,
+      "pattern": "\\S"
+    },
+    "note": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 400,
+      "pattern": "\\S"
+    },
+    "notes": {
+      "type": "array",
+      "maxItems": 20,
+      "items": { "$ref": "#/$defs/note" }
+    },
+    "author": {
+      "type": "object",
+      "additionalProperties": false,
+      "patternProperties": { "^x-": {} },
+      "required": ["agent"],
+      "properties": {
+        "agent": { "$ref": "#/$defs/agentSlug" },
+        "model": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "\\S" },
+        "session": { "type": "string", "minLength": 1, "maxLength": 120, "pattern": "\\S" }
+      }
+    },
+    "state": {
+      "description": "Where the working tree stood when the watch ended.",
+      "type": "object",
+      "additionalProperties": false,
+      "patternProperties": { "^x-": {} },
+      "properties": {
+        "revision": { "$ref": "#/$defs/revision" },
+        "branch": { "type": "string", "minLength": 1, "maxLength": 200, "pattern": "\\S" },
+        "uncommitted": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "verifiedItem": {
+      "description": "Something the author observed, with how: a command and its result, a receipt, a page. A belief that was not checked does not belong here.",
+      "type": "object",
+      "additionalProperties": false,
+      "patternProperties": { "^x-": {} },
+      "required": ["what", "how"],
+      "properties": {
+        "what": { "type": "string", "minLength": 1, "maxLength": 300, "pattern": "\\S" },
+        "how": { "type": "string", "minLength": 1, "maxLength": 300, "pattern": "\\S" },
+        "revision": { "$ref": "#/$defs/revision" }
+      }
+    },
+    "option": {
+      "type": "object",
+      "additionalProperties": false,
+      "patternProperties": { "^x-": {} },
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 100, "pattern": "\\S" },
+        "note": { "type": "string", "minLength": 1, "maxLength": 300, "pattern": "\\S" }
+      }
+    },
+    "endOfWatch": {
+      "description": "Written once when a session stops: the state it leaves, what is half done, what it would do next, what it is unsure about.",
+      "type": "object",
+      "additionalProperties": false,
+      "patternProperties": { "^x-": {} },
+      "required": ["schema", "id", "type", "at", "author", "summary", "done", "verified", "half_done", "next", "unsure"],
+      "properties": {
+        "schema": { "const": "ship-log/1" },
+        "id": { "$ref": "#/$defs/id" },
+        "type": { "const": "end-of-watch" },
+        "at": { "$ref": "#/$defs/timestamp" },
+        "author": { "$ref": "#/$defs/author" },
+        "summary": { "$ref": "#/$defs/summary" },
+        "state": { "$ref": "#/$defs/state" },
+        "done": { "$ref": "#/$defs/notes" },
+        "verified": { "type": "array", "maxItems": 20, "items": { "$ref": "#/$defs/verifiedItem" } },
+        "half_done": { "$ref": "#/$defs/notes" },
+        "next": { "$ref": "#/$defs/notes" },
+        "unsure": { "$ref": "#/$defs/notes" },
+        "learned": { "$ref": "#/$defs/notes" }
+      }
+    },
+    "decision": {
+      "description": "A choice between real options. A decision that is hard to undo is written as proposed and waits for the captain; the ruling is a later entry that names it in resolves. A decision that replaces an earlier one names it in supersedes. Neither earlier entry is ever changed.",
+      "type": "object",
+      "additionalProperties": false,
+      "patternProperties": { "^x-": {} },
+      "required": ["schema", "id", "type", "at", "author", "summary", "status", "options", "choice", "reasoning", "reversible"],
+      "properties": {
+        "schema": { "const": "ship-log/1" },
+        "id": { "$ref": "#/$defs/id" },
+        "type": { "const": "decision" },
+        "at": { "$ref": "#/$defs/timestamp" },
+        "author": { "$ref": "#/$defs/author" },
+        "summary": { "$ref": "#/$defs/summary" },
+        "status": { "enum": ["made", "proposed"] },
+        "decided_by": { "enum": ["agent", "captain"] },
+        "options": { "type": "array", "minItems": 2, "maxItems": 8, "items": { "$ref": "#/$defs/option" } },
+        "choice": { "type": "string", "minLength": 1, "maxLength": 100, "pattern": "\\S" },
+        "reasoning": { "type": "string", "minLength": 1, "maxLength": 800, "pattern": "\\S" },
+        "reversible": { "type": "boolean" },
+        "undo": { "type": "string", "minLength": 1, "maxLength": 300, "pattern": "\\S" },
+        "resolves": { "$ref": "#/$defs/id" },
+        "supersedes": { "$ref": "#/$defs/id" }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "status": { "const": "made" } }, "required": ["status"] },
+          "then": { "required": ["decided_by"] }
+        }
+      ]
+    }
+  }
+}

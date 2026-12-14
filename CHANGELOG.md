@@ -4,6 +4,16 @@
 
 ### Added
 
+- [Captain’s Brief](docs/SHIP-LOG.md#on-the-bridge-page) and a worktree-aware
+  ship’s log under Projects → Bridge. Review individual revisions in the
+  private economic ledger. Try the [fictional example](docs/PROJECT-MEMORY-ACCEPTANCE.md).
+- [Saved model history](docs/HISTORICAL-MODELS.md) in Models → All and
+  `bridge metrics models`. The interactive roster stays bounded.
+- Optional Gemini API model selection and explicit catalog refresh for
+  Team Chat, independent of Antigravity. New keys use separate storage.
+- Antigravity transcript backfill over successive passes, separate source
+  counters and capacity-error records, and manual quota history with expiry.
+
 - Read compressed Codex history directly, without a separate decoder
   installation or temporary plain-text transcript copies. The first source
   build resolves the pinned upstream Zstandard package.
@@ -32,6 +42,15 @@
   and read the [Antigravity reporting guide](docs/ANTIGRAVITY-REPORTING.md).
 
 ### Fixed
+
+- A helper that stops reading input no longer terminates the Hub with a
+  broken pipe. The command timeout covers writing a large request, too.
+- Historical metrics and economics requests include older sessions and
+  long turns beyond the interactive window. Estimates for superseded
+  revisions no longer drive current value. External Codex backends do not
+  fund ChatGPT allocations. Proximity alone cannot establish a contribution.
+- Distinguish recognized shell calls from unidentified tools. Parse
+  common quoted shell wrappers and Git working-folder options.
 
 - A missing, damaged or partially projected rollout no longer authorizes
   clearing saved turns. When the live file returns, it takes precedence.
@@ -63,6 +82,13 @@
   Worktree checks read refs and ancestry without running worktree filters.
 
 ### Known limits
+
+- The archive Models view supports provider selection, not project or
+  text filters. Filtered views and Credits still use a bounded snapshot.
+  A changed provider may require a full recount of that provider.
+- Antigravity collection cannot recover unavailable logs. In-progress
+  transcript staging restarts after relaunch. An API model listing does
+  not establish quota, access or successful generation.
 
 - Older history arrives over multiple refreshes. Recount reads saved
   evidence; it does not restore deleted sessions or contact a provider.

@@ -6,6 +6,91 @@ import XCTest
 final class AccountingSurfaceContractTests: XCTestCase {
     private let asOf = Date(timeIntervalSince1970: 1_793_686_620) // :17 past the hour, frozen.
 
+    func testOlderWorktreeRetainsEconomicEvidenceAndExplicitMetricsSelector() async throws {
+        let directory = try temporaryDirectory()
+        let url = directory.appendingPathComponent("history.sqlite")
+        let db = try ActivityDatabase(url: url)
+        let value = fixture()
+        let yesterday = asOf.addingTimeInterval(-86_400)
+        let root = "/fixture/archive", worktree = "/fixture/delivery"
+        var older = value.sessions[0]
+        older.projectPath = worktree
+        older.repositoryOrigin = "github.com/fixture/archive"
+        older.createdAt = yesterday.addingTimeInterval(-60)
+        older.updatedAt = yesterday
+        older.turns = [ActivityTurn(id: "original", startedAt: older.createdAt, completedAt: yesterday,
+            usage: TokenUsage(total: 42, provenance: .providerReported), categories: ["review": 1],
+            artifacts: [ActivityArtifact(id: "file", path: worktree + "/example.swift")])]
+        older.goal = ActivityGoal(id: "release", sessionID: older.id, objective: "PRIVATE_GOAL", status: "complete",
+                                 createdAt: older.createdAt, updatedAt: yesterday)
+        let recent: [ActivitySession] = (0..<250).map { index in
+            ActivitySession(id: "claude:recent-\(index)", provider: .claude, nativeID: "recent-\(index)", title: "Test",
+                            createdAt: asOf, updatedAt: asOf, observedAt: asOf, source: "test")
+        }
+        try db.merge([ActivityCollection(sessions: recent + [older], health: value.sources[0], accountUsage: value.accountUsage)], now: asOf)
+        try db.repositories([ActivityRepository(id: "repo", name: "Archive", root: root, worktrees: [.init(path: worktree)],
+            commits: [.init(id: "a1234567", subject: "Example", timestamp: yesterday, paths: ["example.swift"])],
+            observedAt: asOf, commitHistoryAvailable: true)])
+        XCTAssertFalse(try db.overview().sessions.contains { $0.id == older.id })
+        let service = ActivityReportingService(databaseURL: url)
+        let full = try await service.accountingOverview()
+        XCTAssertEqual(full.generatedAt, asOf)
+        XCTAssertNil(full.accountUsage)
+        let saved = try XCTUnwrap(full.sessions.first { $0.id == older.id })
+        XCTAssertEqual(saved.title, "")
+        XCTAssertEqual(saved.goal?.objective, "")
+        XCTAssertEqual(saved.turns.first?.categories, ["review": 1])
+        let economic = try EconomicReportBuilder.build(.init(overview: full,
+            query: EconomicReportQuery(period: .day, previous: true, provider: .codex, project: root),
+            ledger: .empty, generatedAt: asOf, home: "/fixture"))
+        XCTAssertEqual(economic.report.usage.tokens?.intValue, 42)
+        XCTAssertEqual(economic.candidates.first?.goalIDs, ["release"])
+        XCTAssertEqual(economic.candidates.first?.commits.first?.link, "same_files")
+        // The profile binds this checkout even when the repository scan
+        // predates it. The picker must not fall back to the recent window.
+        let identity = ProjectIdentity(groupsURL: nil, fileSystem: LiveProjectFileSystem(), home: "/fixture") {
+            [.init(name: "Archive", project: root, folders: [worktree])]
+        }
+        let review = CommitReview(project: root, repositoryID: "repo", commit: full.repositories[0].commits[0], decision: nil)
+        let options = try await review.sessionOptions(at: url, identity: identity)
+        XCTAssertEqual(options.map(\.id), [older.id])
+        let cold = ProjectIdentity(groupsURL: nil, fileSystem: ColdCheckout(), home: "/fixture") {
+            [.init(name: "Archive", project: root)]
+        }
+        XCTAssertNotEqual(cold.canonical(worktree), root)
+        let recovered = try await review.sessionOptions(at: url, identity: cold)
+        XCTAssertEqual(recovered.map(\.id), [older.id])
+        var stale = full
+        stale.repositories[0].worktrees = []
+        let scope = try EconomicReportBuilder.scope(overview: stale, query: .init(period: .all, project: root),
+                                                    home: "/fixture", identity: identity)
+        XCTAssertEqual(scope.sessionIDs, [older.id])
+        let target = try ActivityAccountingQuery(window: .all, session: older.id).path()
+        let response = await makeRouter(service).handle(request(target))
+        XCTAssertEqual(response.status, 200)
+        let metrics = try BridgeJSON.decoder.decode(ActivityAccounting.Report.self, from: response.body)
+        XCTAssertEqual(metrics.totals.tokensKnown, 42)
+        XCTAssertFalse(String(decoding: response.body, as: UTF8.self).contains("PRIVATE_GOAL"))
+        let modelsResponse = await makeRouter(service).handle(request("/activity/models?provider=codex"))
+        XCTAssertEqual(modelsResponse.status, 200)
+        let historical = try BridgeJSON.decoder.decode(HistoricalModelIndex.Snapshot.self, from: modelsResponse.body)
+        XCTAssertEqual(historical.sessionsScanned, 1, "Provider-scoped archive should include the older row")
+        XCTAssertEqual(historical.modelRows.compactMap(\.tokens).reduce(0, +), 42)
+        XCTAssertFalse(String(decoding: modelsResponse.body, as: UTF8.self).contains(older.id))
+        let unsupported = await makeRouter(service).handle(request("/activity/models?project=/fixture/archive"))
+        XCTAssertEqual(unsupported.status, 400, "Do not silently return unfiltered history.")
+        let repeated = await makeRouter(service).handle(request("/activity/models?provider=codex&provider=claude"))
+        XCTAssertEqual(repeated.status, 400)
+    }
+
+    private struct ColdCheckout: ProjectFileSystem {
+        func exists(_ path: String) -> Bool { isDirectory(path) || readSmall(path) != nil }
+        func isDirectory(_ path: String) -> Bool { path == "/fixture/archive" || path == "/fixture/archive/.git" }
+        func readSmall(_ path: String) -> String? {
+            path == "/fixture/archive/.git/config" ? "[remote \"origin\"]\n url = https://github.com/fixture/archive.git\n" : nil
+        }
+    }
+
     func testToolbarAPICLIAndModelsUseIdenticalNormalizedReceiptsAndTotals() async throws {
         let (service, overview, _) = try await savedFixture()
         let cli = try ActivityAccountingCLIRequest(arguments: ["view"])

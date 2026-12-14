@@ -92,12 +92,15 @@ public struct EconomicReportQuery: Equatable, Sendable {
             default: component = .year; granularity = .year; labels = ("This year", "Last year")
             }
             // A boundary instant belongs to the period it starts.
-            guard let current = calendar.dateInterval(of: component, for: asOf.addingTimeInterval(-0.001)) else {
+            guard let current = calendar.dateInterval(of: component, for: asOf) else {
                 throw BridgeError.invalidRequest("The calendar period couldn't be resolved.")
             }
             if previous {
                 guard let start = calendar.date(byAdding: component, value: -1, to: current.start) else { throw BridgeError.invalidRequest("The calendar period couldn't be resolved.") }
                 return .init(from: start, to: current.start, timeZone: timeZone.identifier, granularity: granularity, label: labels.1)
+            }
+            guard current.start < asOf else {
+                throw BridgeError.invalidRequest("The saved snapshot is at the start of this period. Refresh activity or choose the previous period.")
             }
             return .init(from: current.start, to: min(current.end, asOf), timeZone: timeZone.identifier, granularity: granularity, label: labels.0)
         }

@@ -15,20 +15,20 @@ final class AccountsModel: ObservableObject {
     @Published var pastedCode = ""
     @Published private(set) var geminiKeyStored = false
     @Published private(set) var geminiMessage: String?
+    @Published private(set) var geminiModel: String?
+    @Published private(set) var geminiCatalog: GeminiTeamSettings.Catalog?
+    @Published private(set) var geminiRefreshing = false
+    private let gemini = GeminiTeamSettings()
     @Published private(set) var lastLinked: LinkedProvider?
 
     private var linker: AccountLinker?
     private var linkTasks: [LinkedProvider: Task<Void, Never>] = [:]
-    private var configuration: BridgeConfiguration?
     /// Fires after a successful link so the plan-usage cards refresh at once.
     var onLinked: ((LinkedProvider) -> Void)?
 
     func configure(_ configuration: BridgeConfiguration) {
-        self.configuration = configuration
         linker = AccountLinker(configuration: configuration.agents)
-        geminiKeyStored = CoordinatorSecretStore.resolve(
-            environmentVariable: configuration.meta.apiKeyEnvironmentVariable
-        ) != nil
+        reloadGeminiSettings()
     }
 
     func status(_ provider: LinkedProvider) -> ProviderAccountStatus? { statuses[provider] }
@@ -140,14 +140,42 @@ final class AccountsModel: ObservableObject {
         NSPasteboard.general.setString(value, forType: .string)
     }
 
-    // MARK: Gemini coordinator key
+    // MARK: Gemini API for Team Chat
+
+    func reloadGeminiSettings() {
+        geminiKeyStored = gemini.hasSavedKey
+        geminiModel = gemini.model
+        geminiCatalog = gemini.catalog
+    }
+
+    func selectGeminiModel(_ model: String) {
+        guard !AcceptanceProbe.isActive else { return }
+        do {
+            try gemini.selectModel(model)
+            reloadGeminiSettings()
+            geminiMessage = "Saved for new Team Chat rooms. Existing rooms are unchanged."
+        } catch { geminiMessage = error.localizedDescription }
+    }
+
+    func refreshGeminiModels() async {
+        guard !AcceptanceProbe.isActive, !geminiRefreshing else { return }
+        geminiRefreshing = true
+        defer { geminiRefreshing = false }
+        do {
+            _ = try await gemini.refreshCatalog()
+            reloadGeminiSettings()
+            geminiMessage = "Model list updated. Listed models are not proof of working access."
+        } catch {
+            reloadGeminiSettings()
+            geminiMessage = "Refresh failed: \(error.localizedDescription)"
+        }
+    }
 
     func saveGeminiKey(_ key: String) {
         guard !AcceptanceProbe.isActive else { return }
-        guard let configuration else { return }
         do {
-            try CoordinatorSecretStore.save(key, account: configuration.meta.apiKeyEnvironmentVariable)
-            geminiKeyStored = true
+            try gemini.saveKey(key)
+            reloadGeminiSettings()
             geminiMessage = "Saved privately on this Mac."
         } catch {
             geminiMessage = error.localizedDescription
@@ -156,10 +184,9 @@ final class AccountsModel: ObservableObject {
 
     func forgetGeminiKey() {
         guard !AcceptanceProbe.isActive else { return }
-        guard let configuration else { return }
         do {
-            try CoordinatorSecretStore.remove(account: configuration.meta.apiKeyEnvironmentVariable)
-            geminiKeyStored = false
+            try gemini.forgetKey()
+            reloadGeminiSettings()
             geminiMessage = "Removed."
         } catch {
             geminiMessage = error.localizedDescription

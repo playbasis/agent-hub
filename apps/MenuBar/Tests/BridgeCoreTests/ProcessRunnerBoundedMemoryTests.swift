@@ -3,6 +3,32 @@ import XCTest
 @testable import BridgeCore
 
 final class ProcessRunnerBoundedMemoryTests: XCTestCase {
+    func testHelperClosingInputCannotTerminateHubOrClaimSuccess() async throws {
+        let prompt = String(repeating: "x", count: 1_048_576)
+        func run(_ status: Int) async throws -> ProcessOutput {
+            try await ProcessRunner.run(executable: "/bin/sh",
+                arguments: ["-c", "exec 0<&-; echo declined >&2; exit \(status)"],
+                currentDirectory: FileManager.default.temporaryDirectory, stdin: prompt,
+                timeoutSeconds: 5, maximumOutputCharacters: 128)
+        }
+        let rejected = try await run(64)
+        XCTAssertEqual(rejected.status, 64)
+        XCTAssertEqual(rejected.stderr.trimmingCharacters(in: .whitespacesAndNewlines), "declined")
+        do {
+            _ = try await run(0)
+            XCTFail("A partial request cannot be successful")
+        } catch BridgeError.processFailed(let reason) {
+            XCTAssertTrue(reason.contains("closed its input"))
+        }
+    }
+
+    func testTimeoutCoversBlockedInputWrite() async throws {
+        let output = try await ProcessRunner.run(executable: "/bin/sleep", arguments: ["5"],
+            currentDirectory: FileManager.default.temporaryDirectory, stdin: String(repeating: "x", count: 1_048_576),
+            timeoutSeconds: 1, maximumOutputCharacters: 128)
+        XCTAssertTrue(output.timedOut)
+    }
+
     func testCaptureNeverRetainsMoreThanItsByteBudgetAcrossManyMegabytes() {
         var capture = BoundedProcessOutputCapture(characterLimit: 1024)
         let chunk = Data(repeating: 65, count: 16 * 1024)

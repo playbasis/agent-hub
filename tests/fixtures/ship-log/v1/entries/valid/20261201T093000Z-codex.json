@@ -1,0 +1,29 @@
+{
+  "schema": "ship-log/1",
+  "id": "20261201T093000Z-codex",
+  "type": "decision",
+  "at": "2026-12-01T09:30:00Z",
+  "author": {
+    "agent": "codex"
+  },
+  "summary": "Keep receipts in one append-only file per day.",
+  "status": "made",
+  "options": [
+    {
+      "name": "One file per day",
+      "note": "Merges cleanly; may grow on busy days"
+    },
+    {
+      "name": "One file per session"
+    },
+    {
+      "name": "A database",
+      "x-cost": "high"
+    }
+  ],
+  "choice": "One file per day",
+  "reasoning": "Daily files stay small, merge cleanly and need no new dependency.",
+  "reversible": true,
+  "decided_by": "agent",
+  "undo": "Concatenate the daily files into one and update the reader."
+}

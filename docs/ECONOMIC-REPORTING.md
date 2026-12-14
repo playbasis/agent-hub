@@ -30,6 +30,17 @@ time and the accounting digest stay identical.
 
 ## What each section means
 
+Explicit metrics and economics requests read the complete saved native
+archive, not the recent dashboard session window. Imported Token History
+series do not count toward these reports. A first full report on a large
+archive may take time. See also [saved model history](HISTORICAL-MODELS.md).
+
+**Projects → Bridge → Review recent commits** records a human decision
+about a local revision. Only the sessions you choose are linked. Unknown
+attention stays unknown. A local decision does not confirm deployment or
+delivery to someone else. Review older imported session references before
+comparing providers: old records may lack explicit attribution provenance.
+
 - **Usage**: known tokens, written tokens, model steps and sessions for the
   scope, from local saved history (`local_native_history`). Provider account
   and plan counters are other populations and never enter it. The share of
@@ -52,7 +63,11 @@ time and the accounting digest stay identical.
   outcome's last revision is stale.
 - **Costs**: subscriptions the person set, spread over the period's days at
   365.2425 ÷ 12 days a month. With a project chosen, each plan is shared by
-  the scope's share of that provider's known tokens (`token_share`).
+  the scope's share of that provider's eligible known tokens (`token_share`)
+  in its active window. External Codex backends do not fund ChatGPT
+  allocations. Insufficient evidence leaves the estimate unavailable.
+  Historical effort estimates do not contribute to current value after
+  the target changes.
 - **Economics**: wage equivalent = estimated hours × rate; operator cost =
   hands-on hours × operator rate; net opportunity benefit = wage equivalent −
   operator cost − tooling, with the low end pairing the least estimated

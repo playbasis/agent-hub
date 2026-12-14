@@ -4,6 +4,9 @@ public struct RoomSettings: Codable, Sendable, Equatable {
     public var claudeModel = "sonnet"
     public var codexModel = "gpt-5.6-luna"
     public var geminiModel = GeminiModelCatalog.defaultFlash
+    /// Nil in earlier rooms: keep their legacy account route rather than
+    /// charging a newly added Team Chat credential.
+    public var geminiUseTeamKey: Bool?
     public var claudeEffort = "high"
     public var codexEffort = "high"
     public var maxParallelScouts = 3
@@ -23,22 +26,25 @@ public struct RoomSettings: Codable, Sendable, Equatable {
     public init() {}
     public init(configuration: BridgeConfiguration) {
         claudeModel = configuration.agents.claudeModel
-        geminiModel = configuration.meta.model
+        geminiModel = GeminiTeamSettings.legacyModel(configuration.meta) ?? ""
         claudeEffort = configuration.agents.claudeEffort
     }
     /// New rooms lead with Gemini only when its key is configured; Claude and
     /// Codex sign in through their own CLIs, so a keyless setup still works.
     public init(configuration: BridgeConfiguration, geminiAvailable: Bool) {
         self.init(configuration: configuration)
-        if !geminiAvailable { leadProvider = "Claude" }
+        if !geminiAvailable || geminiModel.isEmpty { leadProvider = "Claude" }
     }
     public func validate() throws {
         guard ["Gemini", "Claude", "Codex"].contains(leadName), (1...12).contains(helpLimit ?? 6) else { throw BridgeError.configuration("Invalid lead or consultation limit.") }
         if let leadModel, leadModel.isEmpty || leadModel.count > 160 || leadModel.contains("\n") { throw BridgeError.configuration("Invalid lead model ID.") }
-        for value in [claudeModel, codexModel, geminiModel] {
+        for value in [claudeModel, codexModel] + (geminiModel.isEmpty ? [] : [geminiModel]) {
             guard !value.isEmpty, value.count <= 160, value == value.trimmingCharacters(in: .whitespacesAndNewlines), !value.contains("\n") else {
                 throw BridgeError.configuration("Enter a valid provider model ID.")
             }
+        }
+        if leadName == "Gemini", GeminiTeamSettings.modelID(selectedLeadModel) == nil {
+            throw BridgeError.configuration("Choose a Gemini API model before making Gemini the lead.")
         }
         for command in [codexCommand, claudeCommand].compactMap({ $0 }) {
             guard !command.isEmpty, command.count <= 1024, !command.contains("\n") else { throw BridgeError.configuration("Enter an executable path or command name, not a shell command.") }

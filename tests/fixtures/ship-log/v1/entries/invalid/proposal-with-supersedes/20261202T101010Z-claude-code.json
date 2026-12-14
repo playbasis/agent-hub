@@ -1,0 +1,23 @@
+{
+  "schema": "ship-log/1",
+  "id": "20261202T101010Z-claude-code",
+  "type": "decision",
+  "at": "2026-12-02T10:10:10Z",
+  "author": {
+    "agent": "claude-code"
+  },
+  "summary": "Pick a store.",
+  "status": "proposed",
+  "options": [
+    {
+      "name": "A"
+    },
+    {
+      "name": "B"
+    }
+  ],
+  "choice": "A",
+  "reasoning": "Because.",
+  "reversible": true,
+  "supersedes": "20261201T000000Z-codex"
+}

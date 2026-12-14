@@ -183,10 +183,18 @@ public struct ActivitySession: Codable, Equatable, Identifiable, Sendable {
     public var warnings: [String]
     /// Instruction files and skill list the session started with; nil until read.
     public var startContext: ActivityStartContext?
+    /// The remote repository the provider says the session started in, as
+    /// `RepositoryOrigin` spells it (`github.com/owner/name`). Codex records it
+    /// when it can; nil otherwise. Never carries a credential, and never
+    /// decides a project on its own (see `ProjectIdentity`).
+    public var repositoryOrigin: String? = nil
     /// Native index count, not a turn, model request, or tool-call count.
     public var nativeTrajectorySteps: Int? = nil
     /// Raw Antigravity transcript counters. They are not a reconciled total.
     public var antigravityCounters: AntigravityCounters? = nil
+    public var antigravityDiagnostics: AntigravityTranscriptDiagnostics? = nil
+    var antigravityFirstTranscriptStep: Int? = nil
+    var antigravityLastTranscriptStep: Int? = nil
     public init(id: String, provider: AgentName, nativeID: String, title: String, projectPath: String? = nil, createdAt: Date, updatedAt: Date, observedAt: Date = Date(), runtimeState: String = "unknown", parentSessionID: String? = nil, models: [String] = [], efforts: [String] = [], goal: ActivityGoal? = nil, turns: [ActivityTurn] = [], historyComplete: Bool = false, source: String, warnings: [String] = [], startContext: ActivityStartContext? = nil) {
         self.id = id; self.provider = provider; self.nativeID = nativeID; self.title = title
         self.projectPath = projectPath; self.createdAt = createdAt; self.updatedAt = updatedAt
@@ -227,6 +235,9 @@ public struct ActivityCollection: Sendable {
     /// Session ID → the provider's own session file, known during this pass.
     /// Held in memory for the live tail only: never stored, encoded or sent.
     public var sourceFiles: [String: String]
+    /// Verified again by an unchanged stamp in this pass. Used only to avoid
+    /// claiming that unchanged previously published transcript detail is stale.
+    var unchangedAntigravityTranscripts: Set<String> = []
     public init(sessions: [ActivitySession], health: ActivitySourceHealth, accountUsage: ActivityAccountUsage? = nil,
                 sourceFiles: [String: String] = [:]) {
         self.sessions = sessions; self.health = health; self.accountUsage = accountUsage; self.sourceFiles = sourceFiles
@@ -306,10 +317,14 @@ public struct ActivityOverview: Codable, Equatable, Sendable {
     public var pinnedSessionID: String?
     /// Optional additive metadata; never part of token/time accounting.
     public var connectionHistory: ActivityConnectionHistory?
-    public init(generatedAt: Date = Date(), sessions: [ActivitySession] = [], sources: [ActivitySourceHealth] = [], accountUsage: ActivityAccountUsage? = nil, repositories: [ActivityRepository] = [], pinnedSessionID: String? = nil, connectionHistory: ActivityConnectionHistory? = nil) {
+    /// Every folder sessions have run in, counted over the whole saved history
+    /// and not only the recent sessions above. Optional and additive: it names
+    /// no session and is never an input to token or time accounting.
+    public var projectFolders: [ProjectFolderRecord]?
+    public init(generatedAt: Date = Date(), sessions: [ActivitySession] = [], sources: [ActivitySourceHealth] = [], accountUsage: ActivityAccountUsage? = nil, repositories: [ActivityRepository] = [], pinnedSessionID: String? = nil, connectionHistory: ActivityConnectionHistory? = nil, projectFolders: [ProjectFolderRecord]? = nil) {
         self.generatedAt = generatedAt; self.sessions = sessions; self.sources = sources
         self.accountUsage = accountUsage; self.repositories = repositories; self.pinnedSessionID = pinnedSessionID
-        self.connectionHistory = connectionHistory
+        self.connectionHistory = connectionHistory; self.projectFolders = projectFolders
     }
     public static let empty = ActivityOverview(generatedAt: .distantPast)
     public var goals: [ActivityGoal] { sessions.compactMap(\.goal).sorted { $0.updatedAt > $1.updatedAt } }

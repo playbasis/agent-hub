@@ -145,18 +145,33 @@ public enum ActivityModelAccounting {
             unallocatedTurns: Set(rows.flatMap { $0.unallocatedIDs }).count)
     }
 
+    /// Sort compact identities, not a second dictionary of full receipts.
+    /// Ties retain the original rule: the last observation in the input wins.
+    private static func winningReceiptIndices(_ input: [ActivityAccountingReceipt]) -> [Int] {
+        var winners: [NativeID: Int] = [:]
+        winners.reserveCapacity(input.count)
+        for index in input.indices {
+            let identity = NativeID(provider: input[index].provider, id: input[index].id)
+            if let prior = winners[identity], input[prior].observedAt > input[index].observedAt { continue }
+            winners[identity] = index
+        }
+        return winners.sorted {
+            if $0.key.provider != $1.key.provider { return $0.key.provider.rawValue < $1.key.provider.rawValue }
+            return $0.key.id < $1.key.id
+        }.map { $0.value }
+    }
+
     /// The sole row/totals reducer. Consumers can project an already-owned
     /// normalized receipt set without re-reading or re-attributing raw history.
     public static func summarize(receipts input: [ActivityAccountingReceipt]) -> Result {
-        var unique: [NativeID: ActivityAccountingReceipt] = [:]
-        for incoming in input {
-            var receipt = incoming
+        let quantities: [WritableKeyPath<TokenUsage, Int?>] = [
+            \.input, \.output, \.cachedInput, \.cacheWriteInput, \.reasoning, \.total,
+        ]
+        let receipts = winningReceiptIndices(input).map { index in
+            var receipt = input[index]
             // The public ledger is normalized evidence, not a raw-provider dump.
             // Invalid measurements must agree with the nullable wire contract
             // and cannot survive in exports after being rejected by totals.
-            let quantities: [WritableKeyPath<TokenUsage, Int?>] = [
-                \.input, \.output, \.cachedInput, \.cacheWriteInput, \.reasoning, \.total,
-            ]
             for field in quantities {
                 if let value = receipt.usage[keyPath: field], value < 0 {
                     receipt.usage[keyPath: field] = nil
@@ -164,14 +179,7 @@ public enum ActivityModelAccounting {
                 }
             }
             if receipt.kind != .unmeasured && !authoritative(receipt.usage) { receipt.usageIsPartial = true }
-            let identity = NativeID(provider: receipt.provider, id: receipt.id)
-            if let prior = unique[identity], prior.observedAt > receipt.observedAt { continue }
-            unique[identity] = receipt
-        }
-        let receipts = unique.values.sorted {
-            if $0.provider != $1.provider { return $0.provider.rawValue < $1.provider.rawValue }
-            if $0.id != $1.id { return $0.id < $1.id }
-            return ($0.timestamp ?? .distantPast) < ($1.timestamp ?? .distantPast)
+            return receipt
         }
         var buckets: [Key: Bucket] = [:]
         for receipt in receipts {
@@ -243,6 +251,14 @@ public enum ActivityModelAccounting {
         if let from, !from.timeIntervalSinceReferenceDate.isFinite { return Result(rows: [], summary: summary([]), receipts: []) }
         if let to, !to.timeIntervalSinceReferenceDate.isFinite { return Result(rows: [], summary: summary([]), receipts: []) }
         if let from, let to, from >= to { return Result(rows: [], summary: summary([]), receipts: []) }
+        let receipts = collectReceipts(sessions: sessions, ownershipContext: ownershipContext, from: from, to: to)
+        return summarize(receipts: receipts)
+    }
+
+    /// Release normalized sessions, step copies and ownership maps before
+    /// allocating the summary's buckets and ordered output for large histories.
+    private static func collectReceipts(sessions: [ActivitySession], ownershipContext: [ActivitySession]?,
+                                        from: Date?, to: Date?) -> [ActivityAccountingReceipt] {
         var context = ownershipContext ?? sessions
         let contextIDs = Set(context.map(\.id))
         context.append(contentsOf: sessions.filter { !contextIDs.contains($0.id) })
@@ -409,7 +425,7 @@ public enum ActivityModelAccounting {
                 partial: owner.partial || step.usageIsPartial == true,
                 kind: .modelStep, stepID: step.id, evidence: step.evidence, receiptUsagePartial: step.usageIsPartial, speed: step.speed)
         }
-        return summarize(receipts: receipts)
+        return receipts
     }
 
     private static func makeRow(key: Key, bucket: Bucket) -> Row {

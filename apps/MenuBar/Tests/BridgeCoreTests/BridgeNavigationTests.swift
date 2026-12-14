@@ -19,7 +19,11 @@ final class BridgeNavigationTests: XCTestCase {
         XCTAssertEqual(BridgeDestination.primary.map(\.rawValue), ["Today", "Projects", "Activity", "Usage"])
         XCTAssertEqual(BridgeDestination.utility, [.settings, .diagnostics])
         XCTAssertEqual(BridgePage.resume.destination, .projects)
-        XCTAssertEqual(BridgeDestination.projects.pages, [.projectOverview, .resume, .projects, .journal], "The project overview is the Projects home")
+        XCTAssertEqual(BridgeDestination.projects.pages, [.bridge, .projectOverview, .resume, .projects, .journal], "The Bridge is the Projects home")
+        XCTAssertEqual(BridgeDestination.projects.pages.first, .bridge, "The sidebar opens a destination on its first page")
+        XCTAssertEqual(BridgePage.bridge.destination, .projects)
+        XCTAssertEqual(BridgePage.bridge.title, "Bridge")
+        XCTAssertNil(BridgePage.bridge.shortcutNumber, "The Bridge takes no ⌘-number, so the documented shortcuts keep their pages")
         XCTAssertEqual(BridgePage.projectOverview.tabTitle, "Overview")
         XCTAssertEqual(BridgePage.resume.title, "Project brief")
         XCTAssertEqual(Set(BridgeDestination.activity.pages), [.overview, .now, .team, .goals])
@@ -74,6 +78,7 @@ final class BridgeNavigationTests: XCTestCase {
     }
     func testOnlyActivityPagesRequestNativeHistoryCollection() {
         XCTAssertTrue(BridgePage.journal.needsActivityCollection)
+        XCTAssertTrue(BridgePage.bridge.needsActivityCollection)
         XCTAssertFalse(BridgePage.journal.showsActivityFilters)
         for page in [BridgePage.teamChat, .glmChat, .logs, .settings, .accounts, .providerProof] {
             XCTAssertFalse(page.needsActivityCollection)

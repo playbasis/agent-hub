@@ -103,9 +103,35 @@ public enum CommandClassifier {
     /// "tests", "review", "research", or nil when the command says nothing about
     /// what it was for (the caller's default applies).
     public static func category(command: String, verifiers: ProjectVerifiers = .none) -> String? {
+        classify(command, verifiers: verifiers, wrapperDepth: 0)
+    }
+
+    /// Codex can report argv instead of a shell-escaped string. Do not flatten
+    /// the script argument and then guess which separators belonged to it.
+    static func category(arguments: [String], verifiers: ProjectVerifiers = .none) -> String? {
+        if let script = wrappedScript(arguments) {
+            return classify(script, verifiers: verifiers, wrapperDepth: 1)
+        }
+        let words = skipPrefix(arguments)
+        if runsACheck(words) { return testsCategory }
+        if reviewsChanges(words) { return "review" }
+        if readsOnly(words) { return "research" }
+        return nil
+    }
+
+    private static func wrappedScript(_ words: [String]) -> String? {
+        guard words.count >= 3, ["bash", "zsh", "sh", "dash", "ksh"].contains(program(words[0])),
+              ["-c", "-lc", "-cl"].contains(words[1]), words[2].utf8.count <= 40_000 else { return nil }
+        return words[2]
+    }
+
+    private static func classify(_ command: String, verifiers: ProjectVerifiers, wrapperDepth: Int) -> String? {
         // Here-document bodies are text being written, not commands being run.
         let script = ShellEdits.splitHeredocs(String(command.prefix(40_000))).script
         let segments = split(script.prefix(4_000))
+        if wrapperDepth < 2, segments.count == 1, let words = segments.first, let inner = wrappedScript(words) {
+            return classify(inner, verifiers: verifiers, wrapperDepth: wrapperDepth + 1)
+        }
         if verifiers.matches(command) != nil || segments.contains(where: runsACheck) { return testsCategory }
         if segments.contains(where: { reviewsChanges($0) }) { return "review" }
         // Research means the whole command only looks: a script run, a here-document
@@ -124,7 +150,15 @@ public enum CommandClassifier {
         var quote: Character?
         func flushToken() { if !token.isEmpty { current.append(token); token = "" } }
         func flushSegment() { flushToken(); if !current.isEmpty { segments.append(current); current = [] } }
+        var escaped = false
         for character in command {
+            if escaped {
+                if quote == "\"" && !["\"", "\\", "$", "\u{0060}", "\n"].contains(character) { token.append("\\") }
+                if character != "\n" { token.append(character) }
+                escaped = false
+                continue
+            }
+            if character == "\\" && quote != "'" { escaped = true; continue }
             if let open = quote {
                 if character == open { quote = nil } else { token.append(character) }
             } else if character == "\"" || character == "'" {
@@ -135,6 +169,8 @@ public enum CommandClassifier {
                 flushToken()
             } else { token.append(character) }
         }
+        // An unfinished quote/escape isn't a trustworthy command boundary.
+        if quote != nil || escaped { return [] }
         flushSegment()
         return segments.map(skipPrefix)
     }
@@ -214,7 +250,15 @@ public enum CommandClassifier {
 
     private static func reviewsChanges(_ words: [String]) -> Bool {
         guard let first = words.first, program(first) == "git" else { return false }
-        return words.dropFirst().first { !$0.hasPrefix("-") }.map { ["diff", "show", "log", "status", "blame", "shortlog"].contains($0) } ?? false
+        var i = 1
+        while i < words.count {
+            let arg = words[i]
+            if ["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"].contains(arg) { i += 2 }
+            else if ["--no-pager", "--no-optional-locks", "--literal-pathspecs", "--no-replace-objects"].contains(arg)
+                        || ["--git-dir=", "--work-tree=", "--namespace=", "--config-env="].contains(where: { arg.hasPrefix($0) }) { i += 1 }
+            else { return ["diff", "show", "log", "status", "blame", "shortlog"].contains(arg) }
+        }
+        return false
     }
 
     private static func readsOnly(_ words: [String]) -> Bool {

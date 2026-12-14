@@ -31,6 +31,12 @@ final class BridgeViewModel: ObservableObject {
     @Published private(set) var activityInsight: ActivityInsight?
     private(set) var projectActivity = ProjectActivityInputs()
     private(set) var activityOverview: ActivityOverview = .empty
+    /// The one list of projects every page shows (see `ProjectCatalog`). Rebuilt off the main thread when the
+    /// saved history, the grouping, the profiles or the outcome ledger change; published only when it differs.
+    @Published private(set) var projectCatalog: ProjectCatalog = .empty
+    private var projectCatalogTask: Task<Void, Never>?
+    private var projectCatalogObservers: [NSObjectProtocol] = []
+    private var buildsProjectCatalog = false
 
     /// Always retain the authoritative runtime snapshot and request watermark.
     /// Publishing is a separate decision: a clock tick must not invalidate
@@ -48,10 +54,36 @@ final class BridgeViewModel: ObservableObject {
         activityRevision &+= 1
         projectActivity = inputs
         projectCanonicalTokenSeries()
+        rebuildProjectCatalog()
         guard !restoring else { return }
         if isShowingSavedActivity { isShowingSavedActivity = false }
         activitySnapshot?.save(next)
     }
+    /// Reads the folders sessions ran in, the profiles and the ledger, and files each folder under its project.
+    /// Debounced, off the main thread, and a no-op for a list that has not changed.
+    func rebuildProjectCatalog() {
+        guard buildsProjectCatalog, !isShuttingDown else { return }
+        let overview = activityOverview
+        guard overview.generatedAt != .distantPast || !overview.sessions.isEmpty else { return }
+        projectCatalogTask?.cancel()
+        projectCatalogTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            guard !Task.isCancelled else { return }
+            let catalog = await Task.detached(priority: .utility) { () -> ProjectCatalog in
+                let folders = overview.projectFolders ?? ProjectFolderRecord.records(from: overview.sessions)
+                let identity = ProjectIdentity.shared
+                identity.reloadDeclarations()
+                identity.observe(folders: folders)
+                let profiles = ProjectProfileStore.load().profiles.values
+                let ledger = OutcomeLedger.shared
+                let recorded = Set(ledger.statuses().map(\.claim.project) + ledger.decisions().map(\.project))
+                return ProjectCatalog.build(folders: folders, profiles: Array(profiles), extra: recorded)
+            }.value
+            guard !Task.isCancelled, let self, !self.isShuttingDown, self.projectCatalog != catalog else { return }
+            self.projectCatalog = catalog
+        }
+    }
+
     /// True while pages show the snapshot saved at the last launch, until the
     /// runtime's own snapshot replaces it.
     @Published private(set) var isShowingSavedActivity = false
@@ -163,6 +195,16 @@ final class BridgeViewModel: ObservableObject {
         startingAgent = AgentName(
             rawValue: defaults.string(forKey: "startingAgent") ?? "claude"
         ) ?? .claude
+        // Only the running app builds it: a model made by a test never reads the person's profiles.
+        buildsProjectCatalog = automaticallyConnect || AcceptanceProbe.isActive || ProcessInfo.processInfo.environment["BRIDGE_UI_PREVIEW"] == "1"
+        if buildsProjectCatalog {
+            for name in [ProjectIdentity.didChange, OutcomeLedger.didChange] {
+                projectCatalogObservers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                    guard let model = self else { return }
+                    Task { @MainActor in model.rebuildProjectCatalog() }
+                })
+            }
+        }
         TeamRoomController.shared.openInReports = { [weak self] in self?.openPage(.teamChat) }
         GLMChatController.shared.openInReports = { [weak self] in self?.openPage(.glmChat) }
         LogViewerController.shared.showHandler = { [weak self] in self?.openPage(.logs) }

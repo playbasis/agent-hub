@@ -16,6 +16,8 @@ struct ProjectOverviewView: View {
     var workstreamPreparation: WorkstreamPreparation
     /// Other projects the Hub knows about (path, display name), offered after the profiled ones.
     var knownProjects: [(path: String, label: String)] = []
+    /// The one project list (see `ProjectCatalog`). Empty until it is built, and for a dated replay, which shows only its own profile.
+    var catalog: ProjectCatalog = .empty
     var openBrief: () -> Void = {}
     /// The Hub's sessions, for "nearby work" on the timeline only.
     var sessions: [ActivitySession] = []
@@ -41,7 +43,6 @@ struct ProjectOverviewView: View {
     @State private var readTask: Task<Void, Never>?
     @State private var isReading = false
     @State private var built: (key: String, overview: ProjectOverview)?
-    @State private var showAllProjects = false
     @State private var revealError: String?
     @State private var lastBrief: (key: String, date: Date?)?
     @State private var nearby: (key: String, value: NearbyWork)?
@@ -536,7 +537,33 @@ struct ProjectOverviewView: View {
     }
     private var otherEntries: [(path: String, label: String)] {
         let profiled = Set(profiledEntries.map(\.path))
-        return knownProjects.filter { !profiled.contains($0.path) && !profiled.contains(ProjectProfileStore.canonical($0.path)) }
+        func isProfiled(_ path: String) -> Bool { profiled.contains(path) || profiled.contains(ProjectProfileStore.canonical(path)) }
+        if catalog.all.isEmpty { return knownProjects.filter { !isProfiled($0.path) } }
+        return catalog.projects.filter { !isProfiled($0.path) }.map { (path: $0.path, label: $0.name) }
+    }
+
+    /// The chooser's rows: the catalog's projects with this page's profiles laid over them, then the chats and scratch folders apart.
+    /// Before the catalog exists, the profiles and the folders the Hub already knows.
+    private var chooserRows: (projects: [ProjectCatalog.Entry], scratch: [ProjectCatalog.Entry]) {
+        let profiles = loaded?.profiles ?? [:]
+        func profile(_ path: String) -> ProjectProfile? { profiles[path] ?? profiles[ProjectProfileStore.canonical(path)] }
+        var rows: [ProjectCatalog.Entry] = []
+        var seen = Set<String>()
+        for var entry in catalog.projects {
+            if let found = profile(entry.path) {
+                entry.hasProfile = true; entry.hasShowcase = found.showcase != nil; entry.name = found.name; entry.nameSource = .profile
+                seen.insert(ProjectProfileStore.canonical(entry.path))
+            } else { entry.hasProfile = false; entry.hasShowcase = false }
+            rows.append(entry)
+        }
+        for item in profiledEntries where !seen.contains(ProjectProfileStore.canonical(item.path)) {
+            rows.append(.placeholder(path: item.path, name: item.label, profile: true, showcase: profiles[item.path]?.showcase != nil))
+        }
+        if catalog.all.isEmpty {
+            rows += otherEntries.map { .placeholder(path: $0.path, name: $0.label) }
+        }
+        let ordered = rows.filter(\.hasShowcase) + rows.filter { $0.hasProfile && !$0.hasShowcase } + rows.filter { !$0.hasProfile }
+        return (ordered, catalog.scratch)
     }
 
     /// The profile's own key when the shared project is spelled differently (symlinks), so the menu shows its name.
@@ -559,7 +586,7 @@ struct ProjectOverviewView: View {
                     }
                     if project != "all", !profiledEntries.contains(where: { $0.path == project }), !otherEntries.contains(where: { $0.path == project }) {
                         Divider()
-                        Text((project as NSString).lastPathComponent).tag(project)
+                        Text(catalog.entry(for: project)?.name ?? (project as NSString).lastPathComponent).tag(project)
                     }
                 }.labelsHidden().frame(maxWidth: 280)
                 Spacer(minLength: 8)
@@ -589,6 +616,10 @@ struct ProjectOverviewView: View {
                 Divider()
                 ForEach(otherEntries, id: \.path) { Text("\($0.label) · no profile").tag($0.path) }
             }
+            if project != "all", !profiledEntries.contains(where: { $0.path == pickerSelection.wrappedValue }), !otherEntries.contains(where: { $0.path == pickerSelection.wrappedValue }) {
+                Divider()
+                Text(catalog.entry(for: project)?.name ?? (project as NSString).lastPathComponent).tag(project)
+            }
         }.labelsHidden()
     }
 
@@ -615,29 +646,16 @@ struct ProjectOverviewView: View {
     // MARK: Chooser and empty state
 
     private var chooser: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let rows = chooserRows
+        return VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Choose a project").font(BridgeFont.heading).foregroundStyle(BridgeTheme.textPrimary)
-                Text(profiledEntries.isEmpty ? "No project has a profile yet. Pick one to see how to add it." : "Projects with a profile come first.")
+                Text(profiledEntries.isEmpty ? "No project has a profile yet. Pick one to see how to add it."
+                     : "Projects with a profile come first. One-off chats and temporary folders are kept apart below.")
                     .font(BridgeFont.secondary).foregroundStyle(BridgeTheme.textSecondary)
             }
-            let rows = profiledEntries.map { ($0.path, $0.label, true) } + otherEntries.map { ($0.path, $0.label, false) }
-            ForEach(Array(rows.prefix(showAllProjects ? rows.count : 24)), id: \.0) { row in
-                Button { project = row.0 } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: row.2 ? "square.text.square" : "folder").foregroundStyle(BridgeTheme.textTertiary).frame(width: 16)
-                        Text(row.1).font(BridgeFont.bodyMedium).foregroundStyle(BridgeTheme.textPrimary).lineLimit(1)
-                        Spacer()
-                        Text(row.2 ? "Profile" : "No profile").font(BridgeFont.caption).foregroundStyle(BridgeTheme.textSecondary)
-                        Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(BridgeTheme.textTertiary)
-                    }.padding(.horizontal, 12).padding(.vertical, 9).contentShape(Rectangle())
-                }
-                .buttonStyle(.plain).bridgeWell(cornerRadius: BridgeTheme.radiusWell)
-            }
-            if rows.count > 24 && !showAllProjects {
-                Button("Show all \(rows.count) projects") { showAllProjects = true }.buttonStyle(BridgeLinkButtonStyle(color: BridgeTheme.brand))
-            }
-            if rows.isEmpty { emptyFolderHelp }
+            ProjectChooserView(projects: rows.projects, scratch: rows.scratch) { project = $0.path }
+            if rows.projects.isEmpty && rows.scratch.isEmpty { emptyFolderHelp }
         }.bridgeCard(padding: 16).frame(maxWidth: .infinity, alignment: .leading)
     }
 

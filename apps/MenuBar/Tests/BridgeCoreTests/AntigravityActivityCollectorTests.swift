@@ -74,6 +74,116 @@ final class AntigravityActivityCollectorTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path + "-shm"))
     }
 
+    private func indexWithTranscript() throws -> URL {
+        try index("""
+            INSERT INTO conversation_summaries VALUES
+            ('\(id)', 'Synthetic', 1700, '2026-12-02 11:07:00Z', '["file:///tmp/field"]', '', NULL);
+            """)
+    }
+
+    private func transcriptContext(_ index: URL) throws -> URL {
+        let folder = index.deletingLastPathComponent().appendingPathComponent("brain/\(id)/.system_generated/logs")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder.appendingPathComponent("transcript.jsonl")
+    }
+
+    private func response(_ index: Int, at: String = "2026-12-02T11:09:00Z", extras: String = "") -> String {
+        #"{"step_index":\#(index),"created_at":"\#(at)","type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE"\#(extras)}"# + "\n"
+    }
+
+    func testLargeExportPublishesOnlyOnceItIsValidatedUnderBusyIndex() async throws {
+        let index = try indexWithTranscript(), file = try transcriptContext(index)
+        let pad = String(repeating: "PRIVATE-PAYLOAD-", count: 211)
+        let rows = (290..<(290 + 1625)).map { response($0, extras: #","thinking":"\#(pad)""#) }
+        try Data(rows.joined().utf8).write(to: file)
+        let collector = AntigravityActivityCollector(indexURL: index)
+        let first = await collector.collect(now: now)
+        XCTAssertEqual(first.sessions.first?.source, "antigravity-summary-index/1")
+        XCTAssertEqual(first.health.status, "partial")
+        let wal = URL(fileURLWithPath: index.path + "-wal")
+        try Data("active".utf8).write(to: wal)
+        let second = await collector.collect(now: now.addingTimeInterval(1))
+        XCTAssertEqual(second.sessions.first?.source, "antigravity-summary-index/1")
+        let third = await collector.collect(now: now.addingTimeInterval(2))
+        let session = try XCTUnwrap(third.sessions.first)
+        XCTAssertEqual(third.health.status, "partial")
+        XCTAssertEqual(session.source, AntigravityTranscript.source)
+        XCTAssertEqual(session.turns.first?.modelSteps?.count, 1625)
+        XCTAssertNil(session.turns.first?.promptCount)
+        XCTAssertEqual(session.antigravityFirstTranscriptStep, 290)
+        XCTAssertEqual(session.turns.first?.modelSteps?.first?.model, nil)
+        XCTAssertEqual(session.turns.first?.modelSteps?.first?.usage.total, nil)
+        XCTAssertFalse(String(decoding: try BridgeJSON.compactEncoder.encode(session), as: UTF8.self).contains("PRIVATE-PAYLOAD"))
+        XCTAssertEqual(try Data(contentsOf: wal), Data("active".utf8))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: index.path + "-shm"))
+        let retry = await collector.collect(now: now.addingTimeInterval(3))
+        XCTAssertEqual(retry.sessions.first?.turns.first?.modelSteps?.count, 1625, "Failed persistence must not abandon completed work")
+        await collector.didCommit(retry.sessions)
+        let after = await collector.collect(now: now.addingTimeInterval(4))
+        XCTAssertTrue(after.unchangedAntigravityTranscripts.contains(session.id))
+        XCTAssertEqual(after.sessions.first?.source, "antigravity-summary-index/1")
+    }
+
+    func testReplayReplacesChangedStepIDsAndKeepsLastGoodOnPartialOrShortenedExport() async throws {
+        let index = try indexWithTranscript(), file = try transcriptContext(index)
+        let database = try ActivityDatabase(url: index.deletingLastPathComponent().appendingPathComponent("activity.sqlite"))
+        let collector = AntigravityActivityCollector(indexURL: index)
+        let input = response(0) + response(1, extras: #","output_tokens":7"#)
+        try Data(input.utf8).write(to: file)
+        let first = await collector.collect(now: now)
+        try database.merge([first], now: now)
+        await collector.didCommit(first.sessions)
+        func readSteps() throws -> [ActivityModelStep] {
+            try XCTUnwrap(database.overview().sessions.first?.turns.first?.modelSteps)
+        }
+        let original = try readSteps()
+        XCTAssertEqual(original.count, 2)
+        let incomplete = String((response(0) + response(1)).dropLast())
+        try Data(incomplete.utf8).write(to: file)
+        let second = await collector.collect(now: now.addingTimeInterval(5))
+        try database.merge([second], now: now.addingTimeInterval(5))
+        XCTAssertEqual(try readSteps(), original)
+        try Data(response(0).utf8).write(to: file)
+        let third = await collector.collect(now: now.addingTimeInterval(6))
+        try database.merge([third], now: now.addingTimeInterval(6))
+        XCTAssertEqual(try readSteps(), original)
+        try Data((response(0) + response(1, at: "2026-12-02T11:10:00Z", extras: #","output_tokens":9"#)).utf8).write(to: file)
+        let fourth = await collector.collect(now: now.addingTimeInterval(7))
+        try database.merge([fourth], now: now.addingTimeInterval(7))
+        let final = try readSteps()
+        XCTAssertEqual(final.count, 2)
+        XCTAssertNotEqual(final.last?.id, original.last?.id)
+        XCTAssertEqual(final.last?.usage.output, 9)
+    }
+
+    func testColdFallbackUsesPreviouslyIndexedRootButNotChildOrUnregisteredLog() async throws {
+        let index = try index("""
+            INSERT INTO conversation_summaries VALUES
+            ('\(id)', 'Lead', 10, '2026-12-02 11:07:00Z','[]','',NULL),
+            ('\(other)', 'Child', 2, '2026-12-02 11:07:00Z','[]','\(id)',NULL);
+            """)
+        let reader = AntigravityActivityCollector(indexURL: index)
+        let warm = await reader.collect(now: now)
+        let file = try transcriptContext(index)
+        try Data(response(0).utf8).write(to: file)
+        let brain = file.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let unregistered = "00000000-0000-4000-8000-000000000029"
+        for conversation in [other, unregistered] {
+            let folder = brain.appendingPathComponent("\(conversation)/.system_generated/logs")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try Data(response(0).utf8).write(to: folder.appendingPathComponent("transcript.jsonl"))
+        }
+        try Data("active WAL".utf8).write(to: URL(fileURLWithPath: index.path + "-wal"))
+        let restarted = AntigravityActivityCollector(indexURL: index)
+        await restarted.seedIfEmpty(warm.sessions, lastSuccess: warm.health.lastSuccessAt)
+        let result = await restarted.collect(now: now.addingTimeInterval(1))
+        XCTAssertEqual(Set(result.sessions.map(\.nativeID)), [id, other])
+        XCTAssertEqual(result.sessions.first { $0.nativeID == id }?.source, AntigravityTranscript.source)
+        XCTAssertEqual(result.sessions.first { $0.nativeID == other }?.source, "antigravity-summary-index/1")
+        XCTAssertEqual(result.health.status, "partial")
+        XCTAssertEqual(result.health.lastSuccessAt, now)
+    }
+
     func testCollectorJoinsOnlyTheIndexedConversationToItsTranscript() async throws {
         let url = try index("""
             INSERT INTO conversation_summaries VALUES
@@ -90,7 +200,7 @@ final class AntigravityActivityCollectorTests: XCTestCase {
         let result = await AntigravityActivityCollector(indexURL: url).collect(now: now)
         XCTAssertEqual(result.sessions.map(\.nativeID), [id])
         XCTAssertEqual(result.sessions.first?.projectPath, "/Users/synthetic/catalog")
-        XCTAssertEqual(result.sessions.first?.source, "antigravity-transcript/1")
+        XCTAssertEqual(result.sessions.first?.source, "antigravity-transcript/2")
         XCTAssertEqual(result.sessions.first?.turns.first?.modelSteps?.first?.usage.output, 7)
     }
 
@@ -141,6 +251,7 @@ final class AntigravityActivityCollectorTests: XCTestCase {
         {"step_index":0,"created_at":"2026-01-02T12:00:00Z","type":"USER_INPUT","source":"USER_EXPLICIT","status":"DONE","content":"DO-NOT-SAVE"}
         {"step_index":2,"created_at":"2026-01-02T12:01:00Z","type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","model":"example-model-high","input_tokens":20,"output_tokens":3,"cache_read_tokens":800,"thinking":"DO-NOT-SAVE","tool_calls":[{"name":"edit_file","args":{"value":"DO-NOT-SAVE"}}]}
         {"step_index":3,"created_at":"2026-01-02T12:01:05Z","type":"GENERIC","source":"MODEL","status":"ERROR","content":"DO-NOT-SAVE"}
+        {"step_index":4,"created_at":"2026-01-02T12:01:06Z","type":"ERROR_MESSAGE","source":"SYSTEM","status":"DONE","error":"transport error (Unavailable, HTTP 503): No capacity available for model fixture DO-NOT-SAVE"}
         """ + "\n"
         AntigravityTranscript.hydrate(&session, bytes: Data(fixture.utf8), now: now)
         XCTAssertEqual(session.turns.first?.promptCount, 1)
@@ -151,6 +262,11 @@ final class AntigravityActivityCollectorTests: XCTestCase {
         XCTAssertEqual(session.antigravityCounters?.reportedCacheRead, 800)
         let step = session.turns.first?.modelSteps?.first
         XCTAssertEqual(step?.usage.output, 3)
+        XCTAssertEqual(step?.antigravityCounters?.reportedInput, 20)
+        XCTAssertEqual(step?.antigravityCounters?.reportedCacheRead, 800)
+        XCTAssertEqual(session.antigravityDiagnostics?.errorRows, 1)
+        XCTAssertEqual(session.antigravityDiagnostics?.capacityErrorRows, 1)
+        XCTAssertEqual(session.antigravityDiagnostics?.recent.first?.kind, .capacity)
         XCTAssertNil(step?.usage.total)
         XCTAssertNil(session.turns.first?.completedAt)
         XCTAssertFalse(String(decoding: try JSONEncoder().encode(session), as: UTF8.self).contains("DO-NOT-SAVE"))

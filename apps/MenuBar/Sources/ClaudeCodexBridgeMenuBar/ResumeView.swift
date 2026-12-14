@@ -37,6 +37,8 @@ final class ProjectBriefStore: ObservableObject {
 struct ResumeView: View {
     var overview: ActivityOverview
     var isCollecting = false
+    /// The one project list (see `ProjectCatalog`); empty until it is built.
+    var catalog: ProjectCatalog = .empty
     /// The plan windows providers report, for the forecast runway line.
     var quotas: [AgentName: QuotaEstimate] = [:]
     /// Reads commit history from the project folders (an explicit, local Git read).
@@ -65,7 +67,6 @@ struct ResumeView: View {
     @State private var copied = false
     @State private var saved = false
     @State private var journeyDone = false
-    @State private var showAllProjects = false
     @State private var saveError: String?
     @State private var message: String?
     /// Forms the operator opened from the brief's "Record" row.
@@ -98,9 +99,9 @@ struct ResumeView: View {
     /// The last route built for the project on screen, kept while a newer one is built.
     private var routeForProject: RouteTrace? { builtFrom?.hasPrefix((selected ?? "\u{0}") + "|") == true ? route : nil }
 
-    init(overview: ActivityOverview, isCollecting: Bool = false, quotas: [AgentName: QuotaEstimate] = [:], scanCommits: (() -> Void)? = nil, isScanningCommits: Bool = false,
+    init(overview: ActivityOverview, catalog: ProjectCatalog = .empty, isCollecting: Bool = false, quotas: [AgentName: QuotaEstimate] = [:], scanCommits: (() -> Void)? = nil, isScanningCommits: Bool = false,
          project: Binding<String>, openTurn: ((FindingLocator.Location) -> Void)? = nil, reviewCommits: (() -> Void)? = nil) {
-        self.overview = overview; self.isCollecting = isCollecting; self.quotas = quotas; self.scanCommits = scanCommits; self.isScanningCommits = isScanningCommits
+        self.overview = overview; self.catalog = catalog; self.isCollecting = isCollecting; self.quotas = quotas; self.scanCommits = scanCommits; self.isScanningCommits = isScanningCommits
         _project = project; self.openTurn = openTurn; self.reviewCommits = reviewCommits
     }
 
@@ -112,23 +113,52 @@ struct ResumeView: View {
     fileprivate var decisionsNow: [ProjectDecision] { memo.value("decisions|\(selected ?? "")", key: ledgerKey) { ledger.decisions(project: selected) } }
     fileprivate var forecastsNow: [GoalForecast] { memo.value("forecasts|\(selected ?? "")", key: ledgerKey) { ledger.forecasts(project: selected) } }
 
-    private var projects: [(path: String, label: String, sessions: Int)] {
+    /// What the list shows: the catalog's projects, then the chats and scratch folders apart, and how many sessions of each
+    /// are among the recent ones this page can read.
+    private struct Listing {
+        var projects: [ProjectCatalog.Entry]
+        var scratch: [ProjectCatalog.Entry]
+        var recent: [String: Int]
+        var all: [ProjectCatalog.Entry] { projects + scratch }
+    }
+
+    private var catalogKey: String {
+        "\(catalog.all.count)|\(catalog.all.reduce(0) { $0 &+ $1.sessions })|\(catalog.names.values.sorted().joined(separator: "\u{1}").hashValue)"
+    }
+
+    private var listing: Listing {
         let recorded = memo.value("recorded", key: ledgerKey) { Set(ledger.statuses().map(\.claim.project) + ledger.decisions().map(\.project)) }
-        return memo.value("projects", key: snapshotKey + "|" + ledgerKey) { Self.projectList(overview, recorded: recorded) }
+        return memo.value("projects", key: snapshotKey + "|" + ledgerKey + "|" + catalogKey) { Self.listing(catalog, overview, recorded: recorded) }
     }
-    /// Projects with sessions in this snapshot, plus any the ledger has records
-    /// for (opened from Today, say) even when none of their sessions are shown.
-    private static func projectList(_ overview: ActivityOverview, recorded: Set<String>) -> [(path: String, label: String, sessions: Int)] {
-        var counts = Dictionary(overview.sessions.compactMap { ProjectIdentity.shared.canonical($0.projectPath) }.map { ($0, 1) }, uniquingKeysWith: +)
-        for path in recorded where counts[path] == nil { counts[path] = 0 }
-        let labels = ReportScope.labels(for: Set(counts.keys))
-        return counts.map { (path: $0.key, label: labels[$0.key] ?? ($0.key as NSString).lastPathComponent, sessions: $0.value) }
-            .sorted { $0.sessions == $1.sessions ? $0.label < $1.label : $0.sessions > $1.sessions }
+
+    /// Projects with sessions among the recent ones, plus any the ledger has records for (opened from Today, say)
+    /// even when none of their sessions are shown. Before the catalog is built, only those.
+    private static func listing(_ catalog: ProjectCatalog, _ overview: ActivityOverview, recorded: Set<String>) -> Listing {
+        let identity = ProjectIdentity.shared
+        let recent = Dictionary(overview.sessions.compactMap { identity.canonical($0.projectPath) }.map { ($0, 1) }, uniquingKeysWith: +)
+        var projects = catalog.projects, scratch = catalog.scratch
+        // Records are kept under the folder they were written in; regrouping must not hide them.
+        let known = Set(catalog.all.map(\.path))
+        let missing = Set(recorded.map { identity.canonical($0) ?? $0 }).union(catalog.all.isEmpty ? Set(recent.keys) : []).subtracting(known)
+        if !missing.isEmpty {
+            let labels = ReportScope.labels(for: missing)
+            let extra = missing.map { ProjectCatalog.Entry.placeholder(path: $0, name: labels[$0] ?? ($0 as NSString).lastPathComponent) }
+            projects += extra.sorted { (recent[$0.path] ?? 0, $1.name) > (recent[$1.path] ?? 0, $0.name) }
+        }
+        if catalog.all.isEmpty { projects = projects.map { var entry = $0; entry.sessions = recent[$0.path] ?? 0; return entry } }
+        scratch = scratch.filter { $0.sessions > 0 || (recent[$0.path] ?? 0) > 0 }
+        return Listing(projects: projects, scratch: scratch, recent: recent)
     }
-    /// The shared project, when it is one this snapshot knows.
-    fileprivate var selected: String? { project != "all" && projects.contains(where: { $0.path == project }) ? project : nil }
-    private var name: String { projects.first { $0.path == selected }?.label ?? "this project" }
-    private var sessionCount: Int { projects.first { $0.path == selected }?.sessions ?? 0 }
+
+    /// The picker's rows: projects, and any chat that has recent work.
+    private var projects: [(path: String, label: String, sessions: Int)] {
+        let list = listing
+        return (list.projects + list.scratch.filter { (list.recent[$0.path] ?? 0) > 0 }).map { (path: $0.path, label: $0.name, sessions: list.recent[$0.path] ?? 0) }
+    }
+    /// The shared project, when it is one this page knows.
+    fileprivate var selected: String? { project != "all" && listing.all.contains(where: { $0.path == project }) ? project : nil }
+    private var name: String { listing.all.first { $0.path == selected }?.name ?? "this project" }
+    private var sessionCount: Int { selected.flatMap { listing.recent[$0] } ?? 0 }
 
     private var briefKey: ProjectBriefKey? {
         guard let selected else { return nil }
@@ -151,7 +181,7 @@ struct ResumeView: View {
         let start = self.start
         return ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                if projects.isEmpty {
+                if listing.all.isEmpty {
                     if isCollecting { ProgressView().controlSize(.small).padding(.top, 40) }
                     else { HubEmptyState(icon: "doc.text.magnifyingglass", title: "No projects yet", message: "Once Claude Code or Codex sessions are recorded, pick a project here to see its brief.") }
                 } else if selected == nil {
@@ -268,25 +298,14 @@ struct ResumeView: View {
                 Text("Choose a project").font(BridgeFont.heading).foregroundStyle(BridgeTheme.textPrimary)
                 Text("Pick one project. Its brief, Activity, Models, Skills and Credits follow it until you clear it; Tokens and Plans and limits stay account-wide.").font(BridgeFont.secondary).foregroundStyle(BridgeTheme.textSecondary)
             }
-            ForEach(projects.prefix(showAllProjects ? projects.count : 24), id: \.path) { item in
-                let claims = memo.value("claims|\(item.path)", key: ledgerKey) { ledger.statuses(project: item.path) }
-                let verified = claims.filter(\.hasStandingPass).count
-                Button { project = item.path } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: "folder").foregroundStyle(BridgeTheme.textTertiary).frame(width: 16)
-                        Text(item.label).font(BridgeFont.bodyMedium).foregroundStyle(BridgeTheme.textPrimary).lineLimit(1)
-                        Text("\(item.sessions.formatted()) session \(item.sessions == 1 ? "record" : "records")").font(BridgeFont.caption).foregroundStyle(BridgeTheme.textTertiary)
-                        Spacer()
-                        if !claims.isEmpty { Text("\(verified) of \(claims.count) claims with passing evidence").font(BridgeFont.caption).foregroundStyle(BridgeTheme.textSecondary) }
-                        Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(BridgeTheme.textTertiary)
-                    }.padding(.horizontal, 12).padding(.vertical, 9).contentShape(Rectangle())
+            let list = listing
+            ProjectChooserView(projects: list.projects, scratch: list.scratch, rowIdentifier: "bridge.brief.project", choose: { project = $0.path }, trailing: { entry in
+                let claims = memo.value("claims|\(entry.path)", key: ledgerKey) { ledger.statuses(project: entry.path) }
+                if !claims.isEmpty {
+                    Text("\(claims.filter(\.hasStandingPass).count) of \(claims.count) claims with passing evidence")
+                        .font(BridgeFont.caption).foregroundStyle(BridgeTheme.textSecondary)
                 }
-                .buttonStyle(.plain).bridgeWell(cornerRadius: BridgeTheme.radiusWell)
-                .accessibilityIdentifier("bridge.brief.project")
-            }
-            if projects.count > 24 && !showAllProjects {
-                Button("Show all \(projects.count) projects") { showAllProjects = true }.buttonStyle(BridgeLinkButtonStyle(color: BridgeTheme.brand))
-            }
+            })
         }.bridgeCard(padding: 16).frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -297,7 +316,10 @@ struct ResumeView: View {
             Picker("Project", selection: $project) {
                 Text("All projects").tag("all")
                 Divider()
-                ForEach(projects, id: \.path) { Text("\($0.label) · \($0.sessions)").tag($0.path) }
+                ForEach(projects, id: \.path) { Text($0.sessions > 0 ? "\($0.label) · \($0.sessions)" : $0.label).tag($0.path) }
+                if let selected, !projects.contains(where: { $0.path == selected }) {
+                    Text(name).tag(selected)
+                }
             }.labelsHidden().frame(maxWidth: 320)
             if !starting {
                 Button { runAnalysis() } label: {

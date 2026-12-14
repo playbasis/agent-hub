@@ -1,0 +1,24 @@
+{
+  "schema": "ship-log/1",
+  "id": "20261204T130000Z-human",
+  "type": "decision",
+  "at": "2026-12-04T13:00:00Z",
+  "author": {
+    "agent": "human"
+  },
+  "summary": "Approved something that is not in the log.",
+  "status": "made",
+  "options": [
+    {
+      "name": "Yes"
+    },
+    {
+      "name": "No"
+    }
+  ],
+  "choice": "Yes",
+  "reasoning": "Fine.",
+  "reversible": true,
+  "decided_by": "captain",
+  "resolves": "20261203T000000Z-claude-code"
+}

@@ -1,0 +1,23 @@
+{
+  "schema": "ship-log/1",
+  "id": "20261201T093000Z-codex",
+  "type": "decision",
+  "at": "2026-12-01T09:30:00Z",
+  "author": {
+    "agent": "codex"
+  },
+  "summary": "Keep receipts in one file per day.",
+  "status": "made",
+  "options": [
+    {
+      "name": "One file per day"
+    },
+    {
+      "name": "One file per session"
+    }
+  ],
+  "choice": "One file per session",
+  "reasoning": "Sessions are the natural unit.",
+  "reversible": true,
+  "decided_by": "agent"
+}

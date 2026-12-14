@@ -16,6 +16,18 @@ See the [changelog](CHANGELOG.md) for the latest source changes and limits.
 
 ### New in this checkpoint
 
+- **Projects → Bridge:** read the [Captain’s Brief](docs/SHIP-LOG.md#on-the-bridge-page)
+  to compare the last recorded checkpoint with recent Git work and open
+  decisions. Review a commit, link contributing sessions and record your
+  hands-on time privately. A local acceptance is not a deployment receipt.
+- **Usage → Models → All:** clear project and text filters to see
+  [all saved model history](docs/HISTORICAL-MODELS.md). The first count
+  can take time. Later reads reuse unchanged provider summaries. Agents
+  distinguishes sessions shown from the size of the archive.
+- **Google:** larger local Antigravity transcripts load over multiple
+  refreshes. Review reported output, capacity errors and dated manual
+  quota readings. The optional Gemini API for Team Chat is separate.
+
 - **Codex history recovery:** Read plain and compressed rollouts, discover
   attached conversations and older agent trees, and inspect the local
   client and model catalog with `bridge codex`. See [Codex compatibility](docs/CODEX-COMPATIBILITY.md).
@@ -151,7 +163,7 @@ an index step is not a model request, and a selected model is not proof it ran.
   year, with every figure linked to its evidence and unknowns left unknown.
   See [Economic reporting](docs/ECONOMIC-REPORTING.md).
 - **A local API and CLI**, so scripts can read the same reports as the app.
-- **Optional extras**, off until you add them: a Gemini coordinator, a local
+- **Optional extras**, off until you add them: a Gemini API teammate, a local
   Ollama router, and GLM Chat through your own DigitalOcean inference key.
 
 ## Who it is for

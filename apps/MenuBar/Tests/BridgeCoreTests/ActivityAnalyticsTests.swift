@@ -171,7 +171,8 @@ final class ActivityAnalyticsTests: XCTestCase {
         ]
         let categories = ActivityAnalytics.categoryMix(turns)
         XCTAssertEqual(categories.first, .init(name: "Tests", value: 3))
-        XCTAssertEqual(categories.last, .init(name: "Other", value: 3), "other and other tools merge and trail")
+        XCTAssertEqual(categories.last, .init(name: "Other", value: 2))
+        XCTAssertEqual(categories.dropFirst().first, .init(name: "Shell commands", value: 1))
         let models = ActivityAnalytics.modelMix(turns, providers: ["a": .codex, "b": .codex])
         XCTAssertEqual(models, [.init(model: "gpt-6-astra", provider: .codex, turns: 2, tokens: 40, tokenReceipts: 2)])
     }

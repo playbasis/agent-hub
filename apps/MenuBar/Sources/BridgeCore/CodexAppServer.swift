@@ -15,7 +15,7 @@ public final class CodexAppServerSession: @unchecked Sendable {
     public let notifications: AsyncStream<[String: Any]>
 
     private let process = Process()
-    private let input = Pipe()
+    private let input: Pipe
     private let output = Pipe()
     private let lock = NSLock()
     private let writeLock = NSLock()
@@ -34,6 +34,7 @@ public final class CodexAppServerSession: @unchecked Sendable {
         clientVersion: String = "0.1.0",
         environment: [String: String] = [:]
     ) async throws {
+        input = try ProcessRunner.makeInputPipe()
         var continuation: AsyncStream<[String: Any]>.Continuation!
         notifications = AsyncStream(bufferingPolicy: .bufferingNewest(64)) { continuation = $0 }
         notificationContinuation = continuation

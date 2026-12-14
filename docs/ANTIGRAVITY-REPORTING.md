@@ -10,12 +10,17 @@ The adapter reads a bounded, checkpointed SQLite summary; this is an observed
 local storage format, not a public compatibility guarantee. Missing, changed
 or uncheckpointed sources don't erase previously observed activity. Only titles,
 IDs, source timestamps, unique local workspace paths and native step counts
-enter the normal local ledger from this index. For up to 24 recent sessions
-it also projects dated completed planner responses, explicit submissions,
+enter the normal local ledger from this index. The reader inspects up to
+512 indexed conversations, checks recent logs and rotates through older
+eligible logs. When the index is busy it can use previously validated
+conversation IDs. It projects dated completed planner responses, explicit submissions,
 model labels and tool-call names from the matching local transcript JSONL.
 It ignores prompt text, arguments, results and private reasoning, and
 does not read the trajectory database, search text, credentials or browser
-profile. The per-file budget is 2 MiB, with 8 MiB per collection.
+profile. Reading uses 2 MiB per file per pass, 8 MiB per collection.
+The app stages larger files in memory across collection passes, up to
+32 MiB, 50,000 rows and 256 KiB per line. A restart discards in-progress
+staging, not the last accepted evidence. A single CLI inspection is one pass.
 Child conversations stay index-only because copied step ownership is not
 verified. No saved transcript is treated as proof of live execution.
 
@@ -40,7 +45,11 @@ becomes an executed model in the accounting ledger. Example:
 {"schema":"antigravity-quota-observation/1","observedAt":"2026-01-12T13:00:00Z","plan":"Example plan","modelGroup":"Example group","remainingPercent":12,"period":"weekly","resetShown":"2d 4h","selectedModel":"Example model","selectedEffort":"High"}
 ```
 
-Use the reload button in that card after replacing the local reading. Do not
+Use **Record reading** or **Update reading** to append a private reading.
+The original single-file observation is preserved. The app labels expired
+or stale snapshots. Error counts describe observed rows, not distinct
+requests or quota exhaustion. The optional [Gemini API](TEAM-ROOM.md) has
+its own credentials and is not needed for Antigravity reporting. Do not
 commit snapshots, screenshots or profile data. Quota is not token volume
 or subscription credits. No automatic quota refresh is implied.
 

@@ -745,6 +745,8 @@ enum CodexActivityParser {
             parentSessionID: parent.map { "codex:\($0)" },
             models: Array(Set(turns.compactMap(\.model))).sorted(), efforts: Array(Set(turns.compactMap(\.effort))).sorted(),
             goal: goal, turns: turns, historyComplete: historyComplete, source: "codex-app-server/1", warnings: warnings)
+        // Codex notes the repository a thread started in. Only its normalised name is kept: a remote can carry a token.
+        value.repositoryOrigin = RepositoryOrigin.normalize(string((thread["gitInfo"] as? [String: Any])?["originUrl"]))
         value.codexBackend = CodexModelBackend.reported(thread["modelProvider"] ?? thread["model_provider"])
         return value
     }
@@ -854,6 +856,9 @@ enum CodexActivityParser {
         case "collabAgentToolCall": return "coordination"
         case "commandExecution":
             // Examined only to say what the command was for, never kept.
+            if let arguments = item["command"] as? [String] {
+                return CommandClassifier.category(arguments: arguments) ?? "other tools"
+            }
             return CommandClassifier.category(command: string(item["command"]) ?? "") ?? "other tools"
         default: return nil
         }
@@ -1061,7 +1066,7 @@ struct CodexActivityTranscript {
         if tools.contains(type) { turn.toolIDs.insert(itemID) }
         var item: [String: Any] = ["id": itemID, "type": type]
         // Commands are examined only to infer a category, then discarded.
-        item["command"] = raw["command"] as? String ?? (raw["command"] as? [String])?.joined(separator: " ")
+        item["command"] = raw["command"]
         if let category = CodexActivityParser.category(item) { turn.categories[category, default: 0] += 1 }
         for use in CodexActivityParser.skillUses(raw, itemID: itemID, timestamp: { CodexActivityParser.date(timestamp) }) { turn.skills[use.id] = use }
         let status = CodexActivityParser.string(raw["status"])?.lowercased() ?? "observed"

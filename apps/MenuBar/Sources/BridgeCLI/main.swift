@@ -88,9 +88,21 @@ enum BridgeCLI {
                 case "view": printJSON(try await service.overview())
                 default: throw BridgeError.invalidRequest("Use activity view|refresh|antigravity|repositories|pin|journal|publish")
                 }
+            case "shiplog":
+                try await ShipLogCommand.runIncludingLinked(Array(arguments.dropFirst()))
             case "metrics":
+                if options.positional == ["models"] {
+                    let requested = options.value("--provider")
+                    let provider = requested.flatMap(AgentName.init(rawValue:))
+                    guard (requested == nil || (provider != nil && provider != AgentName.none)),
+                          options.values.keys.allSatisfy({ $0 == "--provider" }), options.flags.isSubset(of: ["--rebuild"]) else {
+                        throw BridgeError.invalidRequest("Use bridge metrics models [--provider codex|claude|grok|antigravity] [--rebuild].")
+                    }
+                    printJSON(try await ActivityReportingService.shared.historicalModels(provider: provider, rebuild: options.has("--rebuild")))
+                    return
+                }
                 let request = try ActivityAccountingCLIRequest(arguments: Array(arguments.dropFirst()))
-                let overview = try await ActivityReportingService.shared.overview()
+                let overview = try await ActivityReportingService.shared.accountingOverview()
                 let report = try request.query.report(overview: overview)
                 if request.action == .export {
                     let url = URL(fileURLWithPath: request.output ?? "agent-hub-metrics.json").standardizedFileURL
@@ -195,6 +207,8 @@ enum BridgeCLI {
                 printJSON(try ConfigurationStore.load().redacted())
             case "coordinator":
                 try await configureCoordinator(options)
+            case "gemini":
+                try await geminiDiagnostics(options)
             case "prove-coordination":
                 try await proveCoordination(options)
             case "audit-coordination":
@@ -423,41 +437,48 @@ enum BridgeCLI {
         }
     }
 
+    private static func geminiDiagnostics(_ options: CLIOptions) async throws {
+        let settings = GeminiTeamSettings()
+        switch options.positional.first {
+        case "status":
+            printJSON(["role": "Optional Team Chat API", "selectedModel": settings.model ?? "Not selected",
+                       "dedicatedKey": settings.hasSavedKey ? "Saved" : "Not saved", "host": GeminiInteractions.host])
+        case "models":
+            printJSON(settings.suggestions)
+            if let catalog = settings.catalog {
+                print("API listing \(catalog.isStale() ? "outdated" : "recorded") · \(catalog.checkedAt.formatted()). Listing is not proof of execution access.")
+            } else { print("Curated suggestions only. No API listing saved.") }
+        case "observed":
+            let local = await AntigravityActivityCollector().collect()
+            let ids = Set(local.sessions.flatMap(\.turns).flatMap { $0.modelSteps ?? [] }.compactMap(\.model))
+            printJSON(ids.sorted())
+            print("Passive local transcript labels · \(local.health.message)")
+        case "refresh-models":
+            let result = try await settings.refreshCatalog()
+            printJSON(result.models)
+        case "probe":
+            guard options.has("--allow-generation") else {
+                throw BridgeError.invalidRequest("This uses one Gemini API generation. Pass --allow-generation with --model MODEL to opt in.")
+            }
+            let name = try options.required("--model")
+            let model = try await settings.probe(model: name)
+            printJSON(["requestedModel": name, "reportedModel": model ?? "Not reported"])
+        default:
+            throw BridgeError.invalidRequest("Use bridge gemini status|models|observed|refresh-models|probe")
+        }
+    }
+
     private static func configureCoordinator(_ options: CLIOptions) async throws {
         guard let action = options.positional.first else {
             throw BridgeError.invalidRequest(
-                "usage: bridge coordinator gemini|rules|status"
+                "usage: bridge coordinator rules|status"
             )
         }
         let configuration = try ConfigurationStore.load()
         let client = BridgeAPIClient(configuration: configuration)
         switch action {
         case "gemini":
-            guard options.has("--key-stdin") else {
-                throw BridgeError.invalidRequest(
-                    "Gemini setup requires --key-stdin so the key never appears "
-                        + "in process arguments"
-                )
-            }
-            let data = FileHandle.standardInput.readDataToEndOfFile()
-            guard let key = String(data: data, encoding: .utf8)?
-                .trimmingCharacters(in: .whitespacesAndNewlines),
-                !key.isEmpty
-            else {
-                throw BridgeError.invalidRequest(
-                    "--key-stdin requires a non-empty API key on standard input"
-                )
-            }
-            let result = try await client.configureCoordinator(
-                CoordinatorConfigurationRequest(
-                    mode: .gemini,
-                    apiKey: key,
-                    model: options.value("--model"),
-                    endpoint: options.value("--endpoint")
-                )
-            )
-            printJSON(result)
-            print("Restart ClaudeCodexBridge to activate the new coordinator.")
+            throw BridgeError.invalidRequest("Global Gemini setup is no longer offered. Use Accounts → Gemini API for optional Team Chat.")
         case "rules":
             let result = try await client.configureCoordinator(
                 CoordinatorConfigurationRequest(
@@ -474,7 +495,7 @@ enum BridgeCLI {
             )
         default:
             throw BridgeError.invalidRequest(
-                "coordinator must be gemini, rules, or status"
+                "coordinator must be rules or status"
             )
         }
     }
@@ -769,10 +790,13 @@ enum BridgeCLI {
           bridge trace backfill --project PATH
           bridge doctor
           bridge config
+          bridge shiplog show|check|init|add
+          bridge metrics models [--provider codex|claude|grok|antigravity] [--rebuild]
           bridge room read [--room UUID]
           bridge room post --kind update --to team --text MESSAGE [--room UUID --round UUID --work UUID]
           bridge room ask --text QUESTION [--room UUID --round UUID --work UUID]
-          bridge coordinator gemini --key-stdin [--model MODEL] [--endpoint URL]
+          bridge gemini status|models|observed|refresh-models
+          bridge gemini probe --model MODEL --allow-generation
           bridge coordinator rules [--forget-key]
           bridge coordinator status
           bridge prove-coordination --project PATH [--duration 20] [--maximum-turns 8]

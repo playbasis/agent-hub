@@ -980,6 +980,14 @@ final class ActivityReportsController: NSObject, ObservableObject, NSWindowDeleg
         if SnapshotCapture.isActive {
             // Snapshot renders must not take focus from whatever the person
             // is typing into.
+            // The isolated checkpoint runner also needs to stay out of the
+            // way of clicks on the user's real windows. Capture reads the
+            // view's bitmap, not the composited window.
+            let env = ProcessInfo.processInfo.environment
+            if env["BRIDGE_NONINTERACTIVE_CAPTURE"] == "1", OverviewEvidencePreview.isIsolatedSnapshot(env) {
+                window?.ignoresMouseEvents = true
+                window?.alphaValue = 0
+            }
             window?.orderFrontRegardless()
         } else {
             NSApp.activate(ignoringOtherApps: true)
@@ -1263,6 +1271,12 @@ struct ActivitySessionInspector: View {
                     tile(session.antigravityCounters?.reportedOutput?.formatted() ?? "—", "reported output tokens", "pencil.line")
                     tile(session.antigravityCounters?.reportedInput?.formatted() ?? "—", "input tokens · source field", "arrow.down")
                     tile(session.antigravityCounters?.reportedCacheRead?.formatted() ?? "—", "cache-read tokens · source field", "clock.arrow.circlepath")
+                }
+                if let diagnostics = session.antigravityDiagnostics, diagnostics.errorRows > 0 {
+                    Label("\(diagnostics.errorRows.formatted()) error records · \(diagnostics.capacityErrorRows.formatted()) capacity-related",
+                          systemImage: "exclamationmark.bubble")
+                        .font(BridgeFont.captionMedium).foregroundStyle(BridgeTheme.warning)
+                        .help("Observed error rows, not distinct retries, quota exhaustion, or failed project outcomes.")
                 }
                 Text(session.turns.isEmpty ? "Index only: models, tokens, tool calls and active time are not measured." :
                      "Source counters cover the saved transcript, not the report dates or subscription quota. Input and cache overlap is unknown; no combined total or active time is shown.")

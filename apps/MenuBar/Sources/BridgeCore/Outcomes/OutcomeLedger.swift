@@ -379,25 +379,33 @@ public final class OutcomeLedger: @unchecked Sendable {
 
     // MARK: Reading
 
-    public func statuses(project: String? = nil) -> [ClaimStatus] {
+    /// Whether a record belongs to `project`. Records are append-only and keep
+    /// the folder they were written under, so one made before a folder was
+    /// regrouped still belongs to the project that folder is filed under now.
+    private static func belongs(_ stored: String, to project: String?, canonical: (String) -> String?) -> Bool {
+        guard let project else { return true }
+        return stored == project || canonical(stored) == project
+    }
+
+    public func statuses(project: String? = nil, canonical: (String) -> String? = { ProjectIdentity.shared.canonical($0) }) -> [ClaimStatus] {
         lock.lock(); defer { lock.unlock() }
         loadIfNeeded()
         // Each claim's derivation filters by its ID; handing it only its own entries keeps this linear.
         let evidenceByClaim = Dictionary(grouping: evidence.values, by: \.claimID), changesByClaim = Dictionary(grouping: changes.values, by: \.claimID)
         let targetsByClaim = Dictionary(grouping: targetSelections, by: \.claimID), receiptsByClaim = Dictionary(grouping: receiptsByID.values, by: \.claimID)
-        return claims.values.filter { project == nil || $0.project == project }
+        return claims.values.filter { Self.belongs($0.project, to: project, canonical: canonical) }
             .sorted { ($0.createdAt, $0.id) > ($1.createdAt, $1.id) }
             .map { OutcomeDerivation.status(claim: $0, evidence: evidenceByClaim[$0.id] ?? [], changes: changesByClaim[$0.id] ?? [],
                                             targets: targetsByClaim[$0.id] ?? [], receipts: receiptsByClaim[$0.id] ?? []) }
     }
 
     /// Every claim as it stood at `asOf`, from the history alone; claims made later are absent.
-    public func statuses(project: String? = nil, asOf: Date) -> [ClaimStatus] {
+    public func statuses(project: String? = nil, asOf: Date, canonical: (String) -> String? = { ProjectIdentity.shared.canonical($0) }) -> [ClaimStatus] {
         lock.lock(); defer { lock.unlock() }
         loadIfNeeded()
         let evidenceByClaim = Dictionary(grouping: evidence.values, by: \.claimID), changesByClaim = Dictionary(grouping: changes.values, by: \.claimID)
         let targetsByClaim = Dictionary(grouping: targetSelections, by: \.claimID), receiptsByClaim = Dictionary(grouping: receiptsByID.values, by: \.claimID)
-        return claims.values.filter { project == nil || $0.project == project }
+        return claims.values.filter { Self.belongs($0.project, to: project, canonical: canonical) }
             .sorted { ($0.createdAt, $0.id) > ($1.createdAt, $1.id) }
             .compactMap { OutcomeDerivation.status(claim: $0, evidence: evidenceByClaim[$0.id] ?? [], changes: changesByClaim[$0.id] ?? [],
                                                    targets: targetsByClaim[$0.id] ?? [], receipts: receiptsByClaim[$0.id] ?? [], asOf: asOf) }
@@ -438,17 +446,17 @@ public final class OutcomeLedger: @unchecked Sendable {
     }
 
     /// Decisions still standing, newest first, or all of them with their replacements.
-    public func decisions(project: String? = nil, includeSuperseded: Bool = false) -> [ProjectDecision] {
+    public func decisions(project: String? = nil, includeSuperseded: Bool = false, canonical: (String) -> String? = { ProjectIdentity.shared.canonical($0) }) -> [ProjectDecision] {
         lock.lock(); defer { lock.unlock() }
         loadIfNeeded()
-        return decisionsByID.values.filter { (project == nil || $0.project == project) && (includeSuperseded || $0.isActive) }
+        return decisionsByID.values.filter { Self.belongs($0.project, to: project, canonical: canonical) && (includeSuperseded || $0.isActive) }
             .sorted { ($0.madeAt, $0.id) > ($1.madeAt, $1.id) }
     }
 
-    public func forecasts(project: String? = nil) -> [GoalForecast] {
+    public func forecasts(project: String? = nil, canonical: (String) -> String? = { ProjectIdentity.shared.canonical($0) }) -> [GoalForecast] {
         lock.lock(); defer { lock.unlock() }
         loadIfNeeded()
-        return forecastsByID.values.filter { project == nil || $0.project == project }.sorted { ($0.madeAt, $0.id) > ($1.madeAt, $1.id) }
+        return forecastsByID.values.filter { Self.belongs($0.project, to: project, canonical: canonical) }.sorted { ($0.madeAt, $0.id) > ($1.madeAt, $1.id) }
     }
 
     /// Set when the ledger file could not be read in full: it is then shown as

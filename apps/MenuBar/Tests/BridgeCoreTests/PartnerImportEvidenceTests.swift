@@ -5,7 +5,7 @@ import Darwin
 
 final class PartnerImportEvidenceTests: XCTestCase {
     private typealias Adapter = PartnerImportEvidence
-    private let ids = (1...5).map { String(format: "00000000-0000-4000-8000-%012d", $0) }
+    private let ids = (1...101).map { String(format: "00000000-0000-4000-8000-%012d", $0) }
     private func fingerprint(_ i: Int) -> String { SHA256.hash(data: Data("synthetic-record-\(i)".utf8)).map { String(format: "%02x", $0) }.joined() }
     private func directory() throws -> URL {
         let canonical = try XCTUnwrap(realpath(FileManager.default.temporaryDirectory.path, nil)); defer { free(canonical) }
@@ -26,6 +26,22 @@ final class PartnerImportEvidenceTests: XCTestCase {
                 "hostedReview": ["data": "live"],
                 "partnerWireReceipt": ["observedAtUtc": "2026-11-24T03:04:05Z", "methods": ["GET"], "exactPublishedRevisions": targetCount, "pending": page, "catalog": page],
                 "publishedVerifiedRevisions": ids.enumerated().map { i, id in ["sync_id": id, "revision": 1, "current_revision": 1, "record_fingerprint": fingerprint(i)] }]
+    }
+
+    func testEighteenTargetsAreNotConfirmedByPartialWrongOrUnauthenticatedEvidence() throws {
+        let dir = try directory()
+        let source = try save(feed(18), at: dir.appendingPathComponent("batch.json"))
+        let wrong = try save(ack(18, consumer: "another"), at: dir.appendingPathComponent("different.json"))
+        XCTAssertFalse(review(source, [wrong]).independentlyConfirmed)
+        XCTAssertNil(review(source, [wrong]).reportedAccepted)
+        let partial = try save(ack(17), at: dir.appendingPathComponent("partial.json"))
+        XCTAssertEqual(review(source, [partial]).reportedAccepted, 17)
+        let all = try save(ack(18), at: dir.appendingPathComponent("complete.json"))
+        let result = review(source, [all, all])
+        XCTAssertEqual(result.reportedAccepted, 18)
+        XCTAssertFalse(result.independentlyConfirmed)
+        let excess = try save(feed(101), at: dir.appendingPathComponent("oversized.json"))
+        XCTAssertEqual(review(excess, nil).state, .feedUnreadable)
     }
 
     func testAThreeRevisionBatchPreservesExactCoverageWithoutClaimingImport() throws {

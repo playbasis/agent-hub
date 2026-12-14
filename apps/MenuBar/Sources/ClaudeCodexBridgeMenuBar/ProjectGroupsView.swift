@@ -41,7 +41,7 @@ struct ProjectGroupsView: View {
                     Text("\(suggestions.count) to review").font(BridgeFont.micro).foregroundStyle(BridgeTheme.brand)
                         .padding(.horizontal, 7).padding(.vertical, 2).background(BridgeTheme.brand.opacity(0.14), in: Capsule())
                 }
-                InfoButton(title: "Project folders", text: "Work reaches the same project through several folders: the main checkout, Git worktrees Codex and Claude Code create, and clones. Folders that Git itself says are worktrees of one repository, and Claude Code's .claude/worktrees folders, are grouped automatically. Anything else is only a suggestion until you confirm it. Grouping changes where sessions are filed, never a total: each session keeps its own folder and branch, and nothing is merged, copied or dropped.")
+                InfoButton(title: "Project folders", text: "Work reaches the same project through several folders: the main checkout, Git worktrees Codex and Claude Code create, and clones. These are grouped automatically, because something on this Mac says so: Git itself (worktrees of one repository), Claude Code's own .claude/worktrees folders and scratch folders it started inside a project, folders your project profile lists, and Codex worktrees that were removed but recorded the same remote repository as a project you already have. Anything else is only a suggestion until you confirm it. Grouping changes where sessions are filed, never a total: each session keeps its own folder and branch, and nothing is merged, copied or dropped.")
                 Spacer()
             }
         }
@@ -64,9 +64,7 @@ struct ProjectGroupsView: View {
                     Spacer()
                     Text("\(sessionCounts[item.path] ?? 0) sessions").font(BridgeFont.micro).foregroundStyle(BridgeTheme.textTertiary)
                     Button("Group") {
-                        let existing = identity.confirmedGroups.first { $0.members.contains(item.into) || $0.primary == item.into }
-                        identity.confirm(name: existing?.name ?? name(item.into), primary: existing?.primary ?? item.into,
-                                         members: (existing?.members ?? [item.into]) + [item.path])
+                        identity.accept(item, name: name(item.into))
                         tick += 1
                     }.buttonStyle(BridgeSecondaryButtonStyle(compact: true))
                 }
@@ -78,6 +76,7 @@ struct ProjectGroupsView: View {
         switch item.reason {
         case .removedWorktreeName: return "A Codex worktree that no longer exists, with the same folder name. Nothing proves it was this project."
         case .nestedFolder: return "A folder inside \(name(item.into)) that isn't its own repository."
+        case .sameRepository: return "Another copy of the same repository as \(name(item.into)). Join them if this copy is the same project, not a separate experiment."
         }
     }
 

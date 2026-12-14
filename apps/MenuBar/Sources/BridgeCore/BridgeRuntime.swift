@@ -82,14 +82,30 @@ public struct BridgeRouter: Sendable {
             switch (request.method, request.path) {
             case ("GET", "/activity"):
                 return .json(try await activityService.overview())
+            case ("GET", "/activity/models"):
+                guard let url = URLComponents(string: "http://localhost" + request.target),
+                      url.fragment == nil else { throw BridgeError.invalidRequest("Invalid saved model history query.") }
+                let selectors = url.queryItems ?? []
+                guard selectors.count <= 1, selectors.allSatisfy({ $0.name == "provider" && $0.value != nil }) else {
+                    throw BridgeError.invalidRequest("Saved model history accepts only one optional provider selector.")
+                }
+                let provider: AgentName?
+                if let requested = selectors.first?.value {
+                    guard let selected = AgentName(rawValue: requested), selected != .none else {
+                        throw BridgeError.invalidRequest("Unknown history provider.")
+                    }
+                    provider = selected
+                } else { provider = nil }
+                return .json(try await activityService.historicalModels(provider: provider))
             case ("GET", "/activity/accounting"):
-                let overview = try await activityService.overview()
+                let query = try ActivityAccountingQuery.parse(target: request.target)
+                let overview = try await activityService.accountingOverview()
                 guard ActivityAccountingQuery.hasSnapshot(overview) else {
                     return .error(status: 503, message: "No local history has been collected; refresh activity first.")
                 }
-                return .json(try ActivityAccountingQuery.parse(target: request.target).report(overview: overview))
+                return .json(try query.report(overview: overview))
             case ("GET", "/economics/report"), ("GET", "/economics/briefing"), ("GET", "/economics/candidates"):
-                let service = EconomicReportService(overview: { [activityService] in try await activityService.overview() })
+                let service = EconomicReportService(overview: { [activityService] in try await activityService.accountingOverview() })
                 let output = try await service.output(EconomicReportQuery.parse(target: request.target))
                 switch request.path {
                 case "/economics/briefing":
