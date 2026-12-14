@@ -43,6 +43,8 @@
 
 ### Fixed
 
+- A helper that stops reading input no longer terminates the Hub with a
+  broken pipe. The command timeout covers writing a large request, too.
 - Historical metrics and economics requests include older sessions and
   long turns beyond the interactive window. Estimates for superseded
   revisions no longer drive current value. External Codex backends do not

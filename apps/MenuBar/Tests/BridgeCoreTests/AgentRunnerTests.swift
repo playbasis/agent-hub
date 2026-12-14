@@ -116,6 +116,25 @@ final class AgentRunnerTests: XCTestCase {
         XCTAssertEqual(result.output, "CODEX_ISOLATED")
     }
 
+    func testAppServerClosingStdinDuringHandshakeReturnsError() async throws {
+        let directory = try makeExecutableDirectory()
+        let codex = directory.appendingPathComponent("codex")
+        try writeExecutable("""
+            #!/bin/sh
+            read -r request
+            exec 0<&-
+            echo '{"id":1,"result":{}}'
+            exec /bin/sleep 1
+            """, to: codex)
+        do {
+            let session = try await CodexAppServerSession(executable: codex, currentDirectory: directory)
+            session.close()
+            XCTFail("A closed app-server pipe must fail the handshake")
+        } catch let error as CodexAppServerSession.RPCError {
+            XCTAssertFalse(error.message.contains("in time"))
+        }
+    }
+
     func testGPT62LaunchAndResumePreserveRequestedAndReportedTelemetry() async throws {
         let directory = try makeExecutableDirectory()
         let codex = directory.appendingPathComponent("codex")
@@ -124,6 +143,7 @@ final class AgentRunnerTests: XCTestCase {
                 """
                 #!/bin/sh
                 if [ "$1" = app-server ]; then printf '%s\\n' '{"id":2,"result":{}}'; exit 0; fi
+                /bin/cat >/dev/null
                 case "$*" in
                   *'--model \(model)'*'model_reasoning_effort="xhigh"'*) ;;
                   *) exit 64 ;;

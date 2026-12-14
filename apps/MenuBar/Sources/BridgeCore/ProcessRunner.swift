@@ -94,6 +94,17 @@ public enum SubprocessEnvironment {
 }
 
 public enum ProcessRunner {
+    /// A helper can exit before the request is written. A throwing write
+    /// alone can't catch SIGPIPE. Scope suppression to our end of this pipe,
+    /// not to the whole Hub or any processes launched after it.
+    static func makeInputPipe() throws -> Pipe {
+        let pipe = Pipe()
+        guard fcntl(pipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) == 0 else {
+            throw BridgeError.processFailed("Could not prepare the helper input pipe.")
+        }
+        return pipe
+    }
+
     public static func run(
         executable: String,
         arguments: [String],
@@ -117,7 +128,7 @@ public enum ProcessRunner {
             overrides: environment
         )
 
-        let input = Pipe()
+        let input = try makeInputPipe()
         let output = Pipe()
         let errors = Pipe()
         process.standardInput = input
@@ -141,9 +152,6 @@ public enum ProcessRunner {
             await drain(errors.fileHandleForReading, characterLimit: maximumOutputCharacters, onOutputLine: nil)
         }
 
-        input.fileHandleForWriting.write(Data(stdin.utf8))
-        try input.fileHandleForWriting.close()
-
         let timeoutTask = Task.detached {
             do { try await Task.sleep(for: .seconds(timeoutSeconds)) }
             catch { return }
@@ -153,9 +161,24 @@ public enum ProcessRunner {
         }
         defer { timeoutTask.cancel() }
 
-        let timedOut = await withTaskCancellationHandler {
+        let (timedOut, delivered) = await withTaskCancellationHandler {
+            // A large prompt can fill the pipe before the helper reads.
+            // Keep the timeout and cancellation active during that write.
+            let delivered = await withCheckedContinuation { continuation in
+                DispatchQueue.global(qos: .utility).async {
+                    let writer = input.fileHandleForWriting
+                    do {
+                        if !stdin.isEmpty { try writer.write(contentsOf: Data(stdin.utf8)) }
+                        try writer.close()
+                        continuation.resume(returning: true)
+                    } catch {
+                        try? writer.close()
+                        continuation.resume(returning: false)
+                    }
+                }
+            }
             var iterator = termination.makeAsyncIterator()
-            return await iterator.next() ?? false
+            return (await iterator.next() ?? false, delivered)
         } onCancel: {
             terminate(process)
         }
@@ -167,6 +190,11 @@ public enum ProcessRunner {
 
         let stdout = await stdoutTask.value
         let stderr = await stderrTask.value
+        // Preserve a helper's actual failure and diagnostics, but never
+        // report success when it closed before accepting the whole request.
+        if !delivered, !timedOut, process.terminationStatus == 0 {
+            throw BridgeError.processFailed("The helper closed its input before the request was delivered.")
+        }
         return ProcessOutput(
             status: process.terminationStatus,
             stdout: stdout,
