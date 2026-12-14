@@ -25,6 +25,21 @@ final class AntigravityActivityCollectorTests: XCTestCase {
         return url
     }
 
+    func testOutsideAndUnmappedReferencesAreLabelsNotWorkspacePaths() async throws {
+        let url = try index("""
+            ALTER TABLE conversation_summaries ADD COLUMN project_id TEXT;
+            INSERT INTO conversation_summaries VALUES
+            ('\(id)', 'One', 3, '2026-12-02T12:00:00Z', '', '', NULL, 'outside-of-project'),
+            ('\(other)', 'Two', 5, '2026-12-02T11:00:00Z', '[]', '', NULL, '\(id)');
+            """)
+        let result = await AntigravityActivityCollector(indexURL: url).collect(now: now)
+        XCTAssertEqual(result.sessions.first?.antigravityProject, .outsideProject)
+        XCTAssertEqual(result.sessions.last?.antigravityProject, .reference(try XCTUnwrap(UUID(uuidString: id))))
+        XCTAssertTrue(result.sessions.allSatisfy { $0.projectPath == nil })
+        XCTAssertNil(AntigravityProject.fallback(projectID: "secret/path", workspaceURIs: ""))
+        XCTAssertNil(AntigravityProject.fallback(projectID: "outside-of-project", workspaceURIs: #"["file:///fixture/a","file:///fixture/b"]"#))
+    }
+
     func testNativeIdentityWorkspaceAndStepsDoNotBecomeUsage() async throws {
         let url = try index("""
             INSERT INTO conversation_summaries VALUES
@@ -263,6 +278,7 @@ final class AntigravityActivityCollectorTests: XCTestCase {
         let step = session.turns.first?.modelSteps?.first
         XCTAssertEqual(step?.usage.output, 3)
         XCTAssertEqual(step?.antigravityCounters?.reportedInput, 20)
+        XCTAssertEqual(step?.antigravityToolRequests, ["implementation": 1])
         XCTAssertEqual(step?.antigravityCounters?.reportedCacheRead, 800)
         XCTAssertEqual(session.antigravityDiagnostics?.errorRows, 1)
         XCTAssertEqual(session.antigravityDiagnostics?.capacityErrorRows, 1)

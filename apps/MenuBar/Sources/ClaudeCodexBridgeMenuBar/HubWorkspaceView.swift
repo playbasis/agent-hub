@@ -179,6 +179,7 @@ struct ActivityReportsView: View {
     private var availableProviders: [AgentName] {
         [AgentName.claude, .codex, .grok, .antigravity].filter {
             $0 == .claude || $0 == .codex || derivations.observedProviders.contains($0)
+                || ($0 == .antigravity && (incomingOverview.savedAntigravityCount ?? 0) > 0)
         }
     }
 
@@ -253,6 +254,9 @@ struct ActivityReportsView: View {
         }
         .onAppear {
             lastTab[section.destination] = section
+            if Self.rendersFixture, ProcessInfo.processInfo.environment["BRIDGE_PREVIEW_ANTIGRAVITY"] == "1" {
+                provider = AgentName.antigravity.rawValue
+            }
             if section == .today { todayOpened = true }
             if ProcessInfo.processInfo.environment["BRIDGE_UI_PREVIEW"] == "1", let path = ProcessInfo.processInfo.environment["BRIDGE_RESUME_PROJECT"] { project = path }
         }
@@ -266,7 +270,7 @@ struct ActivityReportsView: View {
                 provider = "all"; project = "all"; query = ""; appliedQuery = ""; expandedParents = []; aboutExpanded = false; navigation.selectedSessionID = nil
             case "filter.codex": provider = AgentName.codex.rawValue
             case "filter.provider":
-                if let value, ["all", "codex", "claude", "grok"].contains(value) { provider = value } else { supported = false }
+                if let value, ["all", "codex", "claude", "grok", "antigravity"].contains(value) { provider = value } else { supported = false }
             case "filter.project":
                 if let value, value == "all" || value == ActivityAccountingQuery.unattributedProjectID || projects.contains(value) { project = value } else { supported = false }
             case "filter.query":
@@ -910,6 +914,9 @@ struct ActivityReportsView: View {
                     case .team:
                         TeamRosterView(roster: readyReport.roster,
                                        archiveCount: overview.projectFolders.map { $0.reduce(0) { $0 + $1.sessions } },
+                                       antigravityOnly: provider == "antigravity",
+                                       antigravitySaved: overview.savedAntigravityCount,
+                                       antigravityLoaded: overview.sessions.filter { $0.provider == .antigravity }.count,
                                        now: reportNow,
                                        selectedID: navigation.selectedSessionID,
                                        select: { selectActivitySession($0) },

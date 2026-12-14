@@ -6,6 +6,9 @@ import SwiftUI
 struct TeamRosterView: View {
     var roster: Roster
     var archiveCount: Int? = nil
+    var antigravityOnly = false
+    var antigravitySaved: Int? = nil
+    var antigravityLoaded = 0
     var now: Date
     var selectedID: String?
     var select: (String) -> Void
@@ -42,10 +45,22 @@ struct TeamRosterView: View {
         var efforts: [String]
         var evidence: AgentRosterEvidence
         var role: AgentRole?
+        var reported: AntigravityReportedUsage?
         var id: String { session.id }
         var displayTitle: String { AgentRosterEvidence.displayTitle(session) }
         var nativeIdentity: String { ActivityTitles.providerName(session.provider) + " · " + (session.nativeID.isEmpty ? session.id : session.nativeID) }
         var hasPeriodWork: Bool { evidence == .recorded }
+        var hasTranscript: Bool { session.provider == .antigravity && session.source.hasPrefix("antigravity-transcript/") }
+        var projectLabel: String {
+            if session.projectPath == nil, session.provider == .antigravity {
+                switch session.antigravityProject {
+                case .outsideProject: return "Outside project"
+                case .reference(let id): return "Project ID " + id.uuidString.lowercased().prefix(8)
+                case nil: return "Workspace unknown"
+                }
+            }
+            return ActivityFormat.project(session.projectPath)
+        }
     }
 
     /// Everything the page shows, built once per snapshot and filter change by
@@ -55,6 +70,7 @@ struct TeamRosterView: View {
         var activeSeconds: Double?
         var models: Int
         var accounting: ActivityAccounting.Report
+        var reported: AntigravityReportedUsage?
 
         static func build(sessions: [ActivitySession], overview: ActivityOverview,
                           assignments: [String: AgentPersonaCatalog.Assignment], now: Date, after: Date?) -> Roster {
@@ -74,22 +90,27 @@ struct TeamRosterView: View {
                 let session = records.byID[input.id] ?? input
                 let own = bySession[session.id] ?? empty
                 let lastRecorded = ActivityReportPresentation.lastActivity(own)
+                let reported = session.provider == .antigravity
+                    ? AntigravityReportedUsage.summarize(report: own, sessions: [session]).first : nil
+                let requests = reported.map { [ActivityTurn(id: session.id, categories: $0.requestedCategories)] }
                 return Member(
                     session: session,
                     assignment: assignments[session.id],
                     accounting: own,
                     lastActivity: lastRecorded,
                     recent: ActivityPresentationPolicy.isRecent(lastRecorded, now: now),
-                    mix: ActivityReportPresentation.mix(own),
+                    mix: requests.map(ActivityAnalytics.categoryMix) ?? ActivityReportPresentation.mix(own),
                     models: ActivityReportPresentation.models(own),
                     efforts: ActivityReportPresentation.efforts(own),
                     evidence: AgentRosterEvidence.read(sessionID: session.id, report: own, records: records),
-                    role: AgentRosterEvidence.role(own)
+                    role: AgentRosterEvidence.role(own, requested: requests),
+                    reported: reported
                 )
             }
             return Roster(members: members,
                           activeSeconds: report.totals.activeSeconds,
-                          models: report.totals.modelIdentities, accounting: report)
+                          models: report.totals.modelIdentities, accounting: report,
+                          reported: AntigravityReportedUsage.summarize(report: report, sessions: sessions).first)
         }
     }
 
@@ -99,7 +120,7 @@ struct TeamRosterView: View {
         let recorded = visible.filter(\.hasPeriodWork)
         let other = visible.filter { !$0.hasPeriodWork }
         VStack(alignment: .leading, spacing: 16) {
-            StatStrip(items: [
+            StatStrip(items: antigravityOnly ? antigravityStats : [
                 .init(value: "\(all.count)", label: "sessions shown", icon: "person.2",
                       help: "Sessions matching your filters in the fast view. The Hub keeps more history than it loads into this roster."),
                 .init(value: "\(all.filter(\.recent).count)", label: "recent activity", icon: "waveform.path",
@@ -118,7 +139,16 @@ struct TeamRosterView: View {
             Text("\(all.filter(\.hasPeriodWork).count) with recorded work in this period · \(all.filter { !$0.hasPeriodWork }.count) others in this view")
                 .font(BridgeFont.caption).foregroundStyle(BridgeTheme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
-            if let archiveCount, archiveCount > all.count {
+            if antigravityOnly {
+                let detail = all.filter(\.hasTranscript).count
+                Label("\(detail) with transcript detail · \(all.count - detail) index only", systemImage: "doc.text.magnifyingglass")
+                    .font(BridgeFont.captionMedium).foregroundStyle(BridgeTheme.textSecondary)
+                    .help("Coverage of the matching saved conversations, not a completeness claim for the selected period.")
+                if let saved = antigravitySaved, saved > antigravityLoaded {
+                    Text("Loaded \(antigravityLoaded) of \(saved) saved Antigravity conversations before project and search filters.")
+                        .font(BridgeFont.caption).foregroundStyle(BridgeTheme.warning)
+                }
+            } else if let archiveCount, archiveCount > all.count {
                 Label("\(archiveCount.formatted()) saved on this Mac across all projects and dates", systemImage: "archivebox")
                     .font(BridgeFont.caption).foregroundStyle(BridgeTheme.textSecondary)
                     .help("The archive count ignores the roster filters. This is a count of saved records, not active people or agents.")
@@ -192,6 +222,19 @@ struct TeamRosterView: View {
         }
     }
 
+    private var antigravityStats: [StatStrip.Item] {
+        let usage = roster.reported
+        return [
+            .init(value: roster.members.count.formatted(), label: "sessions shown", icon: "person.2"),
+            .init(value: roster.models > 0 ? roster.models.formatted() : "—", label: roster.models == 1 ? "model" : "models", icon: "cpu"),
+            .init(value: ActivityReportPresentation.steps(roster.accounting), label: "model steps", icon: "waveform.path"),
+            .init(value: usage?.toolRequests.total?.formatted() ?? "—", label: "tool requests", icon: "wrench.and.screwdriver",
+                  help: "Requests on dated responses. Execution and success are not inferred."),
+            .init(value: usage?.outputLabel ?? "—", label: "output tokens", icon: "pencil.line",
+                  help: "Reported output only. Input and cache overlap is unknown.")
+        ]
+    }
+
     private var effectiveFilter: String {
         (["all", "recent", "other"] + AgentRole.allCases.map(\.rawValue)).contains(filter) ? filter : "all"
     }
@@ -245,7 +288,12 @@ struct TeamRosterView: View {
     private func sorted(_ list: [Member]) -> [Member] {
         switch Sort(rawValue: sort) ?? .active {
         case .active:
-            return list.sorted { ($0.recordedSeconds ?? -1, $0.turns, $0.id) > ($1.recordedSeconds ?? -1, $1.turns, $1.id) }
+            // No measured durations for Antigravity. Rank by observed steps,
+            // not conversation length or elapsed wall-clock time.
+            return list.sorted {
+                ($0.recordedSeconds ?? -1, $0.reported?.steps ?? $0.turns, $0.id) >
+                ($1.recordedSeconds ?? -1, $1.reported?.steps ?? $1.turns, $1.id)
+            }
         case .recent:
             return list.sorted { ($0.lastActivity ?? .distantPast, $0.id) > ($1.lastActivity ?? .distantPast, $1.id) }
         case .role:
@@ -328,7 +376,8 @@ private struct AgentCard: View {
                         .help(member.displayTitle)
                     // The provider's own session ID stays one hover away;
                     // the card names the provider and when it started.
-                    Text("\(ActivityTitles.providerName(session.provider)) · started \(ActivityFormat.relative(session.createdAt, now: now))")
+                    Text(session.provider == .antigravity ? "Google Antigravity · " + (member.hasTranscript ? "Transcript" : "Index only") :
+                         "\(ActivityTitles.providerName(session.provider)) · started \(ActivityFormat.relative(session.createdAt, now: now))")
                         .font(BridgeFont.micro).foregroundStyle(BridgeTheme.textTertiary)
                         .lineLimit(1).help(member.nativeIdentity)
                     if let role = member.role {
@@ -337,7 +386,12 @@ private struct AgentCard: View {
                             Text(showPersonas ? member.assignment?.persona.map { "\($0.firstName) · \(role.title)" } ?? role.title : role.title)
                         }
                         .font(BridgeFont.caption).foregroundStyle(BridgeTheme.textSecondary).lineLimit(1)
-                        .help("\(role.title): \(role.explanation) Based on recorded tools in this period.")
+                        .help(session.provider == .antigravity ? "Role inferred from requested tools, not verified execution." :
+                              "\(role.title): \(role.explanation) Based on recorded tools in this period.")
+                    } else if session.provider == .antigravity, let usage = member.reported {
+                        Label("Output on \(usage.output.samples) of \(usage.steps) steps", systemImage: "doc.text")
+                            .font(BridgeFont.caption).foregroundStyle(BridgeTheme.textSecondary)
+                            .lineLimit(1).help(usage.outputHelp)
                     }
                 }
                 Spacer(minLength: 6)
@@ -370,12 +424,19 @@ private struct AgentCard: View {
 
             HStack(alignment: .bottom, spacing: 0) {
                 stat(ActivityReportPresentation.steps(member.accounting), "model steps")
-                stat(ActivityFormat.duration(member.recordedSeconds), "active")
-                stat(ActivityReportPresentation.tokens(member.accounting), "tokens")
+                if session.provider == .antigravity {
+                    stat(member.reported?.spanLabel ?? "—", "response span")
+                        .help(spanHelp).accessibilityHint(spanHelp)
+                    stat(member.reported?.outputLabel ?? "—", "output tokens")
+                        .help(member.reported?.outputHelp ?? "No output measurement in this period.")
+                } else {
+                    stat(ActivityFormat.duration(member.recordedSeconds), "active")
+                    stat(ActivityReportPresentation.tokens(member.accounting), "tokens")
+                }
                 if let trend, trend.values.contains(where: { $0 != nil }) {
                     // When in the period this agent worked; brightest is now.
                     MiniBars(values: trend.values, tint: BridgeTheme.color(for: session.provider), emptyIndices: trend.empty, height: 26)
-                        .frame(width: 84)
+                        .frame(width: session.provider == .antigravity ? 48 : 84)
                         .help("Model steps per \(trendUnit) across the period")
                         .accessibilityLabel("Model steps per \(trendUnit)")
                 }
@@ -384,14 +445,19 @@ private struct AgentCard: View {
 
             HStack(spacing: 5) {
                 Image(systemName: "folder").font(.system(size: 9))
-                Text(ActivityFormat.project(session.projectPath)).lineLimit(1).truncationMode(.middle)
+                Text(member.projectLabel).lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 4)
-                Text("\(member.turns.formatted()) \(member.turns == 1 ? "request" : "requests")")
-                    .help("Saved requests (native turns) that support this period's figures")
+                if session.provider == .antigravity {
+                    Text(member.reported?.requestLabel ?? "Tools unreported")
+                        .help(member.reported?.requestHelp ?? "No dated tool request evidence.")
+                } else {
+                    Text("\(member.turns.formatted()) \(member.turns == 1 ? "request" : "requests")")
+                        .help("Saved requests (native turns) that support this period's figures")
+                }
             }
             .font(BridgeFont.micro).foregroundStyle(BridgeTheme.textTertiary)
             .padding(.top, 10)
-            .help(session.projectPath ?? "")
+            .help(session.projectPath ?? member.projectLabel)
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .topLeading)
@@ -418,8 +484,22 @@ private struct AgentCard: View {
         }
     }
 
+    private var spanHelp: String {
+        guard let estimate = member.reported?.cappedGapEstimate else { return "A span needs at least two dated responses." }
+        return "First to last observed response, including pauses. Estimated activity: ≈\(ActivityFormat.duration(estimate)) with each gap capped at 60 seconds. Neither is measured active time."
+    }
+
     @ViewBuilder private var workMix: some View {
-        if member.mix.isEmpty {
+        if session.provider == .antigravity {
+            if member.mix.isEmpty {
+                Text(member.reported?.toolRequests.total == 0 ? "No tools in recorded lists" : "No tool list recorded")
+                    .font(BridgeFont.caption).foregroundStyle(BridgeTheme.textSecondary)
+                    .frame(height: 26, alignment: .leading)
+            } else {
+                WorkMixBar(shares: member.mix, maxLegend: 3, compact: true)
+                    .help(member.reported?.requestHelp ?? "Reported requests only.")
+            }
+        } else if member.mix.isEmpty {
             Text(member.accounting.totals.unallocatedNativeCounters.toolCalls != nil ? "Tool timing unavailable" : "Tool categories unavailable")
                 .font(BridgeFont.micro).foregroundStyle(BridgeTheme.textTertiary)
         } else {
@@ -464,10 +544,10 @@ private struct AgentEvidenceRow: View {
                 Text(member.evidence.explanation)
                     .font(BridgeFont.caption).foregroundStyle(BridgeTheme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
-                if let project = member.session.projectPath {
-                    Label(ActivityFormat.project(project), systemImage: "folder")
+                if member.session.projectPath != nil || member.session.provider == .antigravity {
+                    Label(member.projectLabel, systemImage: "folder")
                         .font(BridgeFont.micro).foregroundStyle(BridgeTheme.textTertiary)
-                        .lineLimit(1).truncationMode(.middle).help(project)
+                        .lineLimit(1).truncationMode(.middle).help(member.session.projectPath ?? member.projectLabel)
                 }
             }
         }
@@ -477,5 +557,27 @@ private struct AgentEvidenceRow: View {
             .strokeBorder(selected ? BridgeTheme.brand.opacity(0.6) : BridgeTheme.surfaceBorder, lineWidth: selected ? 1.5 : 1))
         .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
         .accessibilityElement(children: .combine)
+    }
+}
+
+extension AntigravityReportedUsage {
+    var spanLabel: String {
+        guard let span = responseSpan, span >= 60, span < 3600 else { return ActivityFormat.duration(responseSpan) }
+        let seconds = Int(span)
+        return "\(seconds / 60)m \(seconds % 60)s"
+    }
+    var outputLabel: String {
+        guard let value = output.total else { return "—" }
+        return (output.samples < steps ? "≥" : "") + value.formatted()
+    }
+    var outputHelp: String {
+        "Output reported on \(output.samples) of \(steps) responses. Input and cache counts are separate; no total inferred."
+    }
+    var requestLabel: String {
+        guard let count = toolRequests.total else { return "Transcript only" }
+        return "\(count.formatted()) tool \(count == 1 ? "request" : "requests")"
+    }
+    var requestHelp: String {
+        "Tool lists on \(toolRequests.samples) of \(steps) responses. Requests are not confirmed executions."
     }
 }

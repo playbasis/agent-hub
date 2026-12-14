@@ -4,6 +4,11 @@
 
 ### Added
 
+- Select Google Antigravity in **Activity → Agents** for transcript coverage,
+  dated tool requests by category, reported output tokens and the span between
+  responses. The provider view can find older conversations beyond the recent
+  all-provider roster. Outside-project sessions are labeled explicitly.
+
 - [Captain’s Brief](docs/SHIP-LOG.md#on-the-bridge-page) and a worktree-aware
   ship’s log under Projects → Bridge. Review individual revisions in the
   private economic ledger. Try the [fictional example](docs/PROJECT-MEMORY-ACCEPTANCE.md).

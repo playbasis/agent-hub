@@ -7,6 +7,35 @@ final class AgentRosterAccountingTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
     private var cutoff: Date { now.addingTimeInterval(-60) }
 
+    func testAntigravityCardsUseOnlyDatedOwnedResponsesEvenAcrossTurnBoundary() throws {
+        func response(_ i: Int, _ age: Double, _ tools: [String:Int]?) -> ActivityModelStep {
+            var step = ActivityModelStep(id: "response-\(i)", timestamp: now.addingTimeInterval(-age),
+                model: "gemini-4-hydrogen-high", usage: TokenUsage(output: 8, provenance: .providerReported),
+                evidence: "antigravity-planner-response/1", usageIsPartial: true)
+            step.antigravityToolRequests = tools
+            return step
+        }
+        let turn = ActivityTurn(id: "crossing", startedAt: now.addingTimeInterval(-600),
+            modelSteps: [response(0, 181, ["inspection": 9]), response(1, 180, ["execution": 3]),
+                         response(2, 10, ["coordination": 1]), response(3, 0, ["research": 8])])
+        var source = ActivitySession(id: "antigravity:a", provider: .antigravity, nativeID: "a", title: "Example",
+            createdAt: now.addingTimeInterval(-600), updatedAt: now, observedAt: now, turns: [turn], source: AntigravityTranscript.source)
+        source.antigravityProject = .outsideProject
+        let roster = TeamRosterView.Roster.build(sessions: [source], overview: overview([source]), assignments: [:],
+            now: now, after: now.addingTimeInterval(-180))
+        let card = try XCTUnwrap(roster.members.first)
+        XCTAssertEqual(card.reported?.steps, 2)
+        XCTAssertEqual(card.reported?.output.total, 16)
+        XCTAssertEqual(card.reported?.toolRequests.total, 4)
+        XCTAssertEqual(card.mix.map(\.value), [3, 1])
+        XCTAssertEqual(card.reported?.responseSpan, 170)
+        XCTAssertEqual(card.reported?.cappedGapEstimate, 60)
+        XCTAssertEqual(card.projectLabel, "Outside project")
+        XCTAssertEqual(card.role, .operator)
+        XCTAssertNil(card.recordedSeconds)
+        XCTAssertNil(card.tokens)
+    }
+
     func testDiscoveredSideChatKeepsNativeIdentityWithoutInventingMetricsOrRole() throws {
         var side = session("side", title: "Compare camera options")
         side.goal = goal(side.id, objective: "Read the Codex goal objective file at /old/goal.txt")

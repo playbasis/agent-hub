@@ -127,12 +127,15 @@ enum AntigravityTranscript {
             if input != nil || output != nil || cache != nil {
                 step.antigravityCounters = .init(reportedInput: input, reportedOutput: output, reportedCacheRead: cache)
             }
-            current?.modelSteps?.append(step)
             if let calls = row.tool_calls, calls.count <= 100 {
+                var categories: [String: Int] = [:]
+                for call in calls { categories[category(call.name), default: 0] += 1 }
+                step.antigravityToolRequests = categories
                 let prior = current?.toolCount ?? 0
                 current?.toolCount = prior + calls.count
-                for call in calls { current?.categories[category(call.name), default: 0] += 1 }
+                current?.categories.merge(categories, uniquingKeysWith: +)
             }
+            current?.modelSteps?.append(step)
             requests += 1
             if let input { rawInput += input; inputSamples += 1 }
             if let output { rawOutput += output; outputSamples += 1 }
@@ -188,10 +191,11 @@ enum AntigravityTranscript {
 
     private static func category(_ name: String) -> String {
         switch name.lowercased() {
-        case "read_file", "list_directory", "grep_search", "find_by_name": "inspection"
+        case "manage_task", "update_focus", "task_boundary": "coordination"
+        case "read_file", "list_directory", "list_dir", "view_file", "view_file_outline", "view_code_item", "grep_search", "find_by_name": "inspection"
         case "edit_file", "write_file", "replace_file_content", "multi_replace_file_content": "implementation"
         case "run_command", "command_status": "execution"
-        case "search_web", "read_url_content": "research"
+        case "search_web", "read_url_content", "view_content_chunk": "research"
         default: "other"
         }
     }

@@ -1264,13 +1264,24 @@ struct ActivitySessionInspector: View {
                     : "Canonical local accounting as of the saved snapshot. Copied parent work is excluded; provider goal counters below use a separate scope.")
             }
             if session.provider == .antigravity {
+                let usage = AntigravityReportedUsage.summarize(report: report, sessions: [session]).first
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
                     tile(session.nativeTrajectorySteps?.formatted() ?? "—", "indexed trajectory steps", "doc.text")
                     tile(session.turns.isEmpty ? "—" : ActivityReportPresentation.steps(report), "observed model responses", "bubble.left.and.text.bubble.right")
-                    tile(totals.unallocatedNativeCounters.toolCalls?.formatted() ?? "—", "observed tool requests", "wrench.and.screwdriver")
-                    tile(session.antigravityCounters?.reportedOutput?.formatted() ?? "—", "reported output tokens", "pencil.line")
+                    tile(usage?.toolRequests.total?.formatted() ?? totals.unallocatedNativeCounters.toolCalls?.formatted() ?? "—", "observed tool requests", "wrench.and.screwdriver")
+                    tile(usage?.outputLabel ?? "—", "reported output tokens", "pencil.line")
                     tile(session.antigravityCounters?.reportedInput?.formatted() ?? "—", "input tokens · source field", "arrow.down")
                     tile(session.antigravityCounters?.reportedCacheRead?.formatted() ?? "—", "cache-read tokens · source field", "clock.arrow.circlepath")
+                }
+                if let usage {
+                    Text(usage.requestHelp + " " + usage.outputHelp)
+                        .font(BridgeFont.caption).foregroundStyle(BridgeTheme.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let estimate = usage.cappedGapEstimate {
+                        Label("Response span \(usage.spanLabel) · estimated activity ≈\(ActivityFormat.duration(estimate))", systemImage: "clock")
+                            .font(BridgeFont.captionMedium).foregroundStyle(BridgeTheme.textSecondary)
+                            .help("Elapsed span includes pauses. The estimate caps gaps at 60 seconds. Neither counts toward active time.")
+                    }
                 }
                 if let diagnostics = session.antigravityDiagnostics, diagnostics.errorRows > 0 {
                     Label("\(diagnostics.errorRows.formatted()) error records · \(diagnostics.capacityErrorRows.formatted()) capacity-related",
