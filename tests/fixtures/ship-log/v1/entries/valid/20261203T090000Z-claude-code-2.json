@@ -1,0 +1,24 @@
+{
+  "schema": "ship-log/1",
+  "id": "20261203T090000Z-claude-code-2",
+  "type": "decision",
+  "at": "2026-12-03T09:00:00Z",
+  "author": {
+    "agent": "claude-code"
+  },
+  "summary": "Keep one file per entry instead of one per day.",
+  "status": "made",
+  "options": [
+    {
+      "name": "One file per entry"
+    },
+    {
+      "name": "One file per day"
+    }
+  ],
+  "choice": "One file per entry",
+  "reasoning": "Two agents writing the same day file would collide; separate files never do.",
+  "reversible": true,
+  "decided_by": "agent",
+  "supersedes": "20261201T093000Z-codex"
+}

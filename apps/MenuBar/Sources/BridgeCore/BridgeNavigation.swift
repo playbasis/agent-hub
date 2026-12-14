@@ -16,7 +16,7 @@ public enum BridgeDestination: String, CaseIterable, Identifiable, Sendable {
     public var pages: [BridgePage] {
         switch self {
         case .today: return [.today]
-        case .projects: return [.projectOverview, .resume, .projects, .journal]
+        case .projects: return [.bridge, .projectOverview, .resume, .projects, .journal]
         case .activity: return [.overview, .now, .team, .goals]
         case .usage: return [.models, .skills, .tokenHistory, .accounts, .credits]
         case .tools: return [.teamChat, .glmChat]
@@ -38,7 +38,7 @@ public enum BridgeDestination: String, CaseIterable, Identifiable, Sendable {
     public var subtitle: String {
         switch self {
         case .today: return "Live work, what changed since you last looked, and what needs a decision"
-        case .projects: return "One project: what people can use, what moved, what needs proof, and the evidence"
+        case .projects: return "One project: where the work stands, what moved, what needs you, and the evidence"
         case .activity: return "Sessions and agents on one timeline, down to each turn"
         case .usage: return "Tokens, models, skills, plan limits and credits"
         case .tools: return "Chats you can use alongside the reports"
@@ -53,6 +53,7 @@ public enum BridgeDestination: String, CaseIterable, Identifiable, Sendable {
 public enum BridgePage: String, CaseIterable, Identifiable, Sendable {
     case today = "Today"
     case projectOverview = "Project Overview"
+    case bridge = "Bridge"
     case overview = "Overview", now = "Now", goals = "Goals", team = "Team"
     case projects = "Projects", models = "Models", skills = "Skills", journal = "Journal", providerProof = "Provider Proof", tokenHistory = "Token History", resume = "Resume"
     case teamChat = "Team Chat", glmChat = "GLM Chat"
@@ -101,6 +102,7 @@ public enum BridgePage: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .today: return "sun.max"
         case .projectOverview: return "square.text.square"
+        case .bridge: return "binoculars"
         case .overview: return "square.grid.2x2"
         case .now: return "rectangle.stack"
         case .goals: return "target"
@@ -124,6 +126,7 @@ public enum BridgePage: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .today: return BridgeDestination.today.subtitle
         case .projectOverview: return "What people can use today, what is in development, and what is due — each with its evidence and date"
+        case .bridge: return "Where the work stands, where it is heading and what needs you"
         case .overview: return "What your agents did, and what stands out"
         case .now: return "Who is working now, and every session"
         case .goals: return "Long-running objectives and the agents working on them"
@@ -155,7 +158,7 @@ public enum BridgePage: String, CaseIterable, Identifiable, Sendable {
     public var supportsSessionInspector: Bool { showsActivityFilters && self != .credits }
     /// Token History has no filters but reads the same collected activity, so it
     /// needs the snapshot kept fresh (and collected when it is the first page opened).
-    public var needsActivityCollection: Bool { showsActivityFilters || self == .journal || self == .tokenHistory || self == .resume || self == .today }
+    public var needsActivityCollection: Bool { showsActivityFilters || self == .journal || self == .tokenHistory || self == .resume || self == .today || self == .bridge }
 
     public static func restored(_ value: String?) -> BridgePage {
         guard let value else { return .today }

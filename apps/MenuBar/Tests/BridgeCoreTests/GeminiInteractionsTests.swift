@@ -90,23 +90,23 @@ final class GeminiInteractionsTests: XCTestCase {
         }
         XCTAssertThrowsError(try GeminiInteractions.parse(data: Data(#"{"error":{"code":400,"status":"INVALID_ARGUMENT","message":"API key not valid"}}"#.utf8), statusCode: 400)) { error in
             XCTAssertTrue(error.localizedDescription.contains("HTTP 400"))
-            XCTAssertTrue(error.localizedDescription.contains("INVALID_ARGUMENT"))
+            XCTAssertFalse(error.localizedDescription.contains("API key not valid"), "Do not expose arbitrary response bodies.")
         }
         // The shape the Interactions API really returned on 2026-11-26.
         XCTAssertThrowsError(try GeminiInteractions.parse(data: Data(#"{"error":{"message":"gemini-3.8-flash is currently experiencing high demand","code":"service_unavailable"}}"#.utf8), statusCode: 503)) { error in
-            XCTAssertTrue(error.localizedDescription.contains("(HTTP 503): service_unavailable: gemini-3.8-flash is currently experiencing high demand"))
+            XCTAssertTrue(error.localizedDescription.contains("(HTTP 503)"))
+            XCTAssertTrue(error.localizedDescription.contains("temporarily unavailable"))
+            XCTAssertFalse(error.localizedDescription.contains("high demand"))
         }
     }
 
-    /// Spends two tiny requests on the operator's own configured Gemini key. Runs only
-    /// when BRIDGE_LIVE_GEMINI=1; the key is resolved the way the app resolves it and is
-    /// never printed.
+    /// Two tiny requests, only with explicit opt-in and an explicit test key.
     func testLiveInteractionsWhenExplicitlyEnabled() async throws {
         guard ProcessInfo.processInfo.environment["BRIDGE_LIVE_GEMINI"] == "1" else { throw XCTSkip("Set BRIDGE_LIVE_GEMINI=1 to call Gemini") }
         var configuration = try ConfigurationStore.load()
         if let model = ProcessInfo.processInfo.environment["BRIDGE_LIVE_GEMINI_MODEL"], !model.isEmpty { configuration.meta.model = model }
         let endpoint = try XCTUnwrap(GeminiInteractions.endpoint(forConfigured: configuration.meta.endpoint), "Gemini is not the configured coordinator")
-        let key = try XCTUnwrap(CoordinatorSecretStore.resolve(environmentVariable: configuration.meta.apiKeyEnvironmentVariable, endpoint: configuration.meta.endpoint), "No Gemini key is configured")
+        let key = try XCTUnwrap(ProcessInfo.processInfo.environment["GEMINI_API_KEY"].flatMap { $0.isEmpty ? nil : $0 }, "Set GEMINI_API_KEY for this opt-in check")
         let plain = try await GeminiInteractions.send(.init(model: configuration.meta.model, input: #"Return exactly {"ok":true}"#, temperature: 0, json: true), endpoint: endpoint, key: key, timeout: 60)
         XCTAssertNotNil(try JSONSerialization.jsonObject(with: Data(plain.text.utf8)) as? [String: Any])
         let schema: [String: Any] = ["type": "object", "additionalProperties": false, "properties": ["mode": ["type": "string", "enum": ["discuss", "review"]], "tasks": ["type": "array", "items": ["type": "string"]]], "required": ["mode", "tasks"]]
@@ -122,24 +122,14 @@ final class GeminiModelCatalogLiveTests: XCTestCase {
     /// CLI's `models list` does). Runs only when BRIDGE_LIVE_GEMINI=1; the key is never printed.
     func testLiveModelListWhenExplicitlyEnabled() async throws {
         guard ProcessInfo.processInfo.environment["BRIDGE_LIVE_GEMINI"] == "1" else { throw XCTSkip("Set BRIDGE_LIVE_GEMINI=1 to call Gemini") }
-        let configuration = try ConfigurationStore.load()
-        let key = try XCTUnwrap(CoordinatorSecretStore.resolve(environmentVariable: configuration.meta.apiKeyEnvironmentVariable, endpoint: configuration.meta.endpoint))
-        var token: String?
-        var rows: [String] = []
-        repeat {
-            var components = URLComponents(string: "https://\(GeminiInteractions.host)/\(GeminiInteractions.apiVersion)/models")!
-            components.queryItems = [URLQueryItem(name: "pageSize", value: "1000")] + (token.map { [URLQueryItem(name: "pageToken", value: $0)] } ?? [])
-            var request = URLRequest(url: components.url!); request.setValue(key, forHTTPHeaderField: "x-goog-api-key")
-            let (data, response) = try await URLSession.shared.data(for: request)
-            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
-            let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
-            for model in (object["models"] as? [[String: Any]]) ?? [] {
-                let methods = (model["supportedGenerationMethods"] as? [String]) ?? []
-                rows.append("\(model["name"] as? String ?? "?")\t\(model["displayName"] as? String ?? "")\tin=\(model["inputTokenLimit"] ?? "?")\tout=\(model["outputTokenLimit"] ?? "?")\t\(methods.joined(separator: ","))")
-            }
-            token = object["nextPageToken"] as? String
-        } while token?.isEmpty == false
-        print("GEMINI-MODELS-BEGIN\n" + rows.joined(separator: "\n") + "\nGEMINI-MODELS-END")
-        XCTAssertFalse(rows.isEmpty)
+        let key = try XCTUnwrap(ProcessInfo.processInfo.environment["GEMINI_API_KEY"].flatMap { $0.isEmpty ? nil : $0 }, "Set GEMINI_API_KEY for this opt-in check")
+        // Use the production parser, pagination limits and no-redirect policy.
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let settings = GeminiTeamSettings(directory: dir)
+        try settings.saveKey(key)
+        let catalog = try await settings.refreshCatalog()
+        XCTAssertFalse(catalog.models.isEmpty)
     }
 }

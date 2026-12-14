@@ -1,0 +1,23 @@
+{
+  "schema": "ship-log/1",
+  "id": "20261204T120000Z-codex",
+  "type": "decision",
+  "at": "2026-12-04T12:00:00Z",
+  "author": {
+    "agent": "codex"
+  },
+  "summary": "Drop the old export format.",
+  "status": "made",
+  "options": [
+    {
+      "name": "Drop it"
+    },
+    {
+      "name": "Keep it"
+    }
+  ],
+  "choice": "Drop it",
+  "reasoning": "Nobody reads it.",
+  "reversible": false,
+  "decided_by": "agent"
+}

@@ -478,10 +478,13 @@ struct GoalSwimlane: View {
     private var ticks: [Date] {
         guard to > from, to.timeIntervalSince(from).isFinite else { return [] }
         let hours = span / 3_600
-        let step: Double = hours <= 8 ? 3_600 * max(1, (hours / 4).rounded(.down))
-            : hours <= 30 ? 6 * 3_600
-            : hours <= 80 ? 12 * 3_600
-            : 24 * 3_600 * max(1, (hours / 24 / 5).rounded(.up))
+        // Explicit Double branches avoid an exponential overload search in
+        // the Swift type checker on the nested numeric conditional.
+        let step: Double
+        if hours <= 8 { step = 3_600.0 * max(1.0, (hours / 4.0).rounded(.down)) }
+        else if hours <= 30 { step = 21_600 }
+        else if hours <= 80 { step = 43_200 }
+        else { step = 86_400.0 * max(1.0, (hours / 24.0 / 5.0).rounded(.up)) }
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = ActivityAnalytics.reportingTimeZone
         let base = calendar.startOfDay(for: from)
@@ -959,7 +962,11 @@ struct WorkSwimlanes: View {
     private var ticks: [Date] {
         guard to > from, to.timeIntervalSince(from).isFinite else { return [] }
         let hours = span / 3_600
-        let step: Double = hours <= 8 ? 3_600 : hours <= 30 ? 3 * 3_600 : hours <= 80 ? 12 * 3_600 : 24 * 3_600 * max(1, (hours / 24 / 6).rounded(.up))
+        let step: Double
+        if hours <= 8 { step = 3_600 }
+        else if hours <= 30 { step = 10_800 }
+        else if hours <= 80 { step = 43_200 }
+        else { step = 86_400.0 * max(1.0, (hours / 24.0 / 6.0).rounded(.up)) }
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = ActivityAnalytics.reportingTimeZone
         var tick = calendar.startOfDay(for: from)

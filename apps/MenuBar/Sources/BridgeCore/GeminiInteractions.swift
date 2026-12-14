@@ -36,7 +36,8 @@ public enum GeminiInteractions {
     /// host over HTTPS qualifies; any configured path (for example an older
     /// OpenAI-compatible one) is replaced.
     public static func endpoint(forConfigured configured: String) -> URL? {
-        guard let url = URL(string: configured), url.scheme == "https", url.host == host else { return nil }
+        guard let url = URL(string: configured), url.scheme == "https", url.host == host,
+              url.user == nil, url.password == nil, url.port == nil || url.port == 443 else { return nil }
         var components = URLComponents()
         components.scheme = "https"; components.host = host
         components.path = "/\(apiVersion)/interactions"
@@ -74,10 +75,7 @@ public enum GeminiInteractions {
     public static func parse(data: Data, statusCode: Int) throws -> Reply {
         let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         guard (200 ..< 300).contains(statusCode) else {
-            let error = object?["error"] as? [String: Any]
-            // The Interactions API names the error in `code` ("service_unavailable"); older endpoints in `status`.
-            let detail = [(error?["status"] as? String) ?? (error?["code"] as? String), error?["message"] as? String].compactMap { $0 }.joined(separator: ": ")
-            throw BridgeError.network("Gemini request failed (HTTP \(statusCode))" + (detail.isEmpty ? "" : ": " + String(detail.prefix(320))))
+            throw httpError(statusCode)
         }
         guard let object else { throw BridgeError.network("Gemini returned a response that is not JSON.") }
         let status = object["status"] as? String
@@ -107,7 +105,22 @@ public enum GeminiInteractions {
         )
     }
 
+    static func httpError(_ status: Int) -> BridgeError {
+        let guidance: String
+        switch status {
+        case 401, 403: guidance = "Check API key and model access."
+        case 429: guidance = "Request limit reached. Check the API quota separately."
+        case 503: guidance = "The service or requested model is temporarily unavailable. This does not establish quota exhaustion."
+        case 300..<400: guidance = "Redirect refused."
+        default: guidance = "No provider response was accepted."
+        }
+        return .network("Gemini request failed (HTTP \(status)): \(guidance)")
+    }
+
     public static func send(_ request: Request, endpoint: URL, key: String, timeout: TimeInterval, session: URLSession = .shared) async throws -> Reply {
+        guard self.endpoint(forConfigured: endpoint.absoluteString) == endpoint else {
+            throw BridgeError.configuration("Gemini generation requires the trusted Google Interactions endpoint.")
+        }
         let (data, response) = try await session.data(for: try urlRequest(request, endpoint: endpoint, key: key, timeout: timeout), delegate: noRedirects)
         guard let http = response as? HTTPURLResponse else { throw BridgeError.network("Gemini returned no HTTP response.") }
         return try parse(data: data, statusCode: http.statusCode)

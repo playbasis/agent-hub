@@ -1,0 +1,16 @@
+{
+  "schema": "ship-log/1",
+  "id": "20261204T090000Z-claude-code",
+  "type": "end-of-watch",
+  "at": "2026-12-04T09:00:00Z",
+  "author": {
+    "agent": "claude-code"
+  },
+  "summary": "Wired the CLI.",
+  "done": [],
+  "verified": [],
+  "half_done": [],
+  "next": [],
+  "unsure": [],
+  "confidence": "high"
+}

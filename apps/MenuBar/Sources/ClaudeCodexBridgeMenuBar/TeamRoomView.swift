@@ -754,7 +754,7 @@ struct TeamRoomView: View {
                             Text("Claude").tag("Claude")
                         }
                         .pickerStyle(.segmented)
-                        modelField("Lead model", value: Binding(get: { editingSettings.selectedLeadModel }, set: { editingSettings.leadModel = $0 }), presets: editingSettings.leadName == "Codex" ? CodexModelCatalog.suggestions(extra: ["gpt-6-astra", "gpt-5.6-sol"]) : editingSettings.leadName == "Claude" ? ["claude-fable-5-1", "claude-opus-5"] : GeminiModelCatalog.recommended)
+                        modelField("Lead model", value: Binding(get: { editingSettings.selectedLeadModel }, set: { editingSettings.leadModel = $0 }), presets: editingSettings.leadName == "Codex" ? CodexModelCatalog.suggestions(extra: ["gpt-6-astra", "gpt-5.6-sol"]) : editingSettings.leadName == "Claude" ? ["claude-fable-5-1", "claude-opus-5"] : geminiPresets)
                         Text("Premium lead; economical workers. Start small, reuse evidence and reserve capacity for integration and verification.")
                             .font(BridgeFont.caption).foregroundStyle(BridgeTheme.textTertiary)
                     }
@@ -767,7 +767,12 @@ struct TeamRoomView: View {
                         effortField("Effort", value: $editingSettings.codexEffort)
                     }
                     setupSection("Gemini · teammate", icon: nil, tint: BridgeTheme.gemini, avatar: "Gemini") {
-                        modelField("Model", value: $editingSettings.geminiModel, presets: GeminiModelCatalog.recommended)
+                        modelField("API model", value: $editingSettings.geminiModel, presets: geminiPresets)
+                        Toggle("Use the Gemini API key from Accounts", isOn: Binding(
+                            get: { editingSettings.geminiUseTeamKey == true },
+                            set: { editingSettings.geminiUseTeamKey = $0 }
+                        ))
+                        .help("When off, this room uses its legacy Gemini account, if one was configured. There is no automatic fallback between accounts.")
                     }
                     setupSection("Limits", icon: "gauge.with.dots.needle.33percent", tint: .secondary) {
                         Stepper("Parallel scouts: \(editingSettings.maxParallelScouts)", value: $editingSettings.maxParallelScouts, in: 1...3)
@@ -835,6 +840,8 @@ struct TeamRoomView: View {
         .bridgeCard(padding: 12)
     }
 
+    private var geminiPresets: [String] { GeminiTeamSettings().suggestions }
+
     private func modelField(_ title: String, value: Binding<String>, presets: [String]) -> some View {
         HStack(spacing: 8) {
             Text(title).font(BridgeFont.secondary).foregroundStyle(BridgeTheme.textSecondary).frame(width: 74, alignment: .leading)
@@ -882,6 +889,10 @@ private struct MessageRow: View {
                     if let name = message.model {
                         Text(name).font(.system(size: 10, design: .monospaced)).foregroundStyle(BridgeTheme.textTertiary)
                             .lineLimit(1).truncationMode(.middle).help(name)
+                    }
+                    if let requested = message.requestedModel, requested != message.model {
+                        Text("Requested: \(requested)" + (message.model == nil ? " · not reported" : ""))
+                            .font(BridgeFont.caption).foregroundStyle(BridgeTheme.textSecondary)
                     }
                     Spacer(minLength: 8)
                     Text(message.date, style: .time).font(BridgeFont.caption).foregroundStyle(BridgeTheme.textTertiary)

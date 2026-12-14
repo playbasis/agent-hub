@@ -88,7 +88,7 @@ public struct EconomicReportService: Sendable {
     public var now: @Sendable () -> Date
     public var home: String
 
-    public init(ledger: EconomicLedger = .shared, overview: @escaping @Sendable () async throws -> ActivityOverview = { try await ActivityReportingService.shared.overview() },
+    public init(ledger: EconomicLedger = .shared, overview: @escaping @Sendable () async throws -> ActivityOverview = { try await ActivityReportingService.shared.accountingOverview() },
                 now: @escaping @Sendable () -> Date = { Date() }, home: String = FileManager.default.homeDirectoryForCurrentUser.path) {
         self.ledger = ledger; self.overview = overview; self.now = now; self.home = home
     }
@@ -170,10 +170,12 @@ public struct EconomicReportService: Sendable {
             }
             guard let candidate else { throw BridgeError.invalidRequest("No suggestion \(candidateID); list them with bridge economics candidates.") }
             let commits = candidate.evidence.filter { $0.kind == .commit }
-            let sessions = candidate.evidence.filter { $0.kind == .session }
             guard commits.count <= 256 else { throw BridgeError.invalidRequest("That suggestion has more than 256 commits; accept it in parts with --commits.") }
+            // The operator's decision is about these commits. A candidate can
+            // suggest nearby sessions, but accepting the work isn't confirming
+            // who contributed. Use explicit session links in commit review.
             let draft = OutcomeDecision(decision: decision, title: request.values["--title"] ?? candidate.title, summary: request.values["--summary"],
-                                        deliveryStandard: standard, evidence: commits + sessions.prefix(256 - commits.count),
+                                        deliveryStandard: standard, evidence: commits,
                                         landedAt: candidate.lastCommitAt, operatorTime: operatorTime, candidateID: candidate.id)
             return try await ledger.decide(draft, now: now())
         }

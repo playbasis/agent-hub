@@ -279,6 +279,13 @@ public enum ActivityAccounting {
                 sessionProjects: sessionProjects.filter { ids.contains($0.key) }, sourceCoverageOverride: sourceCoverageIsPartial)
         }
 
+        /// Economics needs only the canonical usage, not a second full report
+        /// (including all native observations) for every historical session.
+        func usageBySession() -> [String: UsageTotals] {
+            Dictionary(grouping: receipts.indices, by: { receipts[$0].sessionID })
+                .mapValues { indices in ActivityAccounting.usageTotals(indices.map { receipts[$0] }) }
+        }
+
         /// Prepare the roster once in O(facts), rather than re-normalizing the
         /// full snapshot for every visible session.
         public func bySession() -> [String: Report] {
@@ -477,7 +484,7 @@ public enum ActivityAccounting {
                           asOf: normalizedAsOf ?? Date(timeIntervalSince1970: 0), sessionIDs: Array(selectedIDs))
         let accounting = ActivityModelAccounting.inspect(sessions: valid ? selected : [], ownershipContext: metadata, from: from, to: to)
         let receipts = valid ? accounting.receipts : []
-        let receiptNativeIDs = Set(receipts.filter { $0.includedInTotals || $0.timestamp.map { inWindow($0, from: from, to: to) } == true }
+        let receiptNativeIDs = Set(receipts.lazy.filter { $0.includedInTotals || $0.timestamp.map { inWindow($0, from: from, to: to) } == true }
             .map(\.observationID))
         let native = valid ? nativeObservations(metadata, selectedIDs: selectedIDs, supportingIDs: receiptNativeIDs, from: from, to: to) : []
         let openGoals = valid ? Set(selected.filter { $0.goal.map { $0.isOpen && finite($0.createdAt) && $0.createdAt < to } == true }.map(\.id)) : []
@@ -507,18 +514,18 @@ public enum ActivityAccounting {
                                  openGoals: Set<String>, sessionProjects: [String: String], sourceCoverageOverride: Bool? = nil) -> Report {
         let from = scope.from, to = scope.to
         let receipts = accounting.receipts
-        let receiptNativeIDs = Set(receipts.filter { $0.includedInTotals || $0.timestamp.map { inWindow($0, from: from, to: to) } == true }
-            .map(\.observationID))
+        var nativeIDs = Set(native.map(\.id))
+        var participating = Set<String>()
+        for receipt in receipts where receipt.includedInTotals || receipt.timestamp.map({ inWindow($0, from: from, to: to) }) == true {
+            nativeIDs.insert(receipt.observationID)
+            participating.insert(receipt.sessionID)
+        }
         let clocks = nativePeriod(native, from: from, to: to)
         let allocatedNative = native.filter { nativeCounterFits($0, from: from, to: to) }
         let unallocatedNative = native.filter { !nativeCounterFits($0, from: from, to: to) }
-        var participating = Set(receipts.filter { receipt in
-            receipt.includedInTotals || receipt.timestamp.map { inWindow($0, from: from, to: to) } == true
-        }.map(\.sessionID))
         for item in native { participating.insert(item.sessionID) }
         if valid { participating.formUnion(openGoals) }
         let usage = usageTotals(receipts)
-        let nativeIDs = Set(native.map(\.id)).union(receiptNativeIDs)
         let counters = nativeCounters(allocatedNative, timeBasis: "native_interval_or_response_event/1")
         let unallocatedCounters = nativeCounters(unallocatedNative, timeBasis: "whole_native_observation_unallocated/1")
         let sessionGroups = Dictionary(grouping: native, by: \.sessionID)

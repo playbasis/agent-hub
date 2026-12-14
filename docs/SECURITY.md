@@ -17,6 +17,15 @@
 
 ## Controls
 
+- The optional Team Chat Gemini API key is independent of the active
+  coordinator and stored in an owner-only file. The catalog is refreshed
+  explicitly, redirects are refused, and model selection is not evidence
+  of execution. A Team Chat call sends room context to the selected provider.
+  Local Antigravity reporting does not use this key or start a model.
+- Keep ship's-log entries free of private data: they are files in your
+  checkout and can be committed. A commit review decision instead goes in
+  the Hub's private ledger. The app does not write ship's-log entries.
+
 - Loopback binding plus bearer authentication; the server refuses to start if
   `server.host` names anything but `127.0.0.1`, `::1` or `localhost`
 - `0600` configuration and local hook settings

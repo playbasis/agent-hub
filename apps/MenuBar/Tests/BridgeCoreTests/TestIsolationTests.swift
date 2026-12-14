@@ -2,6 +2,16 @@ import Foundation
 import XCTest
 @testable import BridgeCore
 
+extension XCTestCase {
+    func prepareIsolatedProbeDirectory() throws {
+        guard TestIsolation.isRunning, BridgePaths.providerProbeDirectory.path.hasPrefix(TestIsolation.scratchRoot.path + "/") else {
+            throw CocoaError(.fileWriteNoPermission)
+        }
+        try FileManager.default.createDirectory(at: BridgePaths.providerProbeDirectory,
+                                                withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    }
+}
+
 final class TestIsolationTests: XCTestCase {
     func testDefaultPathsDoNotUseTheOperatorsAccount() throws {
         guard TestIsolation.isRunning else { return XCTFail("The XCTest host must be detected") }

@@ -1,9 +1,18 @@
 # Team Room — configurable app-building team
 
-The lead can now be selected independently of the worker models. New rooms are
-led by Gemini when its key is configured and by Claude otherwise, so a setup with
-only Claude Code and Codex works without extra keys. Rooms saved before a lead was
-chosen keep Gemini. Choose Codex, Claude or Gemini in Team setup.
+Choose a lead independently of worker models. New keyless setups start with
+Claude. The optional Gemini API is separate from Antigravity and its plan.
+Add a dedicated API key in Accounts and choose an API model in Settings or
+Team setup. Saving this default does not make Gemini the automatic lead.
+Existing rooms keep their saved model and account route; legacy rooms must
+explicitly opt into the dedicated key. Do not grant Gemini access to a room
+unless you intend to share its context with Google.
+
+`bridge gemini status`, `models` and `observed` are local diagnostics.
+`bridge gemini refresh-models` explicitly requests a catalog from Google.
+Generation uses the selected account and may incur API charges. An explicit
+`bridge gemini probe --model MODEL --allow-generation` sends one short
+fixed prompt. No probe is required to use local reports.
 The selected lead plans and synthesizes. `room ask --to Lead|Claude|Codex|Gemini`
 can request help from any teammate; the default is Lead. A consultation is a
 separate call with shared context, not an interrupt of a live peer session.
@@ -23,7 +32,7 @@ Roles are stable; model IDs are not hardcoded into assignments:
 
 | Role | Default | Configurable examples | Skill playbook |
 |---|---|---|---|
-| Gemini, coordinator | Existing Gemini configuration | Any model accepted by configured Google endpoint | `room-coordinator-v1.md` |
+| Gemini, optional lead or adviser | Dedicated API key or existing legacy route | Explicit Gemini API model | `room-coordinator-v1.md` |
 | Claude, frontend | Existing Claude model | Sonnet 5, Opus 5, Fable 5.1, custom ID | `room-frontend-v1.md` |
 | Codex, backend | GPT-5.6 Luna | Terra, Sol, GPT-6 Astra, custom ID | `room-backend-v1.md` |
 | Inspection / verification | Assigned worker's model | Same per-room model | `room-review-v1.md` |

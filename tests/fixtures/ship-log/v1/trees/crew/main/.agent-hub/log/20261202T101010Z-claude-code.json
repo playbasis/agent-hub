@@ -1,0 +1,22 @@
+{
+  "schema": "ship-log/1",
+  "id": "20261202T101010Z-claude-code",
+  "type": "decision",
+  "at": "2026-12-02T10:10:10Z",
+  "author": {
+    "agent": "claude-code"
+  },
+  "summary": "Publish the schema under a stable URN.",
+  "status": "proposed",
+  "options": [
+    {
+      "name": "Stable URN now"
+    },
+    {
+      "name": "Wait"
+    }
+  ],
+  "choice": "Stable URN now",
+  "reasoning": "Outside tools can pin it.",
+  "reversible": false
+}

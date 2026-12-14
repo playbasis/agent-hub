@@ -1,0 +1,15 @@
+{
+  "schema": "ship-log/1",
+  "id": "20260230T100000Z-claude-code",
+  "type": "end-of-watch",
+  "at": "2026-02-30T10:00:00Z",
+  "author": {
+    "agent": "claude-code"
+  },
+  "summary": "A fine summary.",
+  "done": [],
+  "verified": [],
+  "half_done": [],
+  "next": [],
+  "unsure": []
+}

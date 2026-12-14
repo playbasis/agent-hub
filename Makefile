@@ -21,6 +21,7 @@ build:
 	swift build --package-path apps/MenuBar
 
 test:
+	@if command -v python3 >/dev/null; then python3 -BI scripts/check-ship-log.py; fi
 	@if command -v python3 >/dev/null; then python3 -BI -m unittest discover -s tests -p 'test_prepare_project_memory_example.py'; fi
 	swift test --package-path packages/WorkspaceContracts
 	swift test --package-path apps/MenuBar

@@ -1,0 +1,47 @@
+{
+  "schema": "ship-log/1",
+  "id": "20261201T091500Z-claude-code",
+  "type": "end-of-watch",
+  "at": "2026-12-01T09:15:00Z",
+  "author": {
+    "agent": "claude-code",
+    "model": "claude-sonnet-5-5",
+    "session": "abcd0123",
+    "x-host": "desktop"
+  },
+  "summary": "Position fix reads deployments from Git; two of three worktrees verified.",
+  "done": [
+    "Added the position line to the overview",
+    "Wrote tests against a real temporary repository"
+  ],
+  "verified": [
+    {
+      "what": "Full test suite passes",
+      "how": "make check, exit 0",
+      "revision": "399ae7d"
+    },
+    {
+      "what": "Overview shows the position for the live project",
+      "how": "bridge overview --project <path>"
+    }
+  ],
+  "half_done": [
+    "Chip wrapping on narrow autonomy cards"
+  ],
+  "next": [
+    "Install the build",
+    "Start the ship's log reader"
+  ],
+  "unsure": [
+    "Whether squashed merges should count as deployed"
+  ],
+  "state": {
+    "revision": "399ae7d",
+    "branch": "work/team-room",
+    "uncommitted": 0
+  },
+  "learned": [
+    "Release builds hold the SwiftPM lock; run tests after they finish"
+  ],
+  "x-session-notes": "extensions are allowed at any depth"
+}

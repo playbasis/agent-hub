@@ -38,6 +38,23 @@ final class EconomicsTests: XCTestCase {
         XCTAssertEqual(report.usage.scope, "local_native_history")
     }
 
+    func testOpenGoalWithoutAReceiptParticipatesButDoesNotInventUsage() throws {
+        var overview = Self.overview()
+        var session = ActivitySession(id: "codex:waiting", provider: .codex, nativeID: "waiting", title: "Waiting",
+                                      createdAt: Self.base, updatedAt: Self.base, turns: [], source: "synthetic")
+        session.goal = ActivityGoal(id: "waiting", sessionID: session.id, objective: "Pending", status: "active",
+                                    createdAt: Self.base, updatedAt: Self.base)
+        overview.sessions.append(session)
+        let output = try Self.build(overview: overview)
+        XCTAssertEqual(output.report.usage.sessions, 6)
+        XCTAssertEqual(output.report.usage.byProvider.map(\.sessions), [2, 4])
+        XCTAssertEqual(output.report.usage.tokens?.intValue, 7_500)
+        let totals = output.accounting.usageBySession()
+        for (id, report) in output.accounting.bySession() where !report.receipts.isEmpty {
+            XCTAssertEqual(totals[id], report.totals.usage)
+        }
+    }
+
     func testReceiptProjectionFoldsBackToTheAccountingTotals() throws {
         let overview = Self.overview()
         let accounting = ActivityAccounting.build(overview: overview, from: nil, to: overview.generatedAt)
@@ -248,7 +265,7 @@ final class EconomicsTests: XCTestCase {
     func testProjectScopeFollowsTheRepositoryAndSharesToolingByTokens() throws {
         var query = Self.week
         query.project = "/work/acme/billing"
-        let report = try Self.build(overview: Self.overview(), ledger: Self.ledgerState(), query: query).report
+        let report = try Self.build(overview: Self.overviewWithBackend(), ledger: Self.ledgerState(), query: query).report
         XCTAssertEqual(report.scope.projects.map(\.name), ["acme-billing"])
         XCTAssertEqual(report.usage.tokens?.intValue, 7_200, "The other project's 300 tokens stay out; the parent-folder thread that edited it is in")
         XCTAssertTrue(report.uncertainty.contains { $0.code == "parent_folder_sessions" })
@@ -257,8 +274,96 @@ final class EconomicsTests: XCTestCase {
         XCTAssertEqual(claude.calculation, "200 USD a month × 7 of 30.44 days × 76.9% of claude tokens")
         XCTAssertEqual(claude.amount.amount, ExactDecimal("35.38"))
         let codex = try XCTUnwrap(report.costs.tooling.first { $0.provider == "codex" })
-        XCTAssertTrue(codex.calculation.hasSuffix("× 100% of codex tokens"))
+        XCTAssertTrue(codex.calculation.hasSuffix("× 100% of recorded OpenAI-backed Codex tokens"))
         XCTAssertThrowsError(try Self.build(overview: Self.overview(), query: EconomicReportQuery(project: "/nowhere")))
+    }
+
+    func testAzureTokensStayInUsageButDoNotAllocateChatGPTCost() throws {
+        var overview = Self.overviewWithBackend()
+        overview.sessions[1].codexBackend = .azure // 5,000 tokens in the project
+        overview.sessions[4].projectPath = "/work/other" // 400 OpenAI-backed tokens elsewhere
+        var query = Self.week
+        query.project = "/work/acme/billing"
+        let report = try Self.build(overview: overview, ledger: Self.ledgerState(), query: query).report
+        XCTAssertEqual(report.usage.tokens?.intValue, 6_800)
+        let plan = try XCTUnwrap(report.costs.tooling.first { $0.provider == "codex" })
+        XCTAssertTrue(plan.calculation.hasSuffix("66.7% of recorded OpenAI-backed Codex tokens"), plan.calculation)
+        XCTAssertEqual(plan.amount.amount, ExactDecimal("30.67")) // 800 ÷ 1,200, not 5,800 ÷ 6,200
+        XCTAssertEqual(report.costs.state, .known)
+        XCTAssertTrue(report.uncertainty.contains { $0.code == "token_share_estimate" })
+    }
+
+    func testUnknownBillingAndNoMeasuredProjectShareDoNotReportZeroTooling() throws {
+        var overview = Self.overviewWithBackend()
+        var query = Self.week
+        query.project = "/work/acme/billing"
+        overview.sessions[1].codexBackend = nil
+        let unknown = try Self.build(overview: overview, ledger: Self.ledgerState(), query: query).report
+        XCTAssertEqual(unknown.costs.state, .unknown)
+        XCTAssertEqual(unknown.costs.tooling.map(\.provider), ["claude"], "Retain the priced plan separately")
+        XCTAssertNil(unknown.costs.total)
+        XCTAssertNil(unknown.costs.allocationShare)
+        XCTAssertNil(unknown.economics.netOpportunity)
+        XCTAssertTrue(FeedbackBriefingBuilder.markdown(unknown).contains("Tooling total: unknown."))
+        overview.sessions[1].codexBackend = .azure
+        overview.sessions[2].codexBackend = .azure
+        overview.sessions[4].projectPath = "/work/other"
+        let azureOnly = try Self.build(overview: overview, ledger: Self.ledgerState(), query: query).report
+        XCTAssertEqual(azureOnly.costs.state, .unknown, "No eligible project observation is not priced at zero")
+        XCTAssertNil(azureOnly.costs.total)
+    }
+
+    func testSubscriptionSharesUseTheSameActivePlanWindowOnBothSides() throws {
+        var overview = Self.overviewWithBackend()
+        overview.sessions[4].projectPath = "/work/other"
+        var query = Self.week
+        query.project = "/work/acme/billing"
+        let expires = Self.base.addingTimeInterval(4 * 86_400)
+        let plan = ToolSubscription(id: "fixture", provider: "codex", label: "Fixture",
+                                    monthly: .init(amount: 200, currency: "USD"), to: expires)
+        let report = try Self.build(overview: overview, ledger: Self.ledgerState(subscriptions: [plan]), query: query).report
+        XCTAssertEqual(report.costs.state, .known)
+        XCTAssertTrue(report.costs.tooling.first?.calculation.hasSuffix("100% of recorded OpenAI-backed Codex tokens") == true)
+        XCTAssertNil(report.costs.allocationShare, "Don't apply a partial-plan share to the entire report")
+    }
+
+    func testCurrentEstimateWinsOverPastRevisionAndPastOnlyCannotMakeEconomicsCurrent() throws {
+        var ledger = Self.ledgerState()
+        var successor = try XCTUnwrap(ledger.outcomes.first)
+        successor.supersedesID = successor.id
+        successor.id = "00000000-0000-4000-8000-000000000011"
+        successor.revision += 1
+        ledger.outcomes.append(successor)
+        let outdated = try Self.build(overview: Self.overview(), ledger: ledger).report
+        XCTAssertEqual(outdated.outcomes.items.first?.effort?.stale, true)
+        XCTAssertEqual(outdated.effort.estimatedOutcomes, 0)
+        XCTAssertNil(outdated.effort.hours)
+        XCTAssertNil(outdated.economics.grossLaborEquivalent)
+        XCTAssertNil(outdated.economics.netOpportunity)
+        XCTAssertNil(outdated.economics.leverage)
+        XCTAssertTrue(outdated.uncertainty.contains { $0.code == "stale_assessments" })
+
+        var fresh = Self.assessment(outcome: successor, low: "2", base: "3", high: "4")
+        fresh.assessor.kind = .model
+        ledger.assessments.append(fresh)
+        let revised = try Self.build(overview: Self.overview(), ledger: ledger).report
+        XCTAssertEqual(revised.outcomes.items.first?.effort?.stale, false)
+        XCTAssertEqual(revised.outcomes.items.first?.effort?.assessmentID, fresh.id)
+        XCTAssertEqual(revised.effort.hours, Self.range("2", "3", "4"))
+        XCTAssertEqual(revised.outcomes.items.first?.effort?.spread, fresh.hours, "Don't compare different revisions")
+    }
+
+    func testProviderOutcomesRequireSavedSessionReferencesNotCommitProximity() throws {
+        var ledger = Self.ledgerState()
+        var query = Self.week
+        query.provider = .claude
+        XCTAssertEqual(try Self.build(overview: Self.overview(), ledger: ledger, query: query).report.outcomes.accepted, 1)
+        ledger.outcomes[0].evidence = ledger.outcomes[0].commitRefs
+        let provider = try Self.build(overview: Self.overview(), ledger: ledger, query: query).report
+        XCTAssertEqual(provider.outcomes.accepted, 0, "A matching commit and active session cannot imply attribution")
+        XCTAssertEqual(provider.outcomes.commitsInAcceptedOutcomes, 0)
+        query.provider = nil
+        XCTAssertEqual(try Self.build(overview: Self.overview(), ledger: ledger, query: query).report.outcomes.accepted, 1)
     }
 
     // MARK: Briefing and exchange
@@ -399,6 +504,8 @@ final class EconomicsTests: XCTestCase {
         XCTAssertEqual(accepted.operatorTime, .known(low: 2, high: 3))
         XCTAssertEqual(accepted.landedAt, billing.lastCommitAt)
         XCTAssertEqual(accepted.evidence.filter { $0.kind == .commit }.map(\.ref), ["c1000001", "c2000002"])
+        XCTAssertFalse(billing.sessionIDs.isEmpty, "The fixture supplies inferred candidates")
+        XCTAssertFalse(accepted.evidence.contains { $0.kind == .session }, "CLI accept does not turn inferred contributors into saved links")
         await XCTAssertThrowsAsync(try await service.execute(EconomicsCLIRequest(arguments: ["accept", "--candidate", billing.id, "--period", "all"])))
 
         let human = try ContractJSON.decoder.decode(EffortAssessmentRecord.self, from: Data(try await service.execute(
@@ -452,7 +559,7 @@ final class EconomicsTests: XCTestCase {
     }
 
     func testPeriodsUseGregorianCalendarBoundariesInTheChosenZone() throws {
-        let bangkok = TimeZone(identifier: "Asia/Bangkok")!
+        let bangkok = ActivityAnalytics.reportingTimeZone
         let asOf = Date(timeIntervalSince1970: 1_767_954_600) // Fri 2026-01-09 10:30 UTC = 17:30 Bangkok
         let week = try EconomicReportQuery(period: .week).resolvePeriod(asOf: asOf, timeZone: bangkok)
         XCTAssertEqual(week.from, Date(timeIntervalSince1970: 1_767_546_000), "Monday 00:00 in Bangkok")
@@ -471,7 +578,29 @@ final class EconomicsTests: XCTestCase {
         XCTAssertThrowsError(try EconomicReportQuery(to: asOf.addingTimeInterval(1)).resolvePeriod(asOf: asOf, timeZone: bangkok), "Can't end after the snapshot")
     }
 
+    func testBoundarySnapshotNeverSkipsTheImmediatelyPrecedingCalendarPeriod() throws {
+        let zone = try XCTUnwrap(TimeZone(identifier: "Asia/Bangkok"))
+        let boundary = try ActivityAccountingQuery.parseDate("2024-01-01T00:00:00+07:00") // Monday
+        for period in [EconomicReportQuery.Period.day, .week, .month, .year] {
+            let previous = EconomicReportQuery(period: period, previous: true)
+            let result = try previous.resolvePeriod(asOf: boundary, timeZone: zone)
+            XCTAssertEqual(result.to, boundary)
+            XCTAssertEqual(result, try previous.resolvePeriod(asOf: boundary.addingTimeInterval(1), timeZone: zone))
+            let current = EconomicReportQuery(period: period)
+            XCTAssertThrowsError(try current.resolvePeriod(asOf: boundary, timeZone: zone))
+            XCTAssertEqual(try current.resolvePeriod(asOf: boundary.addingTimeInterval(1), timeZone: zone).from, boundary)
+        }
+    }
+
     // MARK: Fixture
+
+    static func overviewWithBackend() -> ActivityOverview {
+        var result = overview()
+        for index in result.sessions.indices where result.sessions[index].provider == .codex {
+            result.sessions[index].codexBackend = .openai
+        }
+        return result
+    }
 
     static func build(overview: ActivityOverview, ledger: EconomicLedgerState = .empty, query: EconomicReportQuery = week,
                       generatedAt: Date = base.addingTimeInterval(7 * 86_400)) throws -> EconomicReportBuilder.Output {

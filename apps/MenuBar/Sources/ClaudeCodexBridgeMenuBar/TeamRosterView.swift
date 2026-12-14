@@ -5,6 +5,7 @@ import SwiftUI
 /// sort menu, work cards and compact evidence rows for other saved sessions.
 struct TeamRosterView: View {
     var roster: Roster
+    var archiveCount: Int? = nil
     var now: Date
     var selectedID: String?
     var select: (String) -> Void
@@ -99,8 +100,8 @@ struct TeamRosterView: View {
         let other = visible.filter { !$0.hasPeriodWork }
         VStack(alignment: .leading, spacing: 16) {
             StatStrip(items: [
-                .init(value: "\(all.count)", label: "saved sessions", icon: "person.2",
-                      help: "Sessions matching the provider, project and search, including side chats and sessions without work in this period"),
+                .init(value: "\(all.count)", label: "sessions shown", icon: "person.2",
+                      help: "Sessions matching your filters in the fast view. The Hub keeps more history than it loads into this roster."),
                 .init(value: "\(all.filter(\.recent).count)", label: "recent activity", icon: "waveform.path",
                       color: all.contains(where: \.recent) ? BridgeTheme.success : BridgeTheme.textPrimary,
                       help: "Sessions with dated canonical evidence in the last 15 minutes, not a live process check"),
@@ -114,9 +115,15 @@ struct TeamRosterView: View {
             .padding(.vertical, 12)
             .bridgeCard(padding: 0)
 
-            Text("\(all.filter(\.hasPeriodWork).count) with recorded work in this period · \(all.filter { !$0.hasPeriodWork }.count) other saved sessions")
+            Text("\(all.filter(\.hasPeriodWork).count) with recorded work in this period · \(all.filter { !$0.hasPeriodWork }.count) others in this view")
                 .font(BridgeFont.caption).foregroundStyle(BridgeTheme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
+            if let archiveCount, archiveCount > all.count {
+                Label("\(archiveCount.formatted()) saved on this Mac across all projects and dates", systemImage: "archivebox")
+                    .font(BridgeFont.caption).foregroundStyle(BridgeTheme.textSecondary)
+                    .help("The archive count ignores the roster filters. This is a count of saved records, not active people or agents.")
+                    .fixedSize(horizontal: false, vertical: true)
+            }
 
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .center, spacing: 12) {
@@ -193,7 +200,7 @@ struct TeamRosterView: View {
         HStack(spacing: 8) {
             pill("all", "All", count: all.count, icon: nil)
             pill("recent", "Recent", count: all.filter(\.recent).count, icon: "waveform.path")
-            pill("other", "Other saved", count: all.filter { !$0.hasPeriodWork }.count, icon: "tray")
+            pill("other", "Other in view", count: all.filter { !$0.hasPeriodWork }.count, icon: "tray")
             ForEach(AgentRole.allCases, id: \.self) { role in
                 let count = all.filter { $0.role == role }.count
                 if count > 0 || effectiveFilter == role.rawValue {
@@ -417,6 +424,7 @@ private struct AgentCard: View {
                 .font(BridgeFont.micro).foregroundStyle(BridgeTheme.textTertiary)
         } else {
             WorkMixBar(shares: member.mix, maxLegend: 2, compact: true)
+                .help("Share of recorded tool categories. Shell commands are known shell calls without a more specific label; Other means the tool purpose wasn’t classified.")
         }
     }
 

@@ -5,6 +5,30 @@ import XCTest
 final class ActivityModelAccountingSchemaTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
 
+    func testProjectionDeduplicatesByProviderThenNormalizesTheLatestWinner() throws {
+        var first = try XCTUnwrap(inspect(native(total: 20, steps: [step("a", model: "example", total: 20)],
+                                                 complete: true)).receipts.first)
+        first.observedAt = now
+        var sameTime = first
+        sameTime.usage.total = 25
+        sameTime.usage.output = -1
+        var stale = first
+        stale.usage.total = 99
+        stale.observedAt = now.addingTimeInterval(-1)
+        var other = first
+        other.provider = .claude
+        var laterID = first
+        laterID.id += ":second"
+        let result = ActivityModelAccounting.summarize(receipts: [laterID, first, sameTime, stale, other])
+        XCTAssertEqual(result.receipts.map(\.provider), [.claude, .codex, .codex])
+        XCTAssertEqual(result.receipts.map(\.id), [other.id, first.id, laterID.id])
+        let winner = try XCTUnwrap(result.receipts.first { $0.provider == .codex && $0.id == first.id })
+        XCTAssertEqual(winner.usage.total, 25)
+        XCTAssertNil(winner.usage.output)
+        XCTAssertEqual(winner.usageIsPartial, true)
+        XCTAssertEqual(ActivityModelAccounting.summarize(receipts: result.receipts), result)
+    }
+
     func testCanonicalRowsAndReceiptsConserveContainedUsageWithoutInventingSteps() throws {
         let result = inspect(native(total: 100, steps: [step("one", model: "gpt-6-astra", total: 20)], complete: false))
         XCTAssertEqual(result.summary.totalObservedSteps, 1)

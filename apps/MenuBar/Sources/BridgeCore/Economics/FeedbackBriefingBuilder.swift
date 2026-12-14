@@ -77,7 +77,9 @@ public enum FeedbackBriefingBuilder {
         case .known:
             let total = costs.total.map(money) ?? "0"
             lines.append("- Tooling: \(total)" + (costs.tooling.isEmpty ? "" : " (" + costs.tooling.map { "\($0.label): \(money($0.amount)) = \($0.calculation)" }.joined(separator: "; ") + ")"))
-        case .unknown: lines.append("- Tooling: unknown (no subscriptions set).")
+        case .unknown:
+            let known = costs.tooling.map { "\($0.label) \(money($0.amount))" }.joined(separator: ", ")
+            lines.append("- Tooling total: unknown." + (known.isEmpty ? "" : " Available allocations: \(known)."))
         case .mixedCurrencies: lines.append("- Tooling: " + costs.tooling.map { "\($0.label) \(money($0.amount))" }.joined(separator: ", ") + " (different currencies, not added).")
         }
         let effort = report.effort
@@ -136,7 +138,7 @@ public enum FeedbackBriefingBuilder {
         if outcomes.pendingCandidates > 0 {
             steps.append("Go through the \(outcomes.pendingCandidates) suggested \(outcomes.pendingCandidates == 1 ? "outcome" : "outcomes") with me. For each, I'll say whether it's accepted work, its delivery standard (prototype, internal tool or production) and roughly how many hands-on hours I spent; record them with `bridge economics accept --candidate <id>` or `bridge economics reject --candidate <id>`.")
         }
-        let unestimated = outcomes.items.filter { $0.effort == nil }
+        let unestimated = outcomes.items.filter { $0.effort == nil || $0.effort?.stale == true }
         if !unestimated.isEmpty {
             steps.append("Use the economic-work-review skill to estimate human effort for \(unestimated.count == 1 ? "this accepted outcome" : "these \(unestimated.count) accepted outcomes") (\(unestimated.prefix(8).map { "`\($0.outcomeID)`" }.joined(separator: ", "))) under the \(report.effort.baseline.rawValue) baseline. Read only their evidence commits, return effort-assessment/1 JSON citing them, and don't change the repository.")
         }

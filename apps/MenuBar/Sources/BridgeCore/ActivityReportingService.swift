@@ -3,8 +3,10 @@ import Foundation
 public actor ActivityReportingService {
     public static let shared = ActivityReportingService()
     private let databaseURL: URL
+    private let historicalModelIndex: HistoricalModelIndex
     private let claudeCollector = ClaudeActivityCollector()
     private let antigravityCollector = AntigravityActivityCollector()
+    private var didSeedAntigravity = false
     private var database: ActivityDatabase?
     private var refreshTask: Task<ActivityOverview, Error>?
     private var repositoryTask: Task<ActivityOverview, Error>?
@@ -43,6 +45,7 @@ public actor ActivityReportingService {
 
     public init(databaseURL: URL = BridgePaths.applicationSupport.appendingPathComponent("activity.sqlite")) {
         self.databaseURL = databaseURL
+        self.historicalModelIndex = HistoricalModelIndex(database: databaseURL)
     }
     private func storage() throws -> ActivityDatabase {
         if let database { return database }
@@ -50,7 +53,36 @@ public actor ActivityReportingService {
         database = opened
         return opened
     }
-    public func overview() throws -> ActivityOverview { try storage().overview() }
+    public func overview() throws -> ActivityOverview { Self.observed(try storage().overview()) }
+
+    public func historicalModels(provider: AgentName? = nil, rebuild: Bool = false) async throws -> HistoricalModelIndex.Snapshot {
+        // Install the additive journal tables on an existing archive before
+        // reading through a separate snapshot. Don't create an empty archive.
+        guard let values = try? databaseURL.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+              values.isRegularFile == true, values.isSymbolicLink != true else {
+            throw BridgeError.configuration("No readable local activity archive is available yet.")
+        }
+        _ = try storage()
+        return try await historicalModelIndex.load(provider: provider, force: rebuild)
+    }
+
+    /// Read the complete saved population for an explicit accounting request,
+    /// outside the collection actor and without expanding the UI session cache.
+    public nonisolated func accountingOverview() async throws -> ActivityOverview {
+        try Task.checkCancellation()
+        let snapshot = try ActivityDatabase.savedAccountingOverview(at: databaseURL)
+        try Task.checkCancellation()
+        return Self.observed(snapshot)
+    }
+
+    /// What Codex recorded about each folder is evidence for grouping, so whoever reads the saved activity
+    /// (the app, the command line) groups folders the same way. A pass that finds nothing new changes nothing.
+    private static func observed(_ overview: ActivityOverview) -> ActivityOverview {
+        if let folders = overview.projectFolders { ProjectIdentity.shared.observe(folders: folders) }
+        return overview
+    }
+    /// Every folder sessions ran in over the whole saved history; one cheap pass, no session is decoded.
+    public func projectFolders() throws -> [ProjectFolderRecord] { try storage().projectFolders() }
 
     public func refresh(configuration: AgentConfiguration, force: Bool = false) async throws -> ActivityOverview {
         try Task.checkCancellation()
@@ -72,6 +104,11 @@ public actor ActivityReportingService {
         lastConfiguration = configuration
         let now = Date()
         let before = try overview()
+        if !didSeedAntigravity {
+            let saved = (try? storage().antigravitySummarySeeds()) ?? []
+            await antigravityCollector.seedIfEmpty(saved, lastSuccess: before.sources.first(where: { $0.id == "antigravity" })?.lastSuccessAt)
+            didSeedAntigravity = true
+        }
         var known = before.sessions
         if let pinned = before.pinnedSessionID, let i = known.firstIndex(where: { $0.id == pinned }) { known.insert(known.remove(at: i), at: 0) }
         let knownSessions = known
@@ -85,9 +122,12 @@ public actor ActivityReportingService {
         // time must be collection completion, not a timestamp before those events.
         let completedAt = Date()
         try database.merge(collections, now: completedAt)
+        if let observed = collections.first(where: { $0.health.id == "antigravity" }) {
+            await antigravityCollector.didCommit(observed.sessions)
+        }
         // nil means automatic focus, not a request to create a permanent pin.
         // ActivityOverview resolves it against the latest observed active goal.
-        let result = try database.overview()
+        let result = Self.observed(try database.overview())
         lastRefresh = completedAt
         let current = Set(result.sessions.map(\.id))
         // A pass that did not hydrate a session leaves its earlier path alone.
@@ -113,7 +153,7 @@ public actor ActivityReportingService {
             throw BridgeError.invalidRequest("Choose a collected session to pin.")
         }
         try database.pin(sessionID)
-        return try database.overview()
+        return Self.observed(try database.overview())
     }
 
     /// The folders to inspect, one per project first. Worktrees and scratch folders of a

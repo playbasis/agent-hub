@@ -129,16 +129,12 @@ struct ReportScope {
         return (roots, children)
     }
 
-    /// Folder names, with the parent folder added when two projects share one.
+    /// What each project is called on every page: the name its profile or confirmed group gives it, else its
+    /// folder's name, with the parent folder added when two projects share one.
     static func labels(for paths: Set<String>) -> [String: String] {
-        let names = Dictionary(grouping: paths) { URL(fileURLWithPath: $0).lastPathComponent }
-        var labels: [String: String] = [:]
-        for (name, group) in names {
-            for path in group {
-                let parent = URL(fileURLWithPath: path).deletingLastPathComponent().lastPathComponent
-                labels[path] = group.count > 1 ? "\(name) · \(parent)" : name
-            }
-        }
+        var labels = ProjectNaming.folderLabels(for: paths)
+        let identity = ProjectIdentity.shared
+        for path in paths { if let declared = identity.declaredName(for: path) { labels[path] = declared } }
         return labels
     }
 }

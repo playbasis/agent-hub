@@ -65,7 +65,7 @@ struct TokenHistoryView: View {
                     hero(history)
                     providerCards(history)
                     modelBreakdown(history)
-                    if history.hasAntigravityWithoutTotals { antigravityNote }
+                    if history.hasAntigravityWithoutTotals { antigravityNote(history.antigravityReportedUsage) }
                     keyFacts(history)
                     weekly(history)
                     footer(history)
@@ -426,8 +426,11 @@ struct TokenHistoryView: View {
         .accessibilityLabel("\(model), \(provider), \(row.tokens.formatted()) tokens")
     }
 
-    private var antigravityNote: some View {
-        Label("Some Google Antigravity activity has no reconciled token total. It’s excluded from this chart, not counted as zero.", systemImage: "info.circle")
+    private func antigravityNote(_ usage: AntigravityReportedUsage? = nil) -> some View {
+        let observed = usage.map { row in
+            " \(row.steps.formatted()) observed steps" + (row.output.total.map { " · \($0.formatted()) reported output tokens on \(row.output.samples.formatted()) steps" } ?? "") + "."
+        } ?? ""
+        return Label("Some Google Antigravity activity has no reconciled token total. It’s excluded from this chart, not counted as zero." + observed, systemImage: "info.circle")
             .font(BridgeFont.caption).foregroundStyle(BridgeTheme.textSecondary)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -566,7 +569,7 @@ struct TokenHistoryView: View {
             Text("No token counts recorded yet").font(BridgeFont.title).foregroundStyle(BridgeTheme.textPrimary)
             Text("This page fills in as Claude Code or Codex sessions are recorded on this Mac. Nothing is sent anywhere and no account is needed. To add earlier history, such as a billing export, import a file in Settings.")
                 .font(BridgeFont.secondary).foregroundStyle(BridgeTheme.textSecondary).frame(maxWidth: 460, alignment: .leading)
-            if overview.sessions.contains(where: { $0.provider == .antigravity }) { antigravityNote }
+            if overview.sessions.contains(where: { $0.provider == .antigravity }) { antigravityNote() }
         }.padding(.top, 40)
     }
 

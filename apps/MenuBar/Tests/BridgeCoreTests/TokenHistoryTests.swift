@@ -34,12 +34,13 @@ final class TokenHistoryTests: XCTestCase {
         ]), now: now, timeZone: utc)
     }
 
-    func testSavedHistoryIsNotTheRecentSessionOrTurnWindow() throws {
+    func testSavedHistoryIsNotTheRecentSessionOrTurnWindow() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: directory) }
         let url = directory.resolvingSymlinksInPath().appendingPathComponent("fixture.sqlite")
         XCTAssertThrowsError(try SavedTokenHistory.read(at: url, imported: nil))
+        XCTAssertEqual(try ActivityDatabase.savedAccountingOverview(at: url), .empty)
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
         let db = try ActivityDatabase(url: url)
         var first = session(.codex, model: "one", daysAgo: 20, tokens: 99, id: "old")
@@ -68,10 +69,25 @@ final class TokenHistoryTests: XCTestCase {
         XCTAssertEqual(all.total, all.modelTotals.reduce(0) { $0 + $1.tokens })
         XCTAssertEqual(all.total, all.cumulative().last?.total)
         XCTAssertEqual(all, TokenHistory.build(overview: ActivityOverview(generatedAt: now, sessions: sessions, sources: [health]), now: now, timeZone: utc))
+        let activity = ActivityReportingService(databaseURL: url)
+        let full = try await activity.accountingOverview()
+        XCTAssertEqual(full.sessions.count, sessions.count)
+        XCTAssertEqual(full.sessions.first { $0.id == long.id }?.turns.count, 3001)
+        let metrics = try ActivityAccountingQuery(window: .all).report(overview: full)
+        let service = EconomicReportService(ledger: EconomicLedger(directory: directory.appendingPathComponent("ledger")),
+                                            overview: { try await activity.accountingOverview() })
+        let economics = try await service.output(.init(period: .all))
+        XCTAssertEqual(metrics.totals.tokensKnown, all.total)
+        XCTAssertEqual(economics.report.usage.tokens?.intValue, all.total)
+        XCTAssertEqual(economics.report.snapshot.accountingFingerprint, try EconomicReportBuilder.fingerprint(metrics))
+        XCTAssertEqual(economics.report.usage.modelSteps, 250 + 1 + 1 + 3001, "Do not count the child's inherited receipt twice")
+        let original = try ActivityAccountingQuery(window: .all, session: first.id).report(overview: full)
+        XCTAssertEqual(original.totals.tokensKnown, 99)
         XCTAssertEqual(try db.overview().sessions.count, 250)
         let linked = directory.appendingPathComponent("linked.sqlite")
         try FileManager.default.createSymbolicLink(at: linked, withDestinationURL: url)
         XCTAssertThrowsError(try SavedTokenHistory.read(at: linked, imported: nil))
+        XCTAssertThrowsError(try ActivityDatabase.savedAccountingOverview(at: linked))
     }
 
     func testFileLocalTurnNumbersDoNotTransferReceiptsAcrossBackends() throws {
@@ -183,7 +199,7 @@ final class TokenHistoryTests: XCTestCase {
         var moved = late
         let shifted = day(3, hour: 18)
         moved.turns[0].modelSteps = [ActivityModelStep(id: "late-s", timestamp: shifted, model: "gpt-6.1-sol", usage: TokenUsage(input: 700, output: 0, total: 700, provenance: .providerReported), evidence: "codex-usage-event-model/1")]
-        let bangkok = TimeZone(identifier: "Asia/Bangkok")!
+        let bangkok = ActivityAnalytics.reportingTimeZone
         let inUTC = try XCTUnwrap(TokenHistory.build(overview: overview([moved]), now: now, timeZone: utc))
         let inBangkok = try XCTUnwrap(TokenHistory.build(overview: overview([moved]), now: now, timeZone: bangkok))
         XCTAssertNotEqual(inUTC.days.first?.start, inBangkok.days.first?.start)

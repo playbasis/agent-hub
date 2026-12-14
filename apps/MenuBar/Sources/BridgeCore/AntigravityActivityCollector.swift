@@ -4,18 +4,239 @@ import SQLite3
 
 /// Native App summary index and projected metadata from recent exports.
 /// Never opens the browser profile, trajectory DB, search index or credentials.
-public struct AntigravityActivityCollector: Sendable {
+public actor AntigravityActivityCollector {
+    private static let sliceBytes = 2 * 1024 * 1024
+    private static let passBytes = 8 * 1024 * 1024
+    private static let maximumFileBytes = 32 * 1024 * 1024
+    private static let maximumStaged = 8
     private let indexURL: URL
-    public init(indexURL: URL = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent(".gemini/antigravity/conversation_summaries.db")) {
-        self.indexURL = indexURL
+    private var lastIndex: [ActivitySession] = []
+    private var lastIndexAt: Date?
+    private var rotation = 0
+    private var pending: [String: Pending] = [:]
+    private var committed: [String: Stamp] = [:]
+    private var rejected: [String: Stamp] = [:]
+
+    private struct Stamp: Equatable {
+        let device: dev_t
+        let inode: ino_t
+        let size: off_t
+        let modifiedSeconds: Int, modifiedNanos: Int, changedSeconds: Int, changedNanos: Int
+        init(_ info: stat) {
+            device = info.st_dev; inode = info.st_ino; size = info.st_size
+            modifiedSeconds = info.st_mtimespec.tv_sec; modifiedNanos = info.st_mtimespec.tv_nsec
+            changedSeconds = info.st_ctimespec.tv_sec; changedNanos = info.st_ctimespec.tv_nsec
+        }
+    }
+
+    private struct Pending {
+        var projection: AntigravityTranscript.Projection
+        let stamp: Stamp
+        var offset: Int = 0
+        var publishedAt: Date?
+    }
+
+    private enum ReadState { case complete, unchanged, deferred, invalid, unavailable }
+    public init(indexURL: URL? = nil) {
+        if let indexURL { self.indexURL = indexURL }
+        else if TestIsolation.isRunning && ProcessInfo.processInfo.environment["BRIDGE_TEST_ANTIGRAVITY_INDEX"] != "1" {
+            self.indexURL = TestIsolation.scratchRoot.appendingPathComponent("conversation_summaries.db")
+        } else {
+            self.indexURL = FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent(".gemini/antigravity/conversation_summaries.db")
+        }
+    }
+
+    /// The Hub can keep observing previously seen conversations after both
+    /// apps restart, even when the provider has not checkpointed its index.
+    /// This is explicitly stale index metadata, not a new index observation.
+    func seedIfEmpty(_ saved: [ActivitySession], lastSuccess: Date?) {
+        guard lastIndex.isEmpty, lastIndexAt == nil else { return }
+        lastIndex = saved.compactMap { original in
+            guard original.provider == .antigravity,
+                  Self.identity(original.nativeID) == original.nativeID,
+                  original.id == "antigravity:" + original.nativeID,
+                  original.source == "antigravity-summary-index/1" || AntigravityTranscript.isTranscriptSource(original.source)
+            else { return nil }
+            var summary = original
+            summary.source = "antigravity-summary-index/1"
+            summary.turns = []
+            summary.models = []
+            summary.efforts = []
+            summary.antigravityCounters = nil
+            summary.antigravityDiagnostics = nil
+            summary.antigravityFirstTranscriptStep = nil
+            summary.antigravityLastTranscriptStep = nil
+            summary.runtimeState = "summary-only"
+            summary.historyComplete = false
+            summary.warnings = ["Project metadata comes from the last readable Antigravity index."]
+            return summary
+        }
+        lastIndexAt = lastSuccess
     }
 
     public func collect(now: Date = Date()) async -> ActivityCollection {
-        Self.read(indexURL, now: now)
+        var collection = Self.readIndex(indexURL, now: now)
+        // Index rows come from the current validated snapshot or the last
+        // trusted snapshot, never from crawling the native brain directory.
+        if collection.health.status == "ready" {
+            lastIndex = collection.sessions
+            lastIndexAt = now
+            let eligible = Set(lastIndex.lazy.filter { !$0.isChild }.map(\.nativeID))
+            pending = pending.filter { eligible.contains($0.key) }
+            committed = committed.filter { eligible.contains($0.key) }
+            rejected = rejected.filter { eligible.contains($0.key) }
+        } else if collection.sessions.isEmpty, collection.health.status == "partial" {
+            collection.sessions = lastIndex
+            collection.health.lastSuccessAt = lastIndexAt
+            collection.health.message = "Antigravity's index changed or is busy. Only previously observed conversations can receive transcript detail."
+        }
+        var budget = Self.passBytes
+        let eligible = collection.sessions.indices.filter { !collection.sessions[$0].isChild }
+        let newest = Array(eligible.prefix(18))
+        let older = Array(eligible.dropFirst(18))
+        var selected = newest
+        if !older.isEmpty {
+            for index in 0..<min(6, older.count) { selected.append(older[(rotation + index) % older.count]) }
+            rotation = (rotation + min(6, older.count)) % older.count
+        }
+        // Resume staged and older files before admitting hot/recent files.
+        // At two MiB per file, most slots only need a stamp; the byte budget
+        // is independent of the number of candidates inspected.
+        let staged = eligible.filter { pending[collection.sessions[$0].nativeID] != nil }
+        let ordered = staged + Array(selected.suffix(selected.count - newest.count)) + newest
+        var seen = Set<Int>(), ready = 0, incomplete = 0
+        for index in ordered where seen.insert(index).inserted {
+            guard !Task.isCancelled else { break }
+            var session = collection.sessions[index]
+            switch inspect(&session, budget: &budget, now: now) {
+            case .complete:
+                if collection.health.lastSuccessAt != now {
+                    // This timestamp is the transcript observation. Project
+                    // and other fields still come from the older index.
+                    session.warnings.append("Project metadata comes from the last readable Antigravity index.")
+                }
+                session.observedAt = now
+                collection.sessions[index] = session
+                ready += 1
+            case .unchanged:
+                ready += 1
+                collection.unchangedAntigravityTranscripts.insert(session.id)
+            case .deferred, .invalid: incomplete += 1
+            case .unavailable: break
+            }
+        }
+        if incomplete > 0, collection.health.status == "ready" { collection.health.status = "partial" }
+        if !collection.sessions.isEmpty {
+            collection.health.message += " \(collection.sessions.count) index rows; \(ready) transcripts confirmed this pass. Missing or deferred logs do not erase saved detail."
+        }
+        return collection
     }
 
-    private static func read(_ url: URL, now: Date) -> ActivityCollection {
+    /// Skipping unchanged files is safe only after the caller committed
+    /// the exact projection. A disk-full merge leaves the staged data retryable.
+    func didCommit(_ sessions: [ActivitySession]) {
+        for session in sessions where session.source == AntigravityTranscript.source {
+            let id = session.nativeID
+            guard let value = pending[id], value.publishedAt == session.observedAt else { continue }
+            committed[id] = value.stamp
+            pending.removeValue(forKey: id)
+        }
+    }
+
+    private func inspect(_ session: inout ActivitySession, budget: inout Int, now: Date) -> ReadState {
+        let id = session.nativeID
+        guard Self.identity(id) == id,
+              let directory = Self.openLogDirectory(root: indexURL.deletingLastPathComponent().path, id: id) else {
+            pending.removeValue(forKey: id)
+            return .unavailable
+        }
+        defer { close(directory) }
+        let name = "transcript.jsonl"
+        let fd = openat(directory, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { pending.removeValue(forKey: id); return .unavailable }
+        defer { close(fd) }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_uid == getuid(), info.st_mode & S_IFMT == S_IFREG,
+              info.st_size > 0, info.st_size <= Self.maximumFileBytes else {
+            pending.removeValue(forKey: id)
+            return .invalid
+        }
+        let stamp = Stamp(info)
+        func unchanged() -> Bool {
+            var after = stat(), named = stat()
+            return fstat(fd, &after) == 0 && fstatat(directory, name, &named, AT_SYMLINK_NOFOLLOW) == 0
+                && after.st_mode & S_IFMT == S_IFREG && named.st_mode & S_IFMT == S_IFREG
+                && Stamp(after) == stamp && Stamp(named) == stamp
+        }
+        if committed[id] == stamp { return unchanged() ? .unchanged : .deferred }
+        if rejected[id] == stamp { return .invalid }
+        if pending[id]?.stamp != stamp { pending.removeValue(forKey: id) }
+        guard var staged = pending.removeValue(forKey: id) ??
+            (pending.count < Self.maximumStaged ? Pending(projection: .init(nativeID: id), stamp: stamp) : nil)
+        else { return .deferred }
+        if staged.offset < stamp.size {
+            let readSize = min(Int(stamp.size) - staged.offset, min(budget, Self.sliceBytes))
+            let reachesEnd = staged.offset + readSize == stamp.size
+            // A complete line can exceed a partially spent pass's remainder.
+            guard readSize >= min(AntigravityTranscript.maximumLineBytes + 1, Int(stamp.size) - staged.offset) else {
+                pending[id] = staged
+                return .deferred
+            }
+            var bytes = Data(count: readSize)
+            budget -= readSize
+            let read = bytes.withUnsafeMutableBytes { pread(fd, $0.baseAddress, readSize, off_t(staged.offset)) }
+            guard read == readSize, unchanged() else { return .deferred }
+            guard let lastNewline = bytes.lastIndex(of: 10) else {
+                rejected[id] = stamp
+                return .invalid
+            }
+            // Process only complete rows, including a row spanning two slices.
+            // The unconsumed partial suffix is re-read next pass.
+            for line in bytes[..<lastNewline].split(separator: 10, omittingEmptySubsequences: false) {
+                guard staged.projection.ingest(line, now: now) else {
+                    rejected[id] = stamp
+                    return .invalid
+                }
+            }
+            staged.offset += lastNewline + 1
+            if reachesEnd && lastNewline + 1 < readSize {
+                // A trailing line is still being written. Preserve the
+                // earlier generation rather than publish a partial replay.
+                rejected[id] = stamp
+                return .deferred
+            }
+        }
+        guard unchanged() else { return .deferred }
+        if staged.offset == stamp.size {
+            staged.projection.apply(to: &session)
+            staged.publishedAt = now
+            pending[id] = staged
+            return .complete
+        }
+        pending[id] = staged
+        return .deferred
+    }
+
+    private static func openLogDirectory(root: String, id: String) -> Int32? {
+        guard let physical = realpath(root, nil) else { return nil }
+        defer { free(physical) }
+        guard String(cString: physical) == root else { return nil }
+        let flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
+        var fd = open(root, flags)
+        guard fd >= 0 else { return nil }
+        for component in ["brain", id, ".system_generated", "logs"] {
+            let next = openat(fd, component, flags)
+            close(fd)
+            guard next >= 0 else { return nil }
+            var info = stat()
+            guard fstat(next, &info) == 0, info.st_uid == getuid() else { close(next); return nil }
+            fd = next
+        }
+        return fd
+    }
+
+    private static func readIndex(_ url: URL, now: Date) -> ActivityCollection {
         func health(_ state: String, _ message: String, sessions: [ActivitySession] = []) -> ActivityCollection {
             .init(sessions: sessions, health: .init(id: "antigravity", status: state, checkedAt: now,
                 lastSuccessAt: state == "ready" ? now : nil, message: message))
@@ -104,21 +325,7 @@ public struct AntigravityActivityCollector: Sendable {
             return health("partial", "Antigravity index changed or could not be read; the Hub kept prior observations.")
         }
         sessions.removeAll { duplicates.contains($0.nativeID) }
-        let brain = url.deletingLastPathComponent().appendingPathComponent("brain")
-        var readBudget = 8 * 1024 * 1024
-        for index in sessions.indices.prefix(24) {
-            guard readBudget > 0 else { break }
-            // A child export may carry copied parent history; the format
-            // does not establish the original owner of each row.
-            guard !sessions[index].isChild else { continue }
-            let log = brain.appendingPathComponent(sessions[index].nativeID)
-                .appendingPathComponent(".system_generated/logs/transcript.jsonl")
-            if let bytes = ProjectMemoryReviewedChanges.stableBytes(path: log.path, limit: min(readBudget, 2 * 1024 * 1024)) {
-                readBudget -= bytes.count
-                AntigravityTranscript.hydrate(&sessions[index], bytes: bytes, now: now)
-            }
-        }
-        let message = "Local index and up to 24 recent transcripts. Input and cache counters stay separate; combined token totals are unavailable."
+        let message = "Local Antigravity index. Combined token totals are unavailable."
         return health(status == SQLITE_ROW || skipped > 0 || !duplicates.isEmpty ? "partial" : "ready", message, sessions: sessions)
     }
 

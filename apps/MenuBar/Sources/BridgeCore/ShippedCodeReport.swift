@@ -169,7 +169,7 @@ public enum ShippedCodeReport {
     public static let grace: TimeInterval = 2 * 3_600
 
     public static func build(_ input: Input) -> Result {
-        func inPeriod(_ date: Date) -> Bool { date <= input.to && (input.from.map { date >= $0 } ?? true) }
+        func inPeriod(_ date: Date) -> Bool { date < input.to && (input.from.map { date >= $0 } ?? true) }
         let sessions = input.sessions.filter { $0.provider == .claude || $0.provider == .codex }
         var result = Result.empty
         var totals = Totals()
@@ -177,21 +177,36 @@ public enum ShippedCodeReport {
         var commits: [Commit] = []
         var projects: [Project] = []
         var countedSessions = Set<String>()
-        let allRoots = Array(Set(input.repositories.flatMap { ([$0.root] + $0.worktrees.map(\.path)).map(resolved) })).sorted { $0.count > $1.count }
+        let inventories = input.repositories.map { repository in
+            Array(Set(([repository.root] + repository.worktrees.map(\.path)).map(resolved))).sorted { $0.count > $1.count }
+        }
+        let allRoots = Array(Set(inventories.joined())).sorted { $0.count > $1.count }
+        // Resolve each folder and inspect parent-folder edits once, not once
+        // per scanned repository per session. Keep the existing attribution
+        // rule: a direct root wins over a parent-folder inference.
+        var paths: [String: String] = [:]
+        let located = sessions.compactMap { session -> (ActivitySession, String, String?)? in
+            guard let folder = session.projectPath else { return nil }
+            let path = paths[folder] ?? resolved(folder)
+            paths[folder] = path
+            let inferred = editedRoot(session, project: path, roots: allRoots, home: input.home)
+            return (session, path, inferred)
+        }
 
-        for repository in input.repositories {
-            let roots = Array(Set(([repository.root] + repository.worktrees.map(\.path)).map(resolved))).sorted { $0.count > $1.count }
+        for (repository, roots) in zip(input.repositories, inventories) {
             let available = repository.commitHistoryAvailable == true
             var project = Project(id: repository.id, name: repository.name, root: repository.root, roots: roots,
                                   available: available, scannedAt: repository.observedAt)
             // Sessions that worked in this repository (any of its worktrees).
-            let mine = sessions.compactMap { session -> (session: ActivitySession, root: String, active: [ClosedRange<Date>], files: Set<String>)? in
-                guard let path = session.projectPath.map(resolved),
-                      let root = roots.first(where: { path == $0 || path.hasPrefix($0 + "/") })
-                        ?? editedRoot(session, project: path, roots: allRoots, home: input.home).flatMap({ roots.contains($0) ? $0 : nil }) else { return nil }
+            let mine = located.compactMap { entry -> (session: ActivitySession, root: String, active: [ClosedRange<Date>], files: Set<String>)? in
+                let (session, path, inferred) = entry
+                guard let root = roots.first(where: { path == $0 || path.hasPrefix($0 + "/") })
+                        ?? inferred.flatMap({ roots.contains($0) ? $0 : nil }) else { return nil }
                 let active = activeWindows(session)
+                // A closed active span intersects the half-open report period
+                // if it starts before the end and reaches at least the start.
                 guard let start = active.first?.lowerBound, let end = active.last?.upperBound,
-                      inPeriod(end) || inPeriod(start) || (input.from.map { start < $0 && end > input.to } ?? false) else { return nil }
+                      start < input.to, input.from.map({ end >= $0 }) ?? true else { return nil }
                 return (session, root, active, editedFiles(session, project: path, root: root, home: input.home))
             }
             guard available || !mine.isEmpty else { continue }

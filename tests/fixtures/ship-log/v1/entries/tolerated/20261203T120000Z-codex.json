@@ -1,0 +1,23 @@
+{
+  "schema": "ship-log/1",
+  "id": "20261203T120000Z-codex",
+  "type": "end-of-watch",
+  "at": "2026-12-03T12:00:00Z",
+  "author": {
+    "agent": "codex",
+    "tool_version": "1.2"
+  },
+  "summary": "Wrote the reader.",
+  "done": [],
+  "verified": [
+    {
+      "what": "Reader passes its tests",
+      "how": "swift test",
+      "exit_code": 0
+    }
+  ],
+  "half_done": [],
+  "next": [],
+  "unsure": [],
+  "confidence": "high"
+}

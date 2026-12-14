@@ -41,13 +41,20 @@ struct AccountsView: View {
 /// of the routing quota. It remains useful even after the limit resets.
 struct AntigravityQuotaCard: View {
     var source: ActivitySourceHealth?
-    @State private var observation: AntigravityQuotaObservation?
+    @State private var observations: [AntigravityQuotaObservation] = []
+    @State private var loadIssue: String?
     @State private var reload = UUID()
+    @State private var editing = false
+
+    private var observation: AntigravityQuotaObservation? { observations.first }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                AgentAvatar(name: "Antigravity", size: 24)
+                Image(systemName: "sparkle.magnifyingglass")
+                    .foregroundStyle(BridgeTheme.gemini)
+                    .frame(width: 24, height: 24)
+                    .accessibilityHidden(true)
                 Text("Google Antigravity").font(BridgeFont.heading)
                 Tag(text: "Reporting only")
                 Spacer()
@@ -59,36 +66,76 @@ struct AntigravityQuotaCard: View {
                 .accessibilityLabel("Reload saved Antigravity quota reading")
             }
             if let observation, let date = observation.date {
-                HStack {
-                    Text("\(observation.plan) · \(observation.modelGroup)").font(BridgeFont.secondaryMedium)
-                    Spacer()
-                    Text("\(observation.remainingPercent)% left at capture")
-                        .foregroundStyle(observation.remainingPercent == 0 ? BridgeTheme.warning : BridgeTheme.textPrimary)
-                        .font(BridgeFont.secondaryMedium.monospacedDigit())
+                TimelineView(.periodic(from: .now, by: 60)) { context in
+                    let freshness = observation.freshness(at: context.date)
+                    HStack(spacing: 6) {
+                        Text("\(observation.remainingPercent)% left at capture")
+                            .font(BridgeFont.secondaryMedium.monospacedDigit())
+                        Spacer(minLength: 0)
+                        if freshness == .stale { Tag(text: "Stale", color: BridgeTheme.warning) }
+                        if freshness == .expired { Tag(text: "Reset passed", color: BridgeTheme.warning) }
+                    }
                 }
-                Text("Saved \(observation.period) reading · \(date.formatted(date: .abbreviated, time: .shortened)) · Not live")
+                Text("\(observation.plan) · \(observation.modelGroup)")
+                    .font(BridgeFont.secondaryMedium)
+                Text("Manual \(observation.period) reading · \(AntigravityQuotaEditor.displayDate(date)) · Not live")
                     .font(BridgeFont.caption).foregroundStyle(BridgeTheme.textSecondary)
                 if let reset = observation.resetShown {
                     Text("Reset shown at capture: \(reset)").font(BridgeFont.caption).foregroundStyle(BridgeTheme.textSecondary)
                 }
                 if let model = observation.selectedModel {
                     let setting = [model, observation.selectedEffort].compactMap { $0 }.joined(separator: " · ")
-                    Text("Selected: \(setting). Model used by saved turns is not verified.")
+                    Text("Selected at capture: \(setting). Not a record of execution.")
                         .font(BridgeFont.caption).foregroundStyle(BridgeTheme.textSecondary)
                 }
-            } else {
+            } else if loadIssue == nil {
                 Text("No saved quota reading. Check View Usage in Antigravity for live limits.")
                     .font(BridgeFont.caption).foregroundStyle(BridgeTheme.textSecondary)
             }
             if let source {
                 Text(source.message).font(BridgeFont.caption).foregroundStyle(BridgeTheme.textTertiary)
             }
+            if let loadIssue {
+                Text(loadIssue).font(BridgeFont.caption).foregroundStyle(BridgeTheme.warning)
+            }
+            if observations.count > 1 {
+                DisclosureGroup("Earlier readings · \(observations.count - 1)") {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(Array(observations.dropFirst().prefix(5).enumerated()), id: \.offset) { _, saved in
+                            if let at = saved.date {
+                                Text("\(saved.remainingPercent)% · \(saved.plan), \(saved.modelGroup) · \(AntigravityQuotaEditor.displayDate(at))")
+                                    .font(BridgeFont.caption).foregroundStyle(BridgeTheme.textSecondary)
+                            }
+                        }
+                        if observations.count > 6 {
+                            Text("Showing the five most recent earlier readings. Older records are kept on this Mac.")
+                                .font(BridgeFont.caption).foregroundStyle(BridgeTheme.textSecondary)
+                        }
+                    }.padding(.top, 4)
+                }.font(BridgeFont.secondary)
+            }
+            Button(observation == nil ? "Record reading…" : "Update reading…") { editing = true }
+                .help("Save a reading you saw in Antigravity. Agent Hub does not contact Google.")
+                .disabled(AcceptanceProbe.isActive || SnapshotCapture.isActive || TestIsolation.isRunning)
+                .popover(isPresented: $editing) {
+                    AntigravityQuotaEditor(previous: observation) {
+                        editing = false
+                        reload = UUID()
+                    }
+                }
         }
         .fixedSize(horizontal: false, vertical: true)
         .bridgeCard()
         .task(id: reload) {
-            let reading = await Task.detached(priority: .utility) { AntigravityQuotaObservation.read() }.value
-            if !Task.isCancelled { observation = reading }
+            let result = await Task.detached(priority: .utility) { Result { try AntigravityQuotaStore().history() } }.value
+            guard !Task.isCancelled else { return }
+            switch result {
+            case .success(let readings):
+                observations = readings
+                loadIssue = nil
+            case .failure:
+                loadIssue = "Couldn’t read quota history. Any reading shown is the last one this window could load."
+            }
         }
     }
 }
@@ -483,8 +530,7 @@ struct LinkFlowView: View {
     }
 }
 
-/// Gemini is not a subscription the CLIs can sign into; it is the Team Room
-/// coordinator, keyed by an API key kept in the private credential file.
+/// Optional Gemini API service for Team Chat, not an Antigravity subscription.
 struct GeminiKeyCard: View {
     @ObservedObject var accounts: AccountsModel
     @State private var editing = false
@@ -495,8 +541,8 @@ struct GeminiKeyCard: View {
             HStack(spacing: 10) {
                 AgentAvatar(name: "Gemini", size: 26)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("Gemini").font(BridgeFont.heading).foregroundStyle(BridgeTheme.textPrimary)
-                    Text("Leads team chats · API key").font(BridgeFont.secondary).foregroundStyle(BridgeTheme.textSecondary)
+                    Text("Gemini API").font(BridgeFont.heading).foregroundStyle(BridgeTheme.textPrimary)
+                    Text("Optional for Team Chat · separate from Antigravity").font(BridgeFont.secondary).foregroundStyle(BridgeTheme.textSecondary)
                 }
                 Spacer()
                 StatusDot(
@@ -504,6 +550,8 @@ struct GeminiKeyCard: View {
                     color: accounts.geminiKeyStored ? BridgeTheme.success : BridgeTheme.textTertiary
                 )
             }
+            Text(accounts.geminiModel.map { "New rooms: \($0)" } ?? "No default model selected. Choose one in Settings.")
+                .font(BridgeFont.secondary).foregroundStyle(BridgeTheme.textSecondary)
             if editing {
                 HStack(spacing: 8) {
                     SecureField("Paste a Google AI Studio key", text: $draft)
@@ -535,6 +583,7 @@ struct GeminiKeyCard: View {
             }
         }
         .bridgeCard()
+        .onAppear { accounts.reloadGeminiSettings() }
     }
 
     private func save() {

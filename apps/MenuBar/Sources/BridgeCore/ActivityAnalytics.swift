@@ -391,7 +391,8 @@ public enum ActivityAnalytics {
     static func displayCategory(_ raw: String) -> String {
         let normalized = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         switch normalized {
-        case "", "other tools", "other": return "Other"
+        case "other tools": return "Shell commands"
+        case "", "other": return "Other"
         default: return normalized.prefix(1).uppercased() + normalized.dropFirst()
         }
     }

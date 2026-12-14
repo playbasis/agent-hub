@@ -4,6 +4,16 @@ import XCTest
 final class CommandClassifierTests: XCTestCase {
     private func category(_ command: String, _ verifiers: ProjectVerifiers = .none) -> String? { CommandClassifier.category(command: command, verifiers: verifiers) }
 
+    func testRecognizesNativeShellWrappersAndGitGlobalOptions() {
+        XCTAssertEqual(category(#"/bin/zsh -lc 'rg -n "test .* failed" src | head -8'"#), "research")
+        XCTAssertEqual(category(#"/bin/bash -lc "git --no-optional-locks -C /fixture/repo -c core.fsmonitor=false diff --stat""#), "review")
+        XCTAssertEqual(CommandClassifier.category(arguments: ["/bin/bash", "-lc", "swift test --filter Example | tail -5"]), "tests")
+        XCTAssertEqual(CodexActivityParser.category(["type": "commandExecution", "command": ["/bin/zsh", "-lc", "git -C 'work tree' status --short"]]), "review")
+        XCTAssertEqual(CodexActivityParser.category(["type": "commandExecution", "command": ["/bin/zsh", "-lc", "do-something-unknown"]]), "other tools")
+        XCTAssertNotEqual(category(#"git -C /fixture/repo commit -m "status""#), "review")
+        XCTAssertNil(category(#"/bin/zsh -lc 'rg needle"#), "Do not infer intent from a damaged shell wrapper")
+    }
+
     /// The kart sim's own checks, as Claude ran them.
     func testAProjectsOwnCheckScriptsAreChecksWhateverTheyAreCalled() {
         for command in ["node tools/physics-test.mjs", "node tools/keyboard-test.mjs --fast", "cd ~/kart-sim && node tools/laps-test.mjs", "npm run test:physics",

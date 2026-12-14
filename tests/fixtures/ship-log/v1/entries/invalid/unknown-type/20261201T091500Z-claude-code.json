@@ -1,0 +1,15 @@
+{
+  "schema": "ship-log/1",
+  "id": "20261201T091500Z-claude-code",
+  "type": "note",
+  "at": "2026-12-01T09:15:00Z",
+  "author": {
+    "agent": "claude-code"
+  },
+  "summary": "A fine summary.",
+  "done": [],
+  "verified": [],
+  "half_done": [],
+  "next": [],
+  "unsure": []
+}

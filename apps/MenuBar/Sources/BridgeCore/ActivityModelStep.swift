@@ -11,6 +11,8 @@ public struct ActivityModelStep: Codable, Equatable, Identifiable, Sendable {
     public var usage: TokenUsage
     public var usageIsPartial: Bool?
     public var evidence: String
+    /// Source-specific counters have not been reconciled to total tokens.
+    public var antigravityCounters: AntigravityCounters? = nil
     public init(id: String, timestamp: Date?, model: String?, effort: String? = nil, speed: CodexReportedSpeed? = nil,
                 usage: TokenUsage = TokenUsage(), evidence: String = "codex-usage-advance/1", usageIsPartial: Bool? = nil) {
         self.id = id; self.timestamp = timestamp; self.model = model; self.effort = effort; self.speed = speed
@@ -29,6 +31,7 @@ public struct ActivityModelStep: Codable, Equatable, Identifiable, Sendable {
         value.effort = incoming.effort ?? effort
         value.speed = incoming.speed ?? (incoming.model == nil || incoming.model == model ? speed : nil)
         value.usageIsPartial = incoming.usageIsPartial ?? usageIsPartial
+        value.antigravityCounters = incoming.antigravityCounters ?? antigravityCounters
         if incoming.usage.hasAuthoritativeProvenance && !usage.hasAuthoritativeProvenance {
             // Do not fill missing reported components with estimated values.
             value.usage = incoming.usage

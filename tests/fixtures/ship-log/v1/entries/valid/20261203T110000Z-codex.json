@@ -1,0 +1,15 @@
+{
+  "schema": "ship-log/1",
+  "id": "20261203T110000Z-codex",
+  "type": "end-of-watch",
+  "at": "2026-12-03T11:00:00Z",
+  "author": {
+    "agent": "codex"
+  },
+  "summary": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+  "done": [],
+  "verified": [],
+  "half_done": [],
+  "next": [],
+  "unsure": []
+}

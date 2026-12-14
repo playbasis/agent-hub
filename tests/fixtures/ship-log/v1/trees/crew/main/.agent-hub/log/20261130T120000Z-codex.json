@@ -1,0 +1,23 @@
+{
+  "schema": "ship-log/1",
+  "id": "20261130T120000Z-codex",
+  "type": "decision",
+  "at": "2026-11-30T12:00:00Z",
+  "author": {
+    "agent": "codex"
+  },
+  "summary": "Name the file receipts.jsonl.",
+  "status": "made",
+  "options": [
+    {
+      "name": "receipts.jsonl"
+    },
+    {
+      "name": "ledger.jsonl"
+    }
+  ],
+  "choice": "receipts.jsonl",
+  "reasoning": "Matches the docs.",
+  "reversible": true,
+  "decided_by": "agent"
+}

@@ -103,7 +103,8 @@ final class RoomOrchestrationTests: XCTestCase {
         XCTAssertEqual(keyless.leadName, "Claude")
         XCTAssertEqual(keyless.selectedLeadModel, config.agents.claudeModel)
         XCTAssertNoThrow(try keyless.validate())
-        XCTAssertEqual(RoomSettings(configuration: config, geminiAvailable: true).leadName, "Gemini")
+        XCTAssertEqual(RoomSettings(configuration: config, geminiAvailable: true).leadName, "Claude")
+        XCTAssertTrue(RoomSettings(configuration: config, geminiAvailable: true).geminiModel.isEmpty)
         // Rooms saved before a lead was chosen keep their Gemini lead.
         XCTAssertEqual(try BridgeJSON.decoder.decode(RoomSettings.self, from: BridgeJSON.encoder.encode(RoomSettings())).leadName, "Gemini")
     }

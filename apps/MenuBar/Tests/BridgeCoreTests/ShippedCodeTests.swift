@@ -112,6 +112,22 @@ final class ShippedCodeReportTests: XCTestCase {
         XCTAssertNil(ambiguous.commits.first?.link, "Two repositories in its folder: no guess")
     }
 
+    func testAdjacentWindowsCreditABoundaryCommitExactlyOnce() {
+        let repo = ActivityRepository(id: "repo", name: "repo", root: "/repo",
+            commits: [commit("before", at: -1, files: []), commit("boundary", at: 0, files: [])],
+            observedAt: base, commitHistoryAvailable: true)
+        // Its closed evidence window ends precisely at the shared boundary.
+        let agent = session("s", .codex, path: "/repo", start: -8_000, end: -ShippedCodeReport.grace)
+        let left = ShippedCodeReport.build(.init(sessions: [agent], repositories: [repo],
+                                                 from: base.addingTimeInterval(-60), to: base))
+        let right = ShippedCodeReport.build(.init(sessions: [agent], repositories: [repo],
+                                                  from: base, to: base.addingTimeInterval(60)))
+        XCTAssertEqual(left.commits.map(\.commit.id), ["before"])
+        XCTAssertEqual(right.commits.map(\.commit.id), ["boundary"])
+        XCTAssertEqual(left.commits.first?.sessionIDs, [agent.id])
+        XCTAssertEqual(right.commits.first?.sessionIDs, [agent.id])
+    }
+
     func testUnreadHistoryIsNotAZeroAndPeriodsBoundCommits() {
         let unread = ActivityRepository(id: "/x", name: "x", root: "/x", observedAt: base, commitHistoryAvailable: false)
         let repo = ActivityRepository(id: "/repo/.git", name: "repo", root: "/repo",

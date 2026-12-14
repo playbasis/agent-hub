@@ -17,7 +17,7 @@ final class ActivityDatabase {
     /// SQLite's count of other connections' commits (the CLI shares the file).
     private var cachedDataVersion: Int64?
 
-    /// An independent snapshot for the lifetime chart. Never initialize,
+    /// An independent snapshot for full-history reports. Never initialize,
     /// migrate, change permissions, or take a writer lock on the user's file.
     private init(readOnly url: URL) throws {
         // Foundation can collapse /private/var to /var. Resolve the directory
@@ -38,17 +38,104 @@ final class ActivityDatabase {
 
     static func savedTokenOverview(at url: URL) throws -> ActivityOverview {
         let reader = try ActivityDatabase(readOnly: url)
-        return try reader.readTokenSnapshot()
+        return try reader.readSavedSnapshot(for: .tokenHistory)
     }
+
+    /// Build or reuse each provider in a single SQLite read snapshot. The
+    /// callback keeps only the compact projection of one partition at a time.
+    static func readHistoricalModels(at url: URL, using previous: HistoricalModelIndex.Cache?) throws -> HistoricalModelIndex.Cache {
+        let reader = try ActivityDatabase(readOnly: url)
+        try reader.exec("BEGIN DEFERRED")
+        defer { try? reader.exec("ROLLBACK") }
+        let date: Date? = try reader.metadata("last-refresh")
+        guard let date, let asOf = ActivityAccountingPrecision.date(date), asOf > .distantPast else {
+            throw BridgeError.configuration("No saved activity has been collected yet.")
+        }
+        let world = try reader.ids("SELECT generation FROM activity_model_epoch WHERE id=1").first
+        guard let world else { throw BridgeError.configuration("The saved activity index has not been initialized. Refresh activity first.") }
+        // The canonical resolver treats an exact ID in another provider as
+        // blocking a same-provider native-ID fallback. Refuse this anomalous
+        // input rather than change ownership by reading separate partitions.
+        let conflicts = try reader.ids("""
+            SELECT s.id FROM activity_sessions s JOIN activity_sessions p ON p.id=json_extract(CAST(s.payload AS TEXT),'$.parentSessionID')
+            WHERE json_extract(CAST(s.payload AS TEXT),'$.provider') != json_extract(CAST(p.payload AS TEXT),'$.provider') LIMIT 1
+            """)
+        guard conflicts.isEmpty else { throw BridgeError.configuration("Saved history has a cross-provider parent conflict. Use the canonical metrics report to inspect it.") }
+        let providers = try reader.ids("SELECT DISTINCT COALESCE(json_extract(CAST(payload AS TEXT),'$.provider'),'') FROM activity_sessions ORDER BY 1")
+        var partitions: [HistoricalModelIndex.Partition] = []
+        var rebuilt = 0
+        for key in providers {
+            try Task.checkCancellation()
+            guard let provider = AgentName(rawValue: key) else { throw BridgeError.configuration("Unknown provider in saved history.") }
+            // Before the first write to a provider, its initial state is
+            // identified by the database's random migration epoch.
+            let revision = try reader.ids("SELECT revision FROM activity_model_revisions WHERE provider=?", strings: [key]).first ?? world
+            if previous?.epoch == world,
+               let hit = previous?.partitions.first(where: { $0.provider == provider && $0.revision == revision && $0.isReusable(at: asOf) }) {
+                partitions.append(hit)
+            } else {
+                let entries: [ActivitySession] = try reader.read("""
+                    SELECT payload FROM activity_sessions WHERE json_extract(CAST(payload AS TEXT),'$.provider')=? ORDER BY id
+                    """, strings: [key])
+                partitions.append(try reader.historicalPartition(entries, for: provider, revision: revision, asOf: asOf))
+                rebuilt += 1
+            }
+        }
+        return HistoricalModelIndex.Cache(epoch: world, asOf: asOf, partitions: partitions, rebuilt: rebuilt)
+    }
+
+    private func historicalPartition(_ entries: [ActivitySession], for provider: AgentName,
+                                     revision: String, asOf: Date) throws -> HistoricalModelIndex.Partition {
+        var sessions = entries
+        for i in sessions.indices {
+            try Task.checkCancellation()
+            let id = sessions[i].id
+            sessions[i].title = ""; sessions[i].warnings = []; sessions[i].startContext = nil
+            sessions[i].goal = nil
+            sessions[i].turns = try autoreleasepool {
+                var turns: [ActivityTurn] = try read("SELECT payload FROM activity_turns WHERE session_id=? ORDER BY event_time, id", strings: [id])
+                for j in turns.indices {
+                    turns[j].skills = nil; turns[j].artifacts = []; turns[j].categories = [:]
+                }
+                return turns
+            }
+        }
+        return try HistoricalModelIndex.Partition.build(provider: provider, revision: revision, sessions: sessions, asOf: asOf)
+    }
+
+    /// On-demand outcome review needs session labels, never turns or chats.
+    /// Decode only the columns in the projection; do not use the dashboard cap.
+    static func savedReviewSessions(at url: URL) throws -> (sessions: [CommitReview.Session], folders: [ProjectFolderRecord]) {
+        let reader = try ActivityDatabase(readOnly: url)
+        try reader.exec("BEGIN DEFERRED")
+        defer { try? reader.exec("ROLLBACK") }
+        let sessions: [CommitReview.Session] = try reader.read("SELECT payload FROM activity_sessions ORDER BY updated DESC, id")
+        return (sessions, try reader.projectFolders())
+    }
+
+    static func savedAccountingOverview(at url: URL) throws -> ActivityOverview {
+        // The API distinguishes a fresh installation from a failed read.
+        // Don't create an empty database for a reporting request.
+        var info = stat()
+        if url.isFileURL, lstat(url.path, &info) != 0, errno == ENOENT { return .empty }
+        let reader = try ActivityDatabase(readOnly: url)
+        return try reader.readSavedSnapshot(for: .accounting)
+    }
+
+    private enum Projection { case tokenHistory, accounting }
 
     /// Keep lineage and every receipt together: independent per-page sums
     /// double count turns inherited across pages. Discard unrelated detail
     /// before retaining each row. The normal Overview stays windowed.
-    private func readTokenSnapshot() throws -> ActivityOverview {
+    private func readSavedSnapshot(for projection: Projection) throws -> ActivityOverview {
         try exec("BEGIN DEFERRED")
         defer { try? exec("ROLLBACK") }
         let date: Date? = try metadata("last-refresh")
         let sources: [ActivitySourceHealth] = try read("SELECT payload FROM activity_meta WHERE key LIKE 'source:%' ORDER BY key")
+        // Accounting also links work across folders, revisions and goals.
+        // Freeze these with the turns, never in a second read after a refresh.
+        let repositories: [ActivityRepository] = projection == .accounting ? try metadata("repositories") ?? [] : []
+        let folders = projection == .accounting ? try projectFolders() : nil
         var sessions: [ActivitySession] = try read("SELECT payload FROM activity_sessions ORDER BY id")
         for index in sessions.indices {
             try Task.checkCancellation()
@@ -56,17 +143,25 @@ final class ActivityDatabase {
             sessions[index].title = ""
             sessions[index].warnings = []
             sessions[index].startContext = nil
-            sessions[index].goal = nil
-            sessions[index].projectPath = nil
+            if projection == .tokenHistory {
+                sessions[index].goal = nil
+                sessions[index].projectPath = nil
+            } else {
+                sessions[index].goal?.objective = ""
+            }
             sessions[index].turns = try autoreleasepool {
                 var turns: [ActivityTurn] = try read("SELECT payload FROM activity_turns WHERE session_id=? ORDER BY event_time, id", strings: [id])
                 for i in turns.indices {
-                    turns[i].artifacts = []; turns[i].skills = nil; turns[i].categories = [:]
+                    turns[i].skills = nil
+                    if projection == .tokenHistory {
+                        turns[i].artifacts = []; turns[i].categories = [:]
+                    }
                 }
                 return turns
             }
         }
-        return ActivityOverview(generatedAt: date ?? Date(), sessions: sessions, sources: sources)
+        return ActivityOverview(generatedAt: date ?? (projection == .accounting ? .distantPast : Date()),
+                                sessions: sessions, sources: sources, repositories: repositories, projectFolders: folders)
     }
 
     init(url: URL) throws {
@@ -97,6 +192,7 @@ final class ActivityDatabase {
             try exec("CREATE TABLE IF NOT EXISTS activity_goal_focus (session_id TEXT PRIMARY KEY, goal_id TEXT NOT NULL)")
             try exec("CREATE TABLE IF NOT EXISTS activity_journal (id TEXT PRIMARY KEY, day TEXT NOT NULL, revision INTEGER NOT NULL, payload BLOB NOT NULL, UNIQUE(day,revision))")
             try exec("CREATE TABLE IF NOT EXISTS activity_report_evidence (id TEXT PRIMARY KEY REFERENCES activity_journal(id), payload BLOB NOT NULL)")
+            try installModelIndexRevisions()
             try exec("PRAGMA user_version=1")
             try exec("COMMIT")
         } catch {
@@ -107,6 +203,38 @@ final class ActivityDatabase {
     }
 
     deinit { if let db { sqlite3_close(db) } }
+
+    /// Triggers invalidate on any writer, in the same transaction as evidence.
+    /// Random revisions do not recur after restoring a database backup and
+    /// writing a different successor. A refresh of source health alone is cheap.
+    private func installModelIndexRevisions() throws {
+        try exec("CREATE TABLE IF NOT EXISTS activity_model_epoch (id INTEGER PRIMARY KEY CHECK(id=1), generation TEXT NOT NULL)")
+        try exec("INSERT OR IGNORE INTO activity_model_epoch VALUES (1,lower(hex(randomblob(16))))")
+        try exec("CREATE TABLE IF NOT EXISTS activity_model_revisions (provider TEXT PRIMARY KEY NOT NULL, revision TEXT NOT NULL)")
+        for (table, prefix) in [("activity_sessions", "session"), ("activity_turns", "turn")] {
+            for (op, values) in [("INSERT", ["NEW"]), ("UPDATE", ["OLD", "NEW"]), ("DELETE", ["OLD"])] {
+                let invalidations = values.map { ref -> String in
+                    let source = prefix == "session" ? "\(ref).payload" : "(SELECT payload FROM activity_sessions WHERE id=\(ref).session_id)"
+                    let provider = "json_extract(CAST(\(source) AS TEXT),'$.provider')"
+                    return """
+                    INSERT INTO activity_model_revisions(provider, revision)
+                    SELECT \(provider), lower(hex(randomblob(16))) WHERE \(provider) IS NOT NULL
+                    ON CONFLICT(provider) DO UPDATE SET revision=excluded.revision;
+                    """
+                }.joined(separator: "\n")
+                try exec("""
+                    CREATE TRIGGER IF NOT EXISTS activity_models_\(prefix)_\(op.lowercased())
+                    AFTER \(op) ON \(table) BEGIN \(invalidations) END
+                    """)
+            }
+        }
+    }
+
+    /// Bound the cold-start Antigravity fallback independently of the shared
+    /// 250-session display window. Only archived metadata, never turns.
+    func antigravitySummarySeeds() throws -> [ActivitySession] {
+        try read("SELECT payload FROM activity_sessions WHERE id >= 'antigravity:' AND id < 'antigravity;' ORDER BY updated DESC,id LIMIT 512")
+    }
 
     func merge(_ collections: [ActivityCollection], now: Date) throws {
         try exec("BEGIN IMMEDIATE")
@@ -132,8 +260,20 @@ final class ActivityDatabase {
                     // Never replay it over newer metadata, goal state, or turns
                     // (including turns that a complete newer snapshot removed).
                     if try isOlder(session.observedAt, than: stored.first?.observedAt) { continue }
-                    let incomingTurns = try reconcilePendingClaudeSubmissions(session)
-                    let previousTurns: [ActivityTurn] = session.historyComplete ? try read("SELECT payload FROM activity_turns WHERE session_id=?", strings: [session.id]) : []
+                    // A whole validated Antigravity export replaces one
+                    // projection, not the claim that a native history is
+                    // complete. Don't combine counters or response IDs across
+                    // rewrites. A shorter export does not justify removing
+                    // previously observed evidence.
+                    let transcript = session.provider == .antigravity && session.source == AntigravityTranscript.source
+                    let previousTranscript = stored.first.map { AntigravityTranscript.isTranscriptSource($0.source) } == true
+                    let shorterExport = transcript && previousTranscript && (
+                        (stored.first?.antigravityLastTranscriptStep ?? 0) > (session.antigravityLastTranscriptStep ?? 0) ||
+                        (stored.first?.antigravityFirstTranscriptStep ?? 0) < (session.antigravityFirstTranscriptStep ?? 0)
+                    )
+                    let complete = session.historyComplete || (transcript && !shorterExport)
+                    let incomingTurns = shorterExport ? [] : try reconcilePendingClaudeSubmissions(session)
+                    let previousTurns: [ActivityTurn] = complete ? try read("SELECT payload FROM activity_turns WHERE session_id=?", strings: [session.id]) : []
                     let previousByID = Dictionary(previousTurns.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
                     // Also tracks repeated IDs in one incoming snapshot, matching
                     // the old sequential merge without querying each stored row.
@@ -143,31 +283,42 @@ final class ActivityDatabase {
                     if metadata.provider == .codex, metadata.codexBackend == nil {
                         metadata.codexBackend = stored.first?.codexBackend
                     }
-                    if session.provider == .antigravity, session.source == "antigravity-summary-index/1",
-                       let prior = stored.first, prior.source == "antigravity-transcript/1" {
+                    if session.provider == .antigravity, session.source == "antigravity-summary-index/1" || shorterExport,
+                       let prior = stored.first, AntigravityTranscript.isTranscriptSource(prior.source) {
                         metadata.createdAt = prior.createdAt
+                        metadata.updatedAt = max(prior.updatedAt, metadata.updatedAt)
                         metadata.models = prior.models
                         metadata.efforts = prior.efforts
                         metadata.antigravityCounters = prior.antigravityCounters
+                        metadata.antigravityDiagnostics = prior.antigravityDiagnostics
+                        metadata.antigravityFirstTranscriptStep = prior.antigravityFirstTranscriptStep
+                        metadata.antigravityLastTranscriptStep = prior.antigravityLastTranscriptStep
                         metadata.source = prior.source
-                        metadata.warnings = ["Previous transcript observations retained; newer detail was unavailable."]
+                        if collection.unchangedAntigravityTranscripts.contains(session.id) {
+                            metadata.warnings = prior.warnings
+                        } else {
+                            let reason = shorterExport ? "The newer export has a shorter observed range." : "Newer transcript detail was unavailable."
+                            metadata.warnings = ["Previous transcript observations retained. " + reason]
+                        }
                     }
+                    // A pass that read only part of a thread may not carry its repository.
+                    if metadata.repositoryOrigin == nil { metadata.repositoryOrigin = stored.first?.repositoryOrigin }
                     // A moving transcript window can miss the session's start.
                     if let prior = stored.first?.startContext {
                         metadata.startContext = session.startContext.map { prior.merging($0) } ?? prior
                     }
-                    try write("INSERT INTO activity_sessions(id,updated,payload) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET updated=excluded.updated,payload=excluded.payload WHERE activity_sessions.updated IS NOT excluded.updated OR activity_sessions.payload IS NOT excluded.payload", strings: [session.id], numbers: [session.updatedAt.timeIntervalSince1970], data: encoder.encode(metadata))
+                    try write("INSERT INTO activity_sessions(id,updated,payload) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET updated=excluded.updated,payload=excluded.payload WHERE activity_sessions.updated IS NOT excluded.updated OR activity_sessions.payload IS NOT excluded.payload", strings: [session.id], numbers: [metadata.updatedAt.timeIntervalSince1970], data: encoder.encode(metadata))
                     // A complete provider snapshot supersedes removed turns;
                     // bounded tails merge without losing previously collected history.
                     for turn in incomingTurns {
                         let prior: ActivityTurn?
-                        if session.historyComplete {
+                        if complete {
                             prior = mergedByID[turn.id]
                         } else {
                             let previous: [ActivityTurn] = try read("SELECT payload FROM activity_turns WHERE session_id=? AND id=?", strings: [session.id, turn.id])
                             prior = previous.first
                         }
-                        var reconciled = prior?.merging(turn) ?? turn
+                        var reconciled = transcript ? turn : (prior?.merging(turn) ?? turn)
                         if isPartialClaudeTranscript(session), let prior {
                             // A moving tail can start after the submission for
                             // an otherwise identical response. Its zero means
@@ -188,9 +339,9 @@ final class ActivityDatabase {
                         } else {
                             try write("INSERT INTO activity_turns(session_id,id,event_time,payload) VALUES(?,?,?,?) ON CONFLICT(session_id,id) DO UPDATE SET event_time=excluded.event_time,payload=excluded.payload WHERE activity_turns.event_time IS NOT excluded.event_time OR activity_turns.payload IS NOT excluded.payload", strings: [session.id, turn.id], numbers: [time], data: encoder.encode(reconciled))
                         }
-                        if session.historyComplete { mergedByID[turn.id] = reconciled }
+                        if complete { mergedByID[turn.id] = reconciled }
                     }
-                    if session.historyComplete {
+                    if complete {
                         let retainedIDs = Set(incomingTurns.map(\.id))
                         for id in previousByID.keys where !retainedIDs.contains(id) {
                             try write("DELETE FROM activity_turns WHERE session_id=? AND id=?", strings: [session.id, id])
@@ -306,7 +457,41 @@ final class ActivityDatabase {
         // Optional sidecar corruption/schema drift cannot hide native work.
         // Keep the stored bytes intact; the observer will fail soft on writes.
         let connection: ActivityConnectionHistory? = try? metadata("connection-history")
-        return ActivityOverview(generatedAt: date ?? .distantPast, sessions: sessions, sources: sources, accountUsage: account, repositories: repos ?? [], pinnedSessionID: pinned, connectionHistory: connection)
+        return ActivityOverview(generatedAt: date ?? .distantPast, sessions: sessions, sources: sources, accountUsage: account, repositories: repos ?? [], pinnedSessionID: pinned, connectionHistory: connection,
+                                projectFolders: try? projectFolders())
+    }
+
+    /// Every folder sessions ran in, over the whole saved history. One pass over
+    /// the session rows, grouped by the database, so the project list does not
+    /// move with the recent-sessions window. A failure here leaves the list as
+    /// the recent sessions alone would give it: it never hides native work.
+    func projectFolders() throws -> [ProjectFolderRecord] {
+        let statement = try prepare("""
+            SELECT json_extract(CAST(payload AS TEXT),'$.projectPath'), json_extract(CAST(payload AS TEXT),'$.provider'),
+                   json_extract(CAST(payload AS TEXT),'$.repositoryOrigin'), COUNT(*), MAX(updated)
+            FROM activity_sessions GROUP BY 1,2,3
+            """, strings: [])
+        defer { sqlite3_finalize(statement) }
+        func text(_ column: Int32) -> String? {
+            guard sqlite3_column_type(statement, column) != SQLITE_NULL, let value = sqlite3_column_text(statement, column) else { return nil }
+            return String(decoding: UnsafeBufferPointer(start: value, count: Int(sqlite3_column_bytes(statement, column))), as: UTF8.self)
+        }
+        var byFolder: [String?: ProjectFolderRecord] = [:]
+        while true {
+            let code = sqlite3_step(statement)
+            if code == SQLITE_DONE { break }
+            guard code == SQLITE_ROW else { throw failure() }
+            let path = text(0).flatMap { $0.isEmpty ? nil : $0 }
+            let count = Int(sqlite3_column_int64(statement, 3))
+            let updated = Date(timeIntervalSince1970: sqlite3_column_double(statement, 4))
+            var record = byFolder[path] ?? ProjectFolderRecord(path: path, sessions: 0, lastUpdatedAt: updated)
+            record.sessions += count
+            record.lastUpdatedAt = max(record.lastUpdatedAt, updated)
+            if let provider = text(1) { record.providers[provider, default: 0] += count }
+            if let origin = text(2) { record.origins[origin, default: 0] += count }
+            byFolder[path] = record
+        }
+        return byFolder.values.sorted { ($0.path ?? "") < ($1.path ?? "") }
     }
 
     func recordConnection(_ state: ActivityConnectionHistory.State, at date: Date, monitorID: String) throws {
@@ -498,7 +683,9 @@ final class ActivityDatabase {
             let code = sqlite3_step(statement)
             if code == SQLITE_DONE { return values }
             guard code == SQLITE_ROW else { throw failure() }
-            guard let bytes = sqlite3_column_blob(statement, 0) else { continue }
+            guard let bytes = sqlite3_column_blob(statement, 0) else {
+                throw BridgeError.configuration("Activity database: a saved record has an empty payload.")
+            }
             let count = Int(sqlite3_column_bytes(statement, 0))
             values.append(try decoder.decode(T.self, from: Data(bytes: bytes, count: count)))
         }

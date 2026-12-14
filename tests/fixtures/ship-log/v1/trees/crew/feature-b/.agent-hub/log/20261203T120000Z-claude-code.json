@@ -1,0 +1,22 @@
+{
+  "schema": "ship-log/1",
+  "id": "20261203T120000Z-claude-code",
+  "type": "decision",
+  "at": "2026-12-03T12:00:00Z",
+  "author": {
+    "agent": "claude-code"
+  },
+  "summary": "Ship the reader behind a flag?",
+  "status": "proposed",
+  "options": [
+    {
+      "name": "Flag"
+    },
+    {
+      "name": "No flag"
+    }
+  ],
+  "choice": "Flag",
+  "reasoning": "A flag lets us turn it off.",
+  "reversible": true
+}

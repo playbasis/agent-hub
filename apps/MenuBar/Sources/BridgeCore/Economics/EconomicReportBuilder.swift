@@ -45,15 +45,14 @@ public enum EconomicReportBuilder {
         // Scope: sessions (by provider and project folder) and repositories.
         let scope = try Self.scope(overview: overview, query: input.query, home: input.home)
         let accounting = ActivityAccounting.build(overview: overview, sessionIDs: scope.filtered ? scope.sessionIDs : nil, from: period.from, to: period.to)
-        let bySession = accounting.bySession()
+        let bySession = accounting.usageBySession()
         let shipped = ShippedCodeReport.build(.init(sessions: overview.sessions.filter { scope.sessionIDs.contains($0.id) },
                                                     repositories: scope.repositories, from: period.from, to: period.to,
-                                                    tokensBySession: bySession.compactMapValues { $0.totals.usage.tokensKnown },
-                                                    outputTokensBySession: bySession.compactMapValues { $0.totals.usage.outputKnown }, home: input.home))
+                                                    tokensBySession: bySession.compactMapValues(\.tokensKnown),
+                                                    outputTokensBySession: bySession.compactMapValues(\.outputKnown), home: input.home))
         let candidates = OutcomeCandidates.build(shipped: shipped, sessions: overview.sessions, outcomes: input.ledger.outcomes)
 
         // Outcomes the person decided, limited to the scope.
-        let linkedSessions = Dictionary(shipped.commits.map { ($0.repositoryID + ":" + $0.commit.id, Set($0.sessionIDs)) }, uniquingKeysWith: { $0.union($1) })
         func relevant(_ record: AcceptedOutcomeRecord) -> Bool {
             guard scope.filtered else { return true }
             for item in record.evidence {
@@ -62,7 +61,6 @@ public enum EconomicReportBuilder {
                 case .commit:
                     let repository = item.repositoryID ?? ""
                     if input.query.provider == nil, scope.repositories.contains(where: { $0.id == repository }) { return true }
-                    if let match = linkedSessions.first(where: { $0.key.hasPrefix(repository + ":" + item.ref) }), !match.value.isDisjoint(with: scope.sessionIDs) { return true }
                 default: continue
                 }
             }
@@ -101,7 +99,7 @@ public enum EconomicReportBuilder {
                                           landedAt: record.landedAt, withdrawnAt: record.createdAt)
         }
         let pending = candidates.filter { !$0.isDecided }
-        let acceptedCommits = OutcomeCandidates.latestDecisions(input.ledger.outcomes).filter { $0.record.decision == .accepted }.map(\.commits)
+        let acceptedCommits = OutcomeCandidates.latestDecisions(latest).filter { $0.record.decision == .accepted }.map(\.commits)
         let commitsInAccepted = shipped.commits.filter { commit in acceptedCommits.contains { OutcomeCandidates.holds($0, repositoryID: commit.repositoryID, commitID: commit.commit.id) } }.count
         let outcomes = EconomicReport.Outcomes(
             accepted: accepted.count, rejected: rejected.count, pendingCandidates: pending.count, commitsInPeriod: shipped.totals.commits,
@@ -114,7 +112,7 @@ public enum EconomicReportBuilder {
             },
             corrections: corrections)
 
-        let usage = Self.usage(accounting, bySession: bySession)
+        let usage = Self.usage(accounting, bySession: bySession, sessions: overview.sessions)
         let operatorSummary = Self.operatorTime(items)
         let time = EconomicReport.TimeSummary(activeSeconds: accounting.totals.activeSeconds.map { Int($0) },
                                               agentSeconds: accounting.totals.agentSeconds.map { Int($0) }, operatorTime: operatorSummary)
@@ -166,22 +164,26 @@ public enum EconomicReportBuilder {
         var parentFolderSessions: Int
     }
 
-    static func scope(overview: ActivityOverview, query: EconomicReportQuery, home: String) throws -> Scope {
+    static func scope(overview: ActivityOverview, query: EconomicReportQuery, home: String,
+                      identity: ProjectIdentity = .shared) throws -> Scope {
         let byProvider = overview.sessions.filter { query.provider == nil || $0.provider == query.provider }
         guard let project = query.project else {
             return Scope(sessionIDs: Set(byProvider.map(\.id)), repositories: overview.repositories, filtered: query.provider != nil, parentFolderSessions: 0)
         }
         let target = ShippedCodeReport.resolved(project)
+        // A saved Git inventory can predate a worktree or a profile alias.
+        // Match the Hub's canonical project, never a directory name alone.
+        let projectID = identity.canonical(target)
         func roots(_ repository: ActivityRepository) -> [String] { ([repository.root] + repository.worktrees.map(\.path)).map(ShippedCodeReport.resolved) }
         let repositories = overview.repositories.filter { repository in
-            roots(repository).contains { $0 == target || target.hasPrefix($0 + "/") || $0.hasPrefix(target + "/") }
+            roots(repository).contains { $0 == target || target.hasPrefix($0 + "/") || $0.hasPrefix(target + "/") || identity.canonical($0) == projectID }
         }
         let scopeRoots = repositories.isEmpty ? [target] : repositories.flatMap(roots)
         let allRoots = Array(Set(overview.repositories.flatMap(roots))).sorted { $0.count > $1.count }
         var ids = Set<String>(), parents = 0
         for session in byProvider {
             guard let path = session.projectPath.map(ShippedCodeReport.resolved) else { continue }
-            if scopeRoots.contains(where: { path == $0 || path.hasPrefix($0 + "/") }) || path == target || path.hasPrefix(target + "/") {
+            if identity.canonical(session.projectPath) == projectID || scopeRoots.contains(where: { path == $0 || path.hasPrefix($0 + "/") }) || path == target || path.hasPrefix(target + "/") {
                 ids.insert(session.id)
             } else if let root = ShippedCodeReport.editedRoot(session, project: path, roots: allRoots, home: home), scopeRoots.contains(root) {
                 ids.insert(session.id); parents += 1
@@ -213,7 +215,8 @@ public enum EconomicReportBuilder {
             tokensArePartial: totals.tokensArePartial, sourceCoverageIsPartial: accounting.sourceCoverageIsPartial, valid: accounting.isValid))
     }
 
-    static func usage(_ accounting: ActivityAccounting.Report, bySession: [String: ActivityAccounting.Report]) -> EconomicReport.Usage {
+    static func usage(_ accounting: ActivityAccounting.Report, bySession: [String: ActivityAccounting.UsageTotals],
+                      sessions: [ActivitySession]) -> EconomicReport.Usage {
         let totals = accounting.totals
         let composition = totals.usage.composition.flatMap { value -> EconomicReport.Composition? in
             guard let fresh = TokenQuantity(value.freshInput), let reread = TokenQuantity(value.rereadContext),
@@ -226,15 +229,18 @@ public enum EconomicReportBuilder {
         }
         // Known totals are sums of per-receipt values, so per-session
         // reports add up exactly to per-provider ones.
-        let providerOf = Dictionary(accounting.receipts.map { ($0.sessionID, $0.provider) }, uniquingKeysWith: { first, _ in first })
+        // A session with an open goal or native observation can participate
+        // without emitting any chargeable model step. Preserve that population
+        // without inventing a token measurement.
+        let providerOf = Dictionary(sessions.lazy.map { ($0.id, $0.provider) }, uniquingKeysWith: { first, _ in first })
         let participating = Set(accounting.participatingSessionIDs)
         var rows: [AgentName: (tokens: Int?, output: Int?, steps: Int, sessions: Int)] = [:]
-        for (id, report) in bySession {
+        for id in participating.union(bySession.keys) {
             guard let provider = providerOf[id] else { continue }
             var row = rows[provider] ?? (nil, nil, 0, 0)
-            if let tokens = report.totals.tokensKnown { row.tokens = (row.tokens ?? 0) + tokens }
-            if let output = report.totals.outputKnown { row.output = (row.output ?? 0) + output }
-            row.steps += report.totals.observedModelSteps
+            if let tokens = bySession[id]?.tokensKnown { row.tokens = (row.tokens ?? 0) + tokens }
+            if let output = bySession[id]?.outputKnown { row.output = (row.output ?? 0) + output }
+            row.steps += bySession[id]?.modelStepCount ?? 0
             if participating.contains(id) { row.sessions += 1 }
             rows[provider] = row
         }
@@ -273,10 +279,12 @@ public enum EconomicReportBuilder {
 
     // MARK: Effort
 
-    /// The chosen estimate is the latest by a person, else the latest by a
-    /// model, for the report's baseline and the outcome's delivery standard.
+    /// Prefer the current revision first, then the latest human estimate
+    /// before a model's. Past estimates remain visible as history only.
     static func effort(for record: AcceptedOutcomeRecord, assessments: [EffortAssessmentRecord], baseline: WorkingBaseline) -> EconomicReport.OutcomeEffort? {
-        let matching = assessments.filter { $0.outcomeID == record.outcomeID && $0.baseline == baseline && $0.deliveryStandard == record.deliveryStandard }
+        let history = assessments.filter { $0.outcomeID == record.outcomeID && $0.baseline == baseline && $0.deliveryStandard == record.deliveryStandard }
+        let current = history.filter { $0.outcomeRevisionID == record.id }
+        let matching = current.isEmpty ? history : current
         func latest(_ kind: EffortAssessmentRecord.Assessor.Kind) -> EffortAssessmentRecord? {
             matching.filter { $0.assessor.kind == kind }.max { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
         }
@@ -290,7 +298,7 @@ public enum EconomicReportBuilder {
     }
 
     static func effortTotals(_ items: [EconomicReport.OutcomeItem], assumptions: EconomicAssumptions) -> EconomicReport.Effort {
-        let estimated = items.compactMap(\.effort)
+        let estimated = items.compactMap(\.effort).filter { !$0.stale }
         var hours: EstimateRange?
         for effort in estimated { hours = hours.map { $0.adding(effort.hours) ?? $0 } ?? effort.hours }
         let days = hours.flatMap { $0.divided(by: assumptions.hoursPerDay) }?.rounded(scale: 2)
@@ -300,6 +308,48 @@ public enum EconomicReportBuilder {
 
     // MARK: Costs and economics
 
+    private struct PlanWeightKey: Hashable {
+        var provider: String
+        var from: Date?
+        var to: Date
+    }
+
+    private struct PlanWeights {
+        var total: Decimal = 0
+        var project: Decimal = 0
+        var hasProjectMeasurement = false
+        var incomplete = false
+
+        var share: ExactDecimal? {
+            guard !incomplete, total > 0, hasProjectMeasurement else { return nil }
+            return ExactDecimal(project / total)?.rounded(scale: 4)
+        }
+
+        init(receipts: [ActivityAccountingReceipt], projectSessions: Set<String>) {
+            for receipt in receipts {
+                if receipt.provider == .codex, receipt.codexBackend == .azure { continue }
+                guard receipt.includedInTotals || receipt.countIsPartial || receipt.kind == .unplacedNativeUsage else { continue }
+                if receipt.provider == .codex, receipt.codexBackend != .openai {
+                    // A Codex harness label does not prove that OpenAI supplied
+                    // the inference. Don't silently allocate unattributed usage.
+                    incomplete = true
+                    continue
+                }
+                guard receipt.includedInTotals, receipt.usage.hasAuthoritativeProvenance,
+                      let tokens = receipt.usage.total, tokens >= 0,
+                      receipt.usageIsPartial != true, !receipt.countIsPartial else {
+                    incomplete = true
+                    continue
+                }
+                total += Decimal(tokens)
+                if projectSessions.contains(receipt.sessionID) {
+                    project += Decimal(tokens)
+                    hasProjectMeasurement = true
+                }
+            }
+        }
+    }
+
     static func costs(assumptions: EconomicAssumptions, period: EconomicReport.Period, overview: ActivityOverview,
                       accounting: ActivityAccounting.Report, query: EconomicReportQuery) -> EconomicReport.Costs {
         let projectScoped = query.project != nil
@@ -307,42 +357,62 @@ public enum EconomicReportBuilder {
         let subscriptions = assumptions.subscriptions.filter { query.provider == nil || $0.provider == query.provider?.rawValue }
         guard !subscriptions.isEmpty else { return .init(state: .unknown, allocation: allocation, allocationShare: nil, tooling: [], total: nil) }
         let start = period.from ?? overview.sessions.map(\.createdAt).min() ?? period.to
-        // Token shares per provider, from the same engine over every session in the period.
-        var shares: [String: ExactDecimal] = [:]
-        var overallShare: ExactDecimal?
-        if projectScoped {
-            let everything = ActivityAccounting.build(overview: overview, from: period.from, to: period.to)
-            var scopeTotal = 0, allTotal = 0
-            for provider in Set(subscriptions.map(\.provider)) {
-                let all = everything.projected(sessionIDs: Set(everything.receipts.filter { $0.provider.rawValue == provider }.map(\.sessionID))).totals.tokensKnown ?? 0
-                let mine = accounting.projected(sessionIDs: Set(accounting.receipts.filter { $0.provider.rawValue == provider }.map(\.sessionID))).totals.tokensKnown ?? 0
-                scopeTotal += mine; allTotal += all
-                if all > 0 { shares[provider] = ExactDecimal(Decimal(mine) / Decimal(all))?.rounded(scale: 4) }
-            }
-            overallShare = allTotal > 0 ? ExactDecimal(Decimal(scopeTotal) / Decimal(allTotal))?.rounded(scale: 4) : nil
-        }
+        // Use the same canonical reducer and receipt ownership as the report.
+        // Apply the project filter *after* ownership, using a plan's active
+        // interval for both numerator and denominator.
+        let scopeIDs = Set(accounting.scope.sessionIDs)
+        var weights: [PlanWeightKey: PlanWeights] = [:]
+        var incomplete = false
         var tooling: [EconomicReport.ToolingCost] = []
         for subscription in subscriptions.sorted(by: { $0.id < $1.id }) {
             let from = max(start, subscription.from ?? start), to = min(period.to, subscription.to ?? period.to)
-            let seconds = max(0, Int(to.timeIntervalSince(from)))
+            guard from < to else { continue }
+            let seconds = Int(to.timeIntervalSince(from))
             var amount = Decimal(seconds) / Decimal(secondsPerMonth) * subscription.monthly.amount.decimal
             let days = ExactDecimal(Decimal(seconds) / 86_400)?.rounded(scale: 1).description ?? "0"
             var calculation = "\(subscription.monthly.amount) \(subscription.monthly.currency) a month × \(days) of 30.44 days"
             if projectScoped {
-                guard let share = shares[subscription.provider] else { continue }
+                let activeFrom = subscription.from.map { max(period.from ?? $0, $0) } ?? period.from
+                let key = PlanWeightKey(provider: subscription.provider, from: activeFrom, to: to)
+                if weights[key] == nil {
+                    // Antigravity and Gemini API don't have a supported
+                    // subscription allocation basis in saved native tokens.
+                    guard let provider = AgentName(rawValue: key.provider), provider == .codex || provider == .claude else {
+                        incomplete = true
+                        continue
+                    }
+                    let history = overview.sessions.filter { $0.provider == provider }
+                    let observations = ActivityModelAccounting.inspect(sessions: history, from: key.from, to: key.to)
+                    weights[key] = PlanWeights(receipts: observations.receipts, projectSessions: scopeIDs)
+                }
+                guard let share = weights[key]?.share else { incomplete = true; continue }
                 amount *= share.decimal
-                calculation += " × \(percent(share)) of \(subscription.provider) tokens"
+                calculation += " × \(percent(share)) of "
+                    + (subscription.provider == "codex" ? "recorded OpenAI-backed Codex tokens" : "claude tokens")
             }
-            guard let value = ExactDecimal(amount)?.rounded(scale: 2) else { continue }
+            guard let value = ExactDecimal(amount)?.rounded(scale: 2) else { incomplete = true; continue }
             tooling.append(.init(subscriptionID: subscription.id, provider: subscription.provider, label: subscription.label,
                                  amount: MoneyAmount(amount: value, currency: subscription.monthly.currency), calculation: calculation))
+        }
+        // In an incomplete report, show individual known allocations without
+        // representing their subtotal as the project's total bill.
+        guard !incomplete, !tooling.isEmpty else {
+            return .init(state: .unknown, allocation: allocation, allocationShare: nil, tooling: tooling, total: nil)
+        }
+        var overallShare: ExactDecimal?
+        if weights.keys.allSatisfy({ $0.from == period.from && $0.to == period.to }) {
+            let total = weights.values.reduce(Decimal.zero) { $0 + $1.total }
+            let mine = weights.values.reduce(Decimal.zero) { $0 + $1.project }
+            if total > 0 { overallShare = ExactDecimal(mine / total)?.rounded(scale: 4) }
         }
         let currencies = Set(tooling.map(\.amount.currency))
         guard currencies.count <= 1 else {
             return .init(state: .mixedCurrencies, allocation: allocation, allocationShare: overallShare, tooling: tooling, total: nil)
         }
-        let currency = currencies.first ?? subscriptions[0].monthly.currency
-        let total = tooling.reduce(ExactDecimal.zero) { $0.adding($1.amount.amount) ?? $0 }.rounded(scale: 2)
+        let currency = tooling[0].amount.currency
+        guard let total = ExactDecimal(tooling.reduce(Decimal.zero, { $0 + $1.amount.amount.decimal }))?.rounded(scale: 2) else {
+            return .init(state: .unknown, allocation: allocation, allocationShare: overallShare, tooling: tooling, total: nil)
+        }
         return .init(state: .known, allocation: allocation, allocationShare: overallShare, tooling: tooling, total: MoneyAmount(amount: total, currency: currency))
     }
 
@@ -428,19 +498,26 @@ public enum EconomicReportBuilder {
         }
         if shipped.totals.unavailableRepositories > 0 { add("repositories_unavailable", "\(shipped.totals.unavailableRepositories) repositories with agent work couldn't be read.") }
         if outcomes.pendingCandidates > 0 { add("pending_candidates", "\(outcomes.pendingCandidates) suggested outcomes are waiting for a decision; only accepted work counts.") }
-        if effort.unestimatedOutcomes > 0 { add("unestimated_outcomes", "\(effort.unestimatedOutcomes) of \(outcomes.accepted) accepted outcomes have no effort estimate for this baseline.") }
+        if effort.unestimatedOutcomes > 0 { add("unestimated_outcomes", "\(effort.unestimatedOutcomes) of \(outcomes.accepted) accepted outcomes have no current effort estimate for this baseline.") }
         let disagreements = outcomes.items.filter { $0.effort?.disagreement == true }.count
         if disagreements > 0 { add("assessment_disagreement", "Estimates disagree by more than half for \(disagreements) outcomes; the person's estimate is used when there is one.") }
         let reverted = outcomes.items.filter { $0.revertedCommits > 0 }.count
         if reverted > 0 { add("reverted_evidence", "\(reverted) accepted \(reverted == 1 ? "outcome includes" : "outcomes include") commits that were later reverted; revise or withdraw \(reverted == 1 ? "it" : "them") if the work didn't stick.") }
         let stale = outcomes.items.filter { $0.effort?.stale == true }.count
-        if stale > 0 { add("stale_assessments", "\(stale) estimates were made before their outcome was last revised.") }
+        if stale > 0 { add("stale_assessments", "\(stale) estimates refer to earlier revisions and are excluded from current totals.") }
         if outcomes.accepted > 0, economics.missing.contains("operator_time") { add("operator_time_unknown", "Hands-on time isn't recorded for every accepted outcome, so net benefit and leverage stay unknown.") }
-        if costs.state == .unknown { add("tooling_cost_unknown", "No subscriptions are set, so tooling cost is unknown. Add them with bridge economics assumptions --subscription.") }
+        if costs.state == .unknown {
+            add("tooling_cost_unknown", "A plan may be unset or inactive, or its eligible saved usage may be incomplete. No combined tooling cost is reported.")
+        }
+        if costs.allocation == .tokenShare {
+            add("token_share_estimate", "Project plan costs are estimates by eligible saved token share, not measured subscription charges. OpenAI-backed Codex activity is a proxy, not proof it used a subscription.")
+        }
         if costs.state == .mixedCurrencies { add("mixed_currencies", "Subscriptions use different currencies; costs aren't added together.") }
         if scope.parentFolderSessions > 0 { add("parent_folder_sessions", "\(scope.parentFolderSessions) sessions started in a parent folder are counted whole, though they may also have worked elsewhere.") }
         if assumptions.baseline == .contemporary { add("contemporary_baseline", "Uplift from 2025–2026 assistants is uncertain and can be negative, so these estimates use a wide range.") }
-        if query.provider != nil { add("provider_filter", "Only \(query.provider!.rawValue) usage and subscriptions are counted; outcomes are those its sessions worked on.") }
+        if query.provider != nil {
+            add("provider_filter", "Only \(query.provider!.rawValue) usage and subscriptions are counted. Outcomes require a saved session link; overlapping work does not establish one. Review legacy candidate links before comparing providers.")
+        }
         add("wage_equivalent", "Wage equivalents are what comparable hours would cost at the chosen rate: not revenue, market value or cash saved.")
         return notes
     }

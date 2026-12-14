@@ -68,6 +68,8 @@ struct SettingsView: View {
                     providerFields(name: "Codex", model: $model.codexModel, placeholder: "gpt-5.6-sol", effort: $model.codexReasoningEffort)
                     Divider()
                     providerFields(name: "Grok", model: $model.grokModel, placeholder: MetaConfiguration.grokModel, effort: $model.grokReasoningEffort)
+                    Divider()
+                    GeminiTeamModelSettings(accounts: model.accounts)
                     note("Verification records both the model you asked for and the model the provider says answered.")
                 }
                 card("Verification & token limits", symbol: "gauge.with.dots.needle.50percent") {

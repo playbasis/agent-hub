@@ -94,6 +94,7 @@ public struct TokenHistory: Equatable, Sendable {
     public var modelTotals: [ModelTotal]
     public var unclassifiedTokens: Int
     public var hasAntigravityWithoutTotals: Bool
+    public var antigravityReportedUsage: AntigravityReportedUsage? = nil
     public var total: Int
     /// Of `total`, what came from an imported file rather than recorded here.
     public var importedTokens: Int
@@ -132,9 +133,11 @@ public struct TokenHistory: Equatable, Sendable {
                 return !receipt.usage.hasAuthoritativeProvenance || receipt.usage.total == nil || (receipt.usage.total ?? 0) < 0
             }
         )
-        return build(series: dated.series, datedModels: dated.models, sourcesPartial: report.sourceCoverageIsPartial,
+        var history = build(series: dated.series, datedModels: dated.models, sourcesPartial: report.sourceCoverageIsPartial,
                      now: clock, timeZone: timeZone, imported: imported,
                      antigravityWithoutTotals: antigravityWithoutTotals)
+        history?.antigravityReportedUsage = AntigravityReportedUsage.summarize(report: report, sessions: overview.sessions).first
+        return history
     }
 
     private struct DayProvider: Hashable {

@@ -337,7 +337,7 @@ struct AgentAvatar: View {
         } else {
         switch name.lowercased() {
         case "you": Image(systemName: "person.fill").font(.system(size: size * 0.42, weight: .semibold)).foregroundStyle(.white)
-        case "antigravity": Image(systemName: "sparkle").font(.system(size: size * 0.54, weight: .semibold)).foregroundStyle(tint)
+        case "antigravity": Image(systemName: "arrow.up.right.circle.fill").font(.system(size: size * 0.60, weight: .semibold)).foregroundStyle(tint)
         case "room", "team", "lead": Image(systemName: "sparkles").font(.system(size: size * 0.42, weight: .semibold)).foregroundStyle(.white)
         default:
             Text(String(name.prefix(1)).uppercased())

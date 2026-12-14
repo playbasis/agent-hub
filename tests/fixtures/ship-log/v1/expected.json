@@ -1,0 +1,349 @@
+{
+  "about": "Expected results for the ship-log/1 fixtures. Written by hand from docs/SHIP-LOG.md; every implementation must reproduce them.",
+  "valid": {
+    "20261201T091500Z-claude-code.json": {
+      "id": "20261201T091500Z-claude-code",
+      "warnings": [],
+      "type": "end-of-watch",
+      "agent": "claude-code",
+      "at": "2026-12-01T09:15:00Z",
+      "summaryScalars": 73,
+      "done": 2,
+      "verified": 2,
+      "half_done": 1,
+      "next": 2,
+      "unsure": 1,
+      "learned": 1,
+      "state": {
+        "revision": "399ae7d",
+        "branch": "work/team-room",
+        "uncommitted": 0
+      }
+    },
+    "20261201T093000Z-codex.json": {
+      "id": "20261201T093000Z-codex",
+      "warnings": [],
+      "type": "decision",
+      "agent": "codex",
+      "at": "2026-12-01T09:30:00Z",
+      "summaryScalars": 46,
+      "status": "made",
+      "decidedBy": "agent",
+      "choice": "One file per day",
+      "reversible": true,
+      "options": 3,
+      "resolves": null,
+      "supersedes": null
+    },
+    "20261202T101010Z-claude-code.json": {
+      "id": "20261202T101010Z-claude-code",
+      "warnings": [],
+      "type": "decision",
+      "agent": "claude-code",
+      "at": "2026-12-02T10:10:10Z",
+      "summaryScalars": 45,
+      "status": "proposed",
+      "decidedBy": null,
+      "choice": "Stable URN now",
+      "reversible": false,
+      "options": 2,
+      "resolves": null,
+      "supersedes": null
+    },
+    "20261202T150000Z-human.json": {
+      "id": "20261202T150000Z-human",
+      "warnings": [],
+      "type": "decision",
+      "agent": "human",
+      "at": "2026-12-02T15:00:00Z",
+      "summaryScalars": 48,
+      "status": "made",
+      "decidedBy": "captain",
+      "choice": "Stable URN now",
+      "reversible": false,
+      "options": 2,
+      "resolves": "20261202T101010Z-claude-code",
+      "supersedes": null
+    },
+    "20261203T090000Z-claude-code-2.json": {
+      "id": "20261203T090000Z-claude-code-2",
+      "warnings": [],
+      "type": "decision",
+      "agent": "claude-code",
+      "at": "2026-12-03T09:00:00Z",
+      "summaryScalars": 47,
+      "status": "made",
+      "decidedBy": "agent",
+      "choice": "One file per entry",
+      "reversible": true,
+      "options": 2,
+      "resolves": null,
+      "supersedes": "20261201T093000Z-codex"
+    },
+    "20261203T100000Z-codex.json": {
+      "id": "20261203T100000Z-codex",
+      "warnings": [],
+      "type": "end-of-watch",
+      "agent": "codex",
+      "at": "2026-12-03T10:00:00Z",
+      "summaryScalars": 21,
+      "done": 0,
+      "verified": 0,
+      "half_done": 0,
+      "next": 0,
+      "unsure": 0,
+      "learned": 0,
+      "state": null
+    },
+    "20261203T110000Z-codex.json": {
+      "id": "20261203T110000Z-codex",
+      "warnings": [],
+      "type": "end-of-watch",
+      "agent": "codex",
+      "at": "2026-12-03T11:00:00Z",
+      "summaryScalars": 280,
+      "done": 0,
+      "verified": 0,
+      "half_done": 0,
+      "next": 0,
+      "unsure": 0,
+      "learned": 0,
+      "state": null
+    }
+  },
+  "tolerated": {
+    "20261203T120000Z-codex.json": {
+      "id": "20261203T120000Z-codex",
+      "warnings": [
+        {
+          "code": "unknown-property",
+          "detail": "$.author.tool_version"
+        },
+        {
+          "code": "unknown-property",
+          "detail": "$.confidence"
+        },
+        {
+          "code": "unknown-property",
+          "detail": "$.verified[0].exit_code"
+        }
+      ],
+      "type": "end-of-watch",
+      "agent": "codex",
+      "at": "2026-12-03T12:00:00Z",
+      "summaryScalars": 17,
+      "done": 0,
+      "verified": 1,
+      "half_done": 0,
+      "next": 0,
+      "unsure": 0,
+      "learned": 0,
+      "state": null
+    }
+  },
+  "invalid": {
+    "not-json": "not-json",
+    "empty": "not-json",
+    "invalid-utf8": "not-json",
+    "duplicate-key": "not-json",
+    "not-an-object": "schema",
+    "missing-required": "schema",
+    "unknown-type": "schema",
+    "wrong-schema-version": "schema",
+    "summary-too-long": "schema",
+    "blank-summary": "schema",
+    "summary-not-a-string": "schema",
+    "id-not-an-id": "schema",
+    "at-with-offset": "schema",
+    "at-with-fraction": "schema",
+    "uncommitted-fraction": "schema",
+    "uncommitted-negative": "schema",
+    "revision-not-hex": "schema",
+    "verified-without-how": "schema",
+    "too-many-notes": "schema",
+    "agent-not-a-slug": "schema",
+    "one-option": "schema",
+    "too-many-options": "schema",
+    "made-without-decider": "schema",
+    "decided-by-unknown": "schema",
+    "reversible-not-boolean": "schema",
+    "resolves-not-an-id": "schema",
+    "time-not-real": "time-invalid",
+    "hour-out-of-range": "time-invalid",
+    "id-differs-from-file": "id-mismatch",
+    "id-time-differs": "id-time-mismatch",
+    "id-agent-differs": "id-agent-mismatch",
+    "id-agent-prefix-only": "id-agent-mismatch",
+    "choice-not-an-option": "choice-not-an-option",
+    "choice-wrong-case": "choice-not-an-option",
+    "duplicate-option": "duplicate-option",
+    "proposal-with-decider": "proposal-fields",
+    "proposal-with-resolves": "proposal-fields",
+    "proposal-with-supersedes": "proposal-fields",
+    "ruling-by-agent": "ruling-not-captain",
+    "resolves-itself": "reference-not-earlier",
+    "resolves-a-later-entry": "reference-not-earlier",
+    "supersedes-a-later-entry": "reference-not-earlier"
+  },
+  "trees": {
+    "crew": {
+      "worktrees": [
+        "main",
+        "feature-a",
+        "feature-b",
+        "feature-c"
+      ],
+      "entries": [
+        {
+          "id": "20261130T120000Z-codex",
+          "type": "decision",
+          "agent": "codex",
+          "worktrees": [
+            "main"
+          ]
+        },
+        {
+          "id": "20261201T091500Z-claude-code",
+          "type": "end-of-watch",
+          "agent": "claude-code",
+          "worktrees": [
+            "main",
+            "feature-a"
+          ]
+        },
+        {
+          "id": "20261202T101010Z-claude-code",
+          "type": "decision",
+          "agent": "claude-code",
+          "worktrees": [
+            "main"
+          ]
+        },
+        {
+          "id": "20261202T150000Z-human",
+          "type": "decision",
+          "agent": "human",
+          "worktrees": [
+            "feature-a"
+          ]
+        },
+        {
+          "id": "20261203T090000Z-claude-code",
+          "type": "decision",
+          "agent": "claude-code",
+          "worktrees": [
+            "feature-a"
+          ]
+        },
+        {
+          "id": "20261203T100000Z-codex",
+          "type": "end-of-watch",
+          "agent": "codex",
+          "worktrees": [
+            "feature-a"
+          ]
+        },
+        {
+          "id": "20261203T120000Z-claude-code",
+          "type": "decision",
+          "agent": "claude-code",
+          "worktrees": [
+            "feature-b"
+          ]
+        },
+        {
+          "id": "20261204T090000Z-claude-code",
+          "type": "end-of-watch",
+          "agent": "claude-code",
+          "worktrees": [
+            "feature-b"
+          ]
+        },
+        {
+          "id": "20261204T120000Z-codex",
+          "type": "decision",
+          "agent": "codex",
+          "worktrees": [
+            "feature-b"
+          ]
+        },
+        {
+          "id": "20261204T130000Z-human",
+          "type": "decision",
+          "agent": "human",
+          "worktrees": [
+            "feature-b"
+          ]
+        },
+        {
+          "id": "20261204T140000Z-human",
+          "type": "decision",
+          "agent": "human",
+          "worktrees": [
+            "feature-b"
+          ]
+        }
+      ],
+      "findings": [
+        {
+          "code": "choice-not-an-option",
+          "worktree": "feature-b",
+          "file": "20261204T150000Z-codex.json",
+          "id": null,
+          "detail": null
+        },
+        {
+          "code": "conflict",
+          "worktree": null,
+          "file": null,
+          "id": "20261201T093000Z-codex",
+          "detail": "main,feature-b"
+        },
+        {
+          "code": "dangling-reference",
+          "worktree": null,
+          "file": null,
+          "id": "20261204T130000Z-human",
+          "detail": "20261203T000000Z-claude-code"
+        },
+        {
+          "code": "not-json",
+          "worktree": "feature-b",
+          "file": "broken.json",
+          "id": null,
+          "detail": null
+        },
+        {
+          "code": "reference-mismatch",
+          "worktree": null,
+          "file": null,
+          "id": "20261204T140000Z-human",
+          "detail": "20261130T120000Z-codex"
+        },
+        {
+          "code": "unknown-property",
+          "worktree": "feature-b",
+          "file": "20261204T090000Z-claude-code.json",
+          "id": "20261204T090000Z-claude-code",
+          "detail": "$.confidence"
+        }
+      ],
+      "latestWatchByAgent": {
+        "claude-code": "20261204T090000Z-claude-code",
+        "codex": "20261203T100000Z-codex"
+      },
+      "openProposals": [
+        "20261203T120000Z-claude-code"
+      ],
+      "resolvedBy": {
+        "20261202T101010Z-claude-code": "20261202T150000Z-human"
+      },
+      "supersededBy": {
+        "20261130T120000Z-codex": "20261203T090000Z-claude-code"
+      },
+      "irreversibleWithoutRuling": [
+        "20261204T120000Z-codex"
+      ]
+    }
+  }
+}

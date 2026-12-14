@@ -1,0 +1,24 @@
+{
+  "schema": "ship-log/1",
+  "id": "20261204T140000Z-human",
+  "type": "decision",
+  "at": "2026-12-04T14:00:00Z",
+  "author": {
+    "agent": "human"
+  },
+  "summary": "Rules on a decision that was already made.",
+  "status": "made",
+  "options": [
+    {
+      "name": "Yes"
+    },
+    {
+      "name": "No"
+    }
+  ],
+  "choice": "Yes",
+  "reasoning": "Fine.",
+  "reversible": true,
+  "decided_by": "captain",
+  "resolves": "20261130T120000Z-codex"
+}

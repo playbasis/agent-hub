@@ -5,6 +5,7 @@ public struct RoomMessage: Codable, Identifiable, Sendable, Equatable {
     public var author: String
     public var text: String
     public var model: String?
+    public var requestedModel: String?
     public var date = Date()
     public var state = "complete"
     public var workID: UUID?
@@ -42,8 +43,11 @@ public struct RoomCommand: Codable, Sendable {
 
 public struct RoomReply: Sendable {
     public var text: String
-    public var model: String
-    public init(text: String, model: String) { self.text = text; self.model = model }
+    public var model: String?
+    public var requestedModel: String?
+    public init(text: String, model: String?, requestedModel: String? = nil) {
+        self.text = text; self.model = model; self.requestedModel = requestedModel
+    }
 }
 
 public protocol RoomProvider: Sendable {
@@ -209,7 +213,7 @@ public actor TeamRoomService {
         history.append(RoomMessage(author: "Team request", text: "Answer this teammate's question directly, using the shared user goal and contract. This is a separate consultation, not a claim that a running peer was interrupted. Supply missing context or identify exact evidence needed; do not edit.\nProject: \(room.projectPath ?? "none")\nContract: \(room.plan?.contract ?? "")\nQuestion: \(note.text)"))
         do {
             let reply = try await provider.configured(config).reply(as: note.to, messages: history, workspace: room.projectPath.map { URL(fileURLWithPath: $0) } ?? directory)
-            answer.text = reply.text; answer.model = reply.model; answer.state = "complete"
+            answer.text = reply.text; answer.model = reply.model; answer.requestedModel = reply.requestedModel; answer.state = "complete"
         } catch { answer.text = error.localizedDescription; answer.state = "failed" }
         guard var current = rooms[note.roomID], let index = current.messages.firstIndex(where: { $0.id == answer.id }) else { throw BridgeError.configuration("Room advice record is unavailable.") }
         guard current.round == note.roundID, current.work?.first(where: { $0.id == note.workID })?.state == "running" else {
@@ -259,7 +263,7 @@ public actor TeamRoomService {
         do { try save(room) } catch { recordStorageFailure(error); return }
         do {
             let reply = try await provider.configured(room.settings ?? provider.defaultSettings).reply(as: lead ? "Lead" : author, messages: history, workspace: directory)
-            pending.text = reply.text; pending.model = reply.model; pending.state = "complete"
+            pending.text = reply.text; pending.model = reply.model; pending.requestedModel = reply.requestedModel; pending.state = "complete"
         } catch {
             pending.text = error.localizedDescription; pending.state = "failed"
         }
@@ -284,7 +288,7 @@ public actor TeamRoomService {
             let plan = try await team.plan(messages: initial.messages.filter { $0.state != "thinking" }, project: initial.projectPath, discussionOnly: discussionOnly)
             try plan.validate(project: initial.projectPath, discussionOnly: discussionOnly)
             guard var room = rooms[id], room.round == round, !Task.isCancelled else { return }
-            planning.text = plan.message; planning.state = "complete"; planning.model = (room.settings ?? provider.defaultSettings).selectedLeadModel
+            planning.text = plan.message; planning.state = "complete"; planning.requestedModel = (room.settings ?? provider.defaultSettings).selectedLeadModel
             if let index = room.messages.firstIndex(where: { $0.id == planning.id }) { room.messages[index] = planning }
             room.plan = plan
             if plan.mode == .implement || plan.mode == .review {
@@ -441,15 +445,25 @@ public actor TeamRoomService {
 
 public struct LiveRoomProvider: RoomTeamProvider {
     private let configuration: BridgeConfiguration
-    private let settings: RoomSettings
+    private let configuredRoom: RoomSettings?
+    private var settings: RoomSettings { configuredRoom ?? defaultSettings }
     public init(configuration: BridgeConfiguration, settings: RoomSettings? = nil) {
         self.configuration = configuration
-        self.settings = settings ?? RoomSettings(
-            configuration: configuration,
-            geminiAvailable: CoordinatorSecretStore.resolve(environmentVariable: configuration.meta.apiKeyEnvironmentVariable, endpoint: configuration.meta.endpoint) != nil
-        )
+        self.configuredRoom = settings
     }
-    public var defaultSettings: RoomSettings { settings }
+    public var defaultSettings: RoomSettings {
+        let gemini = GeminiTeamSettings()
+        let legacy = GeminiTeamSettings.legacyModel(configuration.meta) != nil
+            && gemini.key(forTeamAccount: false, legacy: configuration.meta) != nil
+        var result = RoomSettings(configuration: configuration, geminiAvailable: legacy)
+        result.geminiUseTeamKey = !legacy
+        if let apiModel = gemini.model {
+            result.geminiModel = apiModel
+            result.leadProvider = "Claude"
+            result.geminiUseTeamKey = true
+        }
+        return result
+    }
     public func configured(_ settings: RoomSettings) -> any RoomProvider { LiveRoomProvider(configuration: configuration, settings: settings) }
 
     public func reply(as participant: String, messages: [RoomMessage], workspace: URL) async throws -> RoomReply {
@@ -513,12 +527,13 @@ public struct LiveRoomProvider: RoomTeamProvider {
     }
 
     private func gemini(_ prompt: String, system: String? = nil, json: Bool = false) async throws -> RoomReply {
-        guard configuration.meta.coordinatorIdentifier == "gemini",
-              let endpoint = GeminiInteractions.endpoint(forConfigured: configuration.meta.endpoint),
-              let key = CoordinatorSecretStore.resolve(environmentVariable: configuration.meta.apiKeyEnvironmentVariable, endpoint: configuration.meta.endpoint) else {
-            throw BridgeError.configuration("Gemini is not configured. Select Gemini and configure its key in Bridge settings.")
+        let gemini = GeminiTeamSettings()
+        guard let model = GeminiTeamSettings.modelID(settings.geminiModel),
+              let endpoint = GeminiInteractions.endpoint(forConfigured: MetaConfiguration.geminiEndpoint),
+              let key = gemini.key(forTeamAccount: settings.geminiUseTeamKey == true, legacy: configuration.meta) else {
+            throw BridgeError.configuration("Choose a Gemini API model and account in Team Chat settings. Add the dedicated key in Accounts if needed.")
         }
-        var request = GeminiInteractions.Request(model: settings.geminiModel, input: prompt, systemInstruction: system, maxOutputTokens: json ? 8192 : 2048, json: json)
+        var request = GeminiInteractions.Request(model: model, input: prompt, systemInstruction: system, maxOutputTokens: json ? 8192 : 2048, json: json)
         if json {
             let taskSchema: [String: Any] = [
                 "type": "object", "additionalProperties": false,
@@ -536,9 +551,10 @@ public struct LiveRoomProvider: RoomTeamProvider {
         do {
             reply = try await GeminiInteractions.send(request, endpoint: endpoint, key: key, timeout: 45)
         } catch {
-            throw BridgeError.processFailed("\(error.localizedDescription) Check the configured model, key and quota.")
+            if let providerError = error as? BridgeError { throw providerError }
+            throw BridgeError.processFailed("Gemini did not reply. The request outcome is unknown; no automatic retry was made.")
         }
-        return RoomReply(text: reply.text, model: reply.model ?? settings.geminiModel)
+        return RoomReply(text: reply.text, model: reply.model.flatMap(GeminiTeamSettings.modelID), requestedModel: model)
     }
 
     public func plan(messages: [RoomMessage], project: String?, discussionOnly: Bool) async throws -> RoomPlan {

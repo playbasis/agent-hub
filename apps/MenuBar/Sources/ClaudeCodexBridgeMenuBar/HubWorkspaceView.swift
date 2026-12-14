@@ -103,8 +103,14 @@ struct ActivityReportsView: View {
               snapshotRevision: model.activityRevision, projectGrouping: ProjectIdentity.shared.revision + groupingTick,
               targetSessionID: target)
     }
+    // AppKit may order out a non-key preview before capture. Keep only
+    // isolated fixture renders mounted; do not start live observation.
+    private static let rendersFixture = OverviewEvidencePreview.isIsolatedSnapshot(ProcessInfo.processInfo.environment)
+        && ProcessInfo.processInfo.environment["BRIDGE_REPORTS_PREVIEW"] == "1"
+    private var rendersPage: Bool { navigation.isWindowVisible || Self.rendersFixture }
+
     private var preparationKey: PreparedReportScope.Key? {
-        guard navigation.isWindowVisible, section.needsActivityCollection, section != .journal, section != .tokenHistory, section != .resume,
+        guard rendersPage, section.needsActivityCollection, section != .journal, section != .tokenHistory, section != .resume,
               incomingOverview.generatedAt != .distantPast else { return nil }
         if navigation.replaySelection != nil { return preparation.prepared?.key }
         let period = section == .today ? ReportPeriod.day : self.period
@@ -216,6 +222,8 @@ struct ActivityReportsView: View {
             // Leaving Today marks what was seen, so the next visit shows only what changed since.
             if page != .today, todayOpened { todayLastVisitRaw = Date().timeIntervalSince1970; todayOpened = false }
             if page == .today { todayOpened = true }
+            // A profile written or edited since the last look shows in the project list; a no-op when nothing changed.
+            if page == .projectOverview || page == .bridge || page == .resume { model.rebuildProjectCatalog() }
         }
         .onChange(of: project) { value in
             navigation.invalidateOutcomeInspection()
@@ -288,14 +296,14 @@ struct ActivityReportsView: View {
         // fixture; don't substitute a transparent page for that capture.
         let retainsDatedSnapshot = section == .projectOverview &&
             ProjectOverviewDatedReplay.keepsSnapshotMounted(ProcessInfo.processInfo.environment)
-        if !navigation.isWindowVisible && !retainsDatedSnapshot {
+        if !rendersPage && !retainsDatedSnapshot {
             Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if section == .projects, incomingOverview.generatedAt == .distantPast,
                   let summary = model.startupProjectSummary {
             startupProjectList(summary)
         } else if section == .resume {
             ZStack {
-                ResumeView(overview: incomingOverview, isCollecting: model.isRefreshingActivity || incomingOverview.generatedAt == .distantPast, quotas: quotaMap,
+                ResumeView(overview: incomingOverview, catalog: model.projectCatalog, isCollecting: model.isRefreshingActivity || incomingOverview.generatedAt == .distantPast, quotas: quotaMap,
                            scanCommits: { model.analyzeActivityRepositories() }, isScanningCommits: model.isAnalyzingRepositories,
                            project: $project,
                            openTurn: { location in
@@ -319,6 +327,8 @@ struct ActivityReportsView: View {
               ProjectOverviewView(project: $project, presentation: $overviewPresentation, scrollMemory: overviewScrollMemory,
                                 workstreamPreparation: workstreamPreparation,
                                 knownProjects: projects.map { (path: $0, label: projectName($0)) },
+                                // A dated replay shows only its own profile, never today's list.
+                                catalog: ProjectOverviewDatedReplay.isRequested ? .empty : model.projectCatalog,
                                 openBrief: { navigation.navigate(to: .resume) },
                                 sessions: model.projectActivity.sessions, sessionsCollectedAt: model.projectActivity.asOf, activityRevision: model.projectActivity.revision,
                                 isCurrentActivityRevision: { model.projectActivity.revision == $0 }, activitySources: model.projectActivity.sources,
@@ -348,6 +358,13 @@ struct ActivityReportsView: View {
                   })
               }
             }
+        } else if section == .bridge {
+            // The ship's log, read-only Git and the profile's files; no activity preparation.
+            ProjectBridgeView(project: $project, knownProjects: projects.map { (path: $0, label: projectName($0)) }, catalog: model.projectCatalog,
+                              sessions: model.projectActivity.sessions,
+                              refreshActivity: { model.refreshActivity() },
+                              openOverview: { navigation.navigate(to: .projectOverview) },
+                              openSessions: { navigation.navigate(to: .now) })
         } else if section == .today {
             TodayView(overview: overview, prepared: prepared, quotas: quotaMap, lastVisit: todayLastVisit,
                       isCollecting: model.isRefreshingActivity || incomingOverview.generatedAt == .distantPast,
@@ -741,7 +758,7 @@ struct ActivityReportsView: View {
                 }
             }
             destinationTabs
-            if section.showsActivityFilters && navigation.isWindowVisible && navigation.replaySelection == nil {
+            if section.showsActivityFilters && rendersPage && navigation.replaySelection == nil {
                 if focusedWorkstreamSession != nil {
                     VStack(alignment: .leading, spacing: 3) {
                         HStack {
@@ -878,7 +895,9 @@ struct ActivityReportsView: View {
                     switch section {
                     case .overview: overviewContent.acceptanceProbe("page.overview")
                     case .team:
-                        TeamRosterView(roster: readyReport.roster, now: reportNow,
+                        TeamRosterView(roster: readyReport.roster,
+                                       archiveCount: overview.projectFolders.map { $0.reduce(0) { $0 + $1.sessions } },
+                                       now: reportNow,
                                        selectedID: navigation.selectedSessionID,
                                        select: { selectActivitySession($0) },
                                        trends: readyReport.sessionTrends, trendUnit: isHourly ? "hour" : "day")
@@ -886,7 +905,12 @@ struct ActivityReportsView: View {
                     case .now: sessionsContent.acceptanceProbe("page.now")
                     case .goals: goalContent.acceptanceProbe("page.goals")
                     case .projects: projectContent.acceptanceProbe("page.projects")
-                    case .models: modelContent.acceptanceProbe("page.models")
+                    case .models:
+                        if period == .all && !isFiltered && scopeKey.targetSessionID == nil
+                            && !AcceptanceProbe.isActive && ProcessInfo.processInfo.environment["BRIDGE_UI_PREVIEW"] != "1" {
+                            HistoricalModelsView(provider: AgentName(rawValue: provider), fallback: { modelContent })
+                                .acceptanceProbe("page.models")
+                        } else { modelContent.acceptanceProbe("page.models") }
                     case .skills: skillsContent.acceptanceProbe("page.skills")
                     case .journal: journalContent.acceptanceProbe("page.journal")
                     default: EmptyView()
@@ -2331,11 +2355,15 @@ struct ActivityReportsView: View {
                               actionTitle: narrowingAction?.title, action: narrowingAction?.run)
             } else {
                 reportCard {
-                    CardHeader(title: "Share of the work", icon: "chart.bar.xaxis", subtitle: summary.totalObservedSteps > 0 ? "\(summary.totalObservedSteps.formatted()) observed model steps in \(period.phrase)" : "Step-level details aren't available in this view yet",
+                    CardHeader(title: "Share of the work", icon: "chart.bar.xaxis", subtitle: summary.totalObservedSteps > 0 ? "\(summary.totalObservedSteps.formatted()) observed model steps · \(period == .all ? "retained activity snapshot" : period.phrase)" : "Step-level details aren't available in this view yet",
                                info: "One step is one observed model response or distinct token-usage advance. A conversation turn can contain many steps. Repeated usage snapshots count once. This is not an exact count of billable API attempts. Shares use only observed steps; missing details are not zero. For Codex, turn-context settings and older steps with unknown model provenance are not per-step model evidence. Native token totals that cannot be assigned safely are shown separately, never guessed into a model or date.")
                     Text("Models are associated with observed steps. Codex associations can come from turn context or older records with unknown provenance; they do not independently confirm which model executed.")
                         .font(BridgeFont.caption).foregroundStyle(BridgeTheme.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
+                    if period == .all {
+                        Text("All dates in this snapshot, not the full saved history. Use Token History for the full saved token chart.")
+                            .font(BridgeFont.caption).foregroundStyle(BridgeTheme.textSecondary)
+                    }
                     GeometryReader { proxy in
                         let counts = known.map(\.requests) + (unknownCount > 0 ? [unknownCount] : [])
                         let widths = ModelUsageReport.segmentWidths(counts: counts, width: Double(proxy.size.width))
@@ -2371,6 +2399,9 @@ struct ActivityReportsView: View {
                         }
                     }
                     .bridgeCard(padding: 0)
+                }
+                if rows.contains(where: { $0.provider == .antigravity }) {
+                    AntigravityCountersDisclosure(report: accounting, sessions: overview.sessions)
                 }
                 // Coverage gaps as compact chips; the full sentence is on hover.
                 if unknownCount > 0 || summary.unmeasuredTurns > 0 || summary.unallocatedTurns > 0 {
