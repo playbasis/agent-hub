@@ -19,7 +19,7 @@ final class ActivityDatabase {
 
     /// An independent snapshot for full-history reports. Never initialize,
     /// migrate, change permissions, or take a writer lock on the user's file.
-    private init(readOnly url: URL) throws {
+    init(readOnly url: URL) throws {
         // Foundation can collapse /private/var to /var. Resolve the directory
         // once; the final database file itself must never be a symlink.
         guard url.isFileURL, let dir = realpath(url.deletingLastPathComponent().path, nil) else {
@@ -187,9 +187,10 @@ final class ActivityDatabase {
                                 sessions: sessions, sources: sources, repositories: repositories, projectFolders: folders)
     }
 
-    init(url: URL) throws {
+    init(url: URL, recoveryOnly: Bool = false) throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        guard sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK else {
+        let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX | (recoveryOnly ? SQLITE_OPEN_NOFOLLOW : SQLITE_OPEN_CREATE)
+        guard sqlite3_open_v2(url.path, &db, flags, nil) == SQLITE_OK else {
             let message = db.map { String(cString: sqlite3_errmsg($0)) } ?? "Cannot open activity database"
             if let db { sqlite3_close(db) }; db = nil
             throw BridgeError.configuration(message)
@@ -259,6 +260,31 @@ final class ActivityDatabase {
         try read("SELECT payload FROM activity_sessions WHERE id >= 'antigravity:' AND id < 'antigravity;' ORDER BY updated DESC,id LIMIT 512")
     }
 
+    // A single snapshot, never the 250-entry dashboard or its truncated turns.
+    func recoveryRecords() throws -> (sessions: [ActivitySession], count: Int, date: Date) {
+        try exec("BEGIN DEFERRED")
+        defer { try? exec("ROLLBACK") }
+        let total = try ids("SELECT CAST(COUNT(*) AS TEXT) FROM activity_sessions WHERE id >= 'antigravity:' AND id < 'antigravity;'")
+        let date: Date? = try metadata("last-refresh")
+        var rows = try antigravitySummarySeeds()
+        for i in rows.indices {
+            try Task.checkCancellation()
+            let id = rows[i].id
+            guard rows[i].provider == .antigravity, id == "antigravity:" + rows[i].nativeID else { throw RecoveryFailure.conflict }
+            rows[i].turns = try recoveryTurns(id)
+        }
+        return (rows, total.first.flatMap(Int.init) ?? rows.count, date ?? .distantPast)
+    }
+
+    private func recoveryTurns(_ id: String) throws -> [ActivityTurn] {
+        try read("SELECT payload FROM activity_turns WHERE session_id=? ORDER BY event_time,id", strings: [id])
+    }
+
+    func recoveryReceipts() throws -> [HistoryRecoveryReceipt] {
+        let values: [HistoryRecoveryReceipt] = try read("SELECT payload FROM activity_meta WHERE key LIKE 'history-receipt:%' ORDER BY key")
+        return values.sorted { $0.date > $1.date }
+    }
+
     func merge(_ collections: [ActivityCollection], now: Date) throws {
         try exec("BEGIN IMMEDIATE")
         do {
@@ -276,7 +302,7 @@ final class ActivityDatabase {
                     let oldUsage: ActivityAccountUsage? = try metadata("codex-account-usage")
                     if try !isOlder(usage.observedAt, than: oldUsage?.observedAt) { try setMetadata("codex-account-usage", usage) }
                 }
-                for session in collection.sessions {
+                for var session in collection.sessions {
                     let changesBeforeSession = sqlite3_total_changes64(db)
                     let stored: [ActivitySession] = try read("SELECT payload FROM activity_sessions WHERE id=?", strings: [session.id])
                     // An older CLI scan can finish after the app's newer scan.
@@ -290,6 +316,18 @@ final class ActivityDatabase {
                     // previously observed evidence.
                     let transcript = session.provider == .antigravity && session.source == AntigravityTranscript.source
                     let previousTranscript = stored.first.map { AntigravityTranscript.isTranscriptSource($0.source) } == true
+                    // A later export can omit a recovered prefix while adding a
+                    // new tail. Do not let ordinary replacement erase that prefix.
+                    if transcript, previousTranscript, var prior = stored.first,
+                       prior.historyRecoveryID != nil ||
+                       ((prior.antigravityFirstTranscriptStep ?? 0) < (session.antigravityFirstTranscriptStep ?? 0)
+                        && (session.antigravityLastTranscriptStep ?? 0) > (prior.antigravityLastTranscriptStep ?? 0)) {
+                        prior.turns = try recoveryTurns(prior.id)
+                        guard var union = try? AntigravityRecovery.join(prior, session, continuation: true) else { continue }
+                        union.observedAt = session.observedAt
+                        union.updatedAt = max(prior.updatedAt, session.updatedAt)
+                        session = union
+                    }
                     let shorterExport = transcript && previousTranscript && (
                         (stored.first?.antigravityLastTranscriptStep ?? 0) > (session.antigravityLastTranscriptStep ?? 0) ||
                         (stored.first?.antigravityFirstTranscriptStep ?? 0) < (session.antigravityFirstTranscriptStep ?? 0)
@@ -309,6 +347,7 @@ final class ActivityDatabase {
                     if session.provider == .antigravity, session.source == "antigravity-summary-index/1" || shorterExport,
                        let prior = stored.first, AntigravityTranscript.isTranscriptSource(prior.source) {
                         metadata.createdAt = prior.createdAt
+                        metadata.historyRecoveryID = prior.historyRecoveryID
                         metadata.updatedAt = max(prior.updatedAt, metadata.updatedAt)
                         metadata.models = prior.models
                         metadata.efforts = prior.efforts
@@ -713,5 +752,115 @@ final class ActivityDatabase {
             values.append(try decoder.decode(T.self, from: Data(bytes: bytes, count: count)))
         }
     }
+
+    private struct RecoveryUndo: Codable {
+        var original: Data
+        var updated: Double
+        var expectedDigest: String
+        var addedIDs: [String]
+    }
+
+    // Preserve the bytes, including sentinel dates which need not round-trip
+    // through Foundation's calendar, and fields from newer ledger versions.
+    private func recoveryOriginal(_ id: String) throws -> (Data, Double) {
+        let stmt = try prepare("SELECT payload,updated FROM activity_sessions WHERE id=?", strings: [id])
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_step(stmt) == SQLITE_ROW, let bytes = sqlite3_column_blob(stmt, 0) else { throw RecoveryFailure.stale }
+        return (Data(bytes: bytes, count: Int(sqlite3_column_bytes(stmt, 0))), sqlite3_column_double(stmt, 1))
+    }
+
+    private func checkedRecoverySession(_ id: String, matching digest: String) throws -> ActivitySession {
+        guard id.hasPrefix("antigravity:"), var row: ActivitySession = try read(
+            "SELECT payload FROM activity_sessions WHERE id=?", strings: [id]).first,
+              row.id == id, row.provider == .antigravity, row.goal == nil else { throw RecoveryFailure.stale }
+        row.turns = try recoveryTurns(id)
+        guard try AntigravityRecovery.fingerprint(row) == digest else { throw RecoveryFailure.stale }
+        return row
+    }
+
+    private func saveRecoveryMetadata(_ session: ActivitySession) throws {
+        var metadata = session
+        metadata.turns = []
+        try write("UPDATE activity_sessions SET updated=?2,payload=?3 WHERE id=?1", strings: [metadata.id],
+                  numbers: [metadata.updatedAt.timeIntervalSince1970], data: encoder.encode(metadata))
+        staleSessionIDs.insert(session.id)
+    }
+
+    private func appendRecovery(_ key: String, _ value: some Encodable) throws {
+        // Kept in the same owner-only SQLite transaction as the additions.
+        try write("INSERT INTO activity_meta(key,payload) VALUES(?,?)", strings: [key], data: encoder.encode(value))
+    }
+
+    func applyRecovery(plan: HistoryRecoveryPlan, edits: [RecoveryEdit]) throws -> HistoryRecoveryReceipt {
+        try exec("BEGIN IMMEDIATE")
+        defer { if let db, sqlite3_get_autocommit(db) == 0 { try? exec("ROLLBACK") } }
+        if let prior = try recoveryReceipts().first(where: { $0.planID == plan.id && $0.undoOf == nil }) { return prior }
+        let id = UUID().uuidString.lowercased()
+        let receipt = HistoryRecoveryReceipt(schema: "history-recovery-receipt/1", id: id, planID: plan.id, date: Date(),
+                                             undoOf: nil, changes: plan.eligible, counts: plan.additions)
+        var snapshots: [RecoveryUndo] = []
+        for edit in edits {
+            try Task.checkCancellation()
+            let old = try checkedRecoverySession(edit.before.id, matching: AntigravityRecovery.fingerprint(edit.before))
+            let (original, updated) = try recoveryOriginal(old.id)
+            var after = edit.after
+            after.historyRecoveryID = id
+            snapshots.append(.init(original: original, updated: updated, expectedDigest: try AntigravityRecovery.fingerprint(after),
+                                   addedIDs: edit.additions.map(\.id)))
+        }
+        try appendRecovery("history-backup:" + id, snapshots)
+        for (edit, snapshot) in zip(edits, snapshots) {
+            var after = edit.after
+            after.historyRecoveryID = id
+            for turn in edit.additions {
+                try Task.checkCancellation()
+                try write("INSERT INTO activity_turns(session_id,id,event_time,payload) VALUES(?,?,?,?)",
+                          strings: [after.id, turn.id], numbers: [(turn.completedAt ?? turn.startedAt ?? .distantPast).timeIntervalSince1970],
+                          data: encoder.encode(turn))
+            }
+            try saveRecoveryMetadata(after)
+            _ = try checkedRecoverySession(after.id, matching: snapshot.expectedDigest)
+        }
+        try appendRecovery("history-receipt:" + id, receipt)
+        try Task.checkCancellation()
+        try exec("COMMIT")
+        return receipt
+    }
+
+    func undoRecovery(id: String) throws -> HistoryRecoveryReceipt {
+        try exec("BEGIN IMMEDIATE")
+        defer { if let db, sqlite3_get_autocommit(db) == 0 { try? exec("ROLLBACK") } }
+        let receipts = try recoveryReceipts()
+        if let reverted = receipts.first(where: { $0.undoOf == id }) { return reverted }
+        guard let original = receipts.first(where: { $0.id == id && $0.undoOf == nil }),
+              let backups: [RecoveryUndo] = try metadata("history-backup:" + id),
+              backups.count == original.changes.count else { throw RecoveryFailure.invalid }
+        for snapshot in backups {
+            try Task.checkCancellation()
+            var prior = try decoder.decode(ActivitySession.self, from: snapshot.original)
+            var current = try checkedRecoverySession(prior.id, matching: snapshot.expectedDigest)
+            guard current.historyRecoveryID == id,
+                  let item = original.changes.first(where: { $0.id == current.id }),
+                  snapshot.addedIDs.count == item.additions.turns else { throw RecoveryFailure.conflict }
+            let remove = Set(snapshot.addedIDs)
+            current.turns.removeAll { remove.contains($0.id) }
+            prior.turns = current.turns
+            guard try AntigravityRecovery.fingerprint(prior) == item.ledgerDigest else { throw RecoveryFailure.conflict }
+            for turn in remove {
+                try write("DELETE FROM activity_turns WHERE session_id=? AND id=?", strings: [current.id, turn])
+            }
+            try write("UPDATE activity_sessions SET updated=?2,payload=?3 WHERE id=?1", strings: [prior.id],
+                      numbers: [snapshot.updated], data: snapshot.original)
+            staleSessionIDs.insert(prior.id)
+            _ = try checkedRecoverySession(prior.id, matching: item.ledgerDigest)
+        }
+        let receipt = HistoryRecoveryReceipt(schema: original.schema, id: UUID().uuidString.lowercased(),
+            planID: original.planID, date: Date(), undoOf: id, changes: original.changes, counts: original.counts)
+        try appendRecovery("history-receipt:" + receipt.id, receipt)
+        try Task.checkCancellation()
+        try exec("COMMIT")
+        return receipt
+    }
+
     private func failure() -> BridgeError { .configuration("Activity database: " + (db.map { String(cString: sqlite3_errmsg($0)) } ?? "closed")) }
 }
