@@ -4,6 +4,19 @@ import Charts
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// Swift Charts on macOS 14 can trap when a mark has no matching style.
+/// Keep the usual legend order, but never drop a plotted series. In
+/// particular, a provider can have steps without a combined token total.
+enum OverviewProviderScale {
+    static func domain(_ plotted: [String]) -> [String] {
+        let names = Set(plotted)
+        let preferred = ["Claude", "Codex", "Antigravity", "Grok"]
+        return preferred.filter(names.contains)
+            + names.subtracting(preferred).subtracting(["Unattributed"]).sorted()
+            + (names.contains("Unattributed") ? ["Unattributed"] : [])
+    }
+}
+
 /// Presentation of the already-scoped accounting/1 subtotal. This is not an
 /// independent counter and does not turn missing measurements into zero.
 struct OverviewToolCallKPI: Equatable {
@@ -1349,7 +1362,7 @@ struct ActivityReportsView: View {
     /// Requests per hour, stacked by provider. Replaces the weekday grid for
     /// the 24-hour view, where a week-shaped chart would be mostly empty.
     private func requestsByHourCard(_ data: TokenChartData) -> some View {
-        let series = ["Claude", "Codex", "Grok", "Unattributed"].filter { name in data.requests.contains { $0.series == name } }
+        let series = OverviewProviderScale.domain(data.requests.map(\.series))
         let peak = data.days.filter { $0.end.timeIntervalSince($0.windowStart) >= 3_599.999 }.max { $0.modelStepCount < $1.modelStepCount }
         let total = data.period.observedModelSteps
         let overnightShare = readyReport.overnightShare
@@ -1483,7 +1496,7 @@ struct ActivityReportsView: View {
     }
 
     private func tokensPerDayChart(_ data: TokenChartData) -> some View {
-        let series = ["Claude", "Codex", "Grok", "Unattributed"].filter { name in data.bars.contains { $0.series == name } }
+        let series = OverviewProviderScale.domain(data.bars.map(\.series))
         let scale = ChartScale(stacked: data.bars.map { ($0.day, $0.tokens) })
         let interruptions = overview.connectionHistory?.interruptions(from: data.days.first?.windowStart ?? scope.accounting.scope.to, to: data.days.last?.end ?? scope.accounting.scope.to) ?? []
         return reportCard {
