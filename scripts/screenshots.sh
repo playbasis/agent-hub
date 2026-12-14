@@ -7,7 +7,7 @@
 # session title or the installed app's data cannot end up in an image. If the
 # sandbox can't be proven to work, nothing is rendered.
 #
-# usage: scripts/screenshots.sh [name ...]     names: overview activity agents projects models goals tokens tokens-import resume resume-lower live live-quiet live-finished replay
+# usage: scripts/screenshots.sh [name ...]     names: overview activity agents projects models goals tokens tokens-import brief resume resume-lower live live-quiet live-finished replay
 set -eu
 
 unset CDPATH
@@ -91,7 +91,7 @@ if selected tokens-import; then
 fi
 
 # The Resume shot needs an invented outcome ledger (claims, evidence, a decision).
-if selected resume || selected resume-lower || selected resume-route; then
+if selected brief || selected resume || selected resume-lower || selected resume-route; then
   python3 - "$WORK/resume-ledger.jsonl" "$NOW" "$WORK/demo.json" <<'PY'
 import json, sys, datetime
 out, now, demo = sys.argv[1], int(sys.argv[2]), sys.argv[3]
@@ -123,15 +123,17 @@ PY
 fi
 
 swiftc -O "$SCRIPT_DIR/crop-screenshot.swift" -o "$WORK/crop" || fail "the crop tool did not build."
-mkdir -p "$OUT_DIR"
+mkdir -p "$OUT_DIR" "$WORK/home" "$WORK/profiles"
 
 # shot NAME SECTION SCROLL_POINTS [SIZE]   (TRACE=active|quiet|finished adds the live fixture)
 shot() {
   name=$1; section=$2; scroll=$3; size=${4:-1400x1000}
+  mkdir -p "$WORK/home/$name"
   raw="$WORK/$name.png"
   fixture="${FIXTURE:-$WORK/demo.json}"; trace=
   if [ -n "${TRACE:-}" ]; then fixture="$WORK/trace-$TRACE/overview.json"; trace="$WORK/trace-$TRACE"; fi
-  env TZ=UTC ${LEDGER:+BRIDGE_OUTCOME_LEDGER=$LEDGER} ${RESUME_PROJECT:+BRIDGE_RESUME_PROJECT=$RESUME_PROJECT} ${RESUME_DEMO:+BRIDGE_RESUME_DEMO_ANALYSIS=1} ${TRACE_WINDOW:+BRIDGE_TRACE_WINDOW=$TRACE_WINDOW} ${IMPORTFILE:+BRIDGE_TOKEN_IMPORT=$IMPORTFILE} ${CHECKLIST:+BRIDGE_CHECKLIST_OPEN=1} ${REPLAY:+BRIDGE_REPORTS_REPLAY=$REPLAY} BRIDGE_UI_PREVIEW=1 BRIDGE_GOAL_REPLAY_PREVIEW=1 BRIDGE_REFRESH_FIXTURE="$fixture" ${trace:+BRIDGE_LIVE_TRACE_FIXTURE="$trace"} \
+  env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin TZ=UTC ${LEDGER:+BRIDGE_OUTCOME_LEDGER=$LEDGER} ${RESUME_PROJECT:+BRIDGE_RESUME_PROJECT=$RESUME_PROJECT} ${RESUME_DEMO:+BRIDGE_RESUME_DEMO_ANALYSIS=1} ${TRACE_WINDOW:+BRIDGE_TRACE_WINDOW=$TRACE_WINDOW} ${IMPORTFILE:+BRIDGE_TOKEN_IMPORT=$IMPORTFILE} ${CHECKLIST:+BRIDGE_CHECKLIST_OPEN=1} ${REPLAY:+BRIDGE_REPORTS_REPLAY=$REPLAY} BRIDGE_UI_PREVIEW=1 BRIDGE_GOAL_REPLAY_PREVIEW=1 BRIDGE_REFRESH_FIXTURE="$fixture" ${trace:+BRIDGE_LIVE_TRACE_FIXTURE="$trace"} \
+    CFFIXED_USER_HOME="$WORK/home/$name" BRIDGE_PROJECT_PROFILES="$WORK/profiles" BRIDGE_NONINTERACTIVE_CAPTURE=1 \
     BRIDGE_REPORTS_PREVIEW=1 BRIDGE_REPORTS_SECTION="$section" BRIDGE_REPORTS_PERIOD="7 days" \
     BRIDGE_REPORTS_SIZE="$size" BRIDGE_REPORTS_SCROLL="$scroll" BRIDGE_REPORTS_SNAPSHOT="$raw" \
     BRIDGE_UI_SNAPSHOT_DELAY="$DELAY" \
@@ -144,19 +146,20 @@ shot() {
 
 
 printf 'Rendering from invented data in a sandbox:\n'
-selected overview && shot overview Overview 0
+selected overview && shot overview Overview 0 1400x890
 selected activity && shot activity Overview 690 1400x720
 selected agents && shot agents Team 0
 selected projects && shot projects Projects 0
 selected models && shot models Models 0
 selected goals && shot goals Goals 0
-selected resume && LEDGER="$WORK/resume-ledger.jsonl" RESUME_PROJECT=/Users/example/code/ledger-api RESUME_DEMO=1 shot resume Resume 0 1400x2000
-selected resume-lower && LEDGER="$WORK/resume-ledger.jsonl" RESUME_PROJECT=/Users/example/code/ledger-api RESUME_DEMO=1 shot resume-lower Resume 1300 1400x1100
-selected resume-route && LEDGER="$WORK/resume-ledger.jsonl" RESUME_PROJECT=/Users/example/code/ledger-api RESUME_DEMO=1 shot resume-route Resume 640 1400x1500
-selected tokens && FIXTURE="$WORK/tokens.json" shot tokens "Token History" 0 1400x1200
-selected tokens-import && FIXTURE="$WORK/tokens.json" IMPORTFILE="$WORK/token-import.json" shot tokens-import "Token History" 0 1400x1200
-selected live && TRACE=active shot live Sessions 0 1400x900
-selected live-quiet && TRACE=quiet shot live-quiet Sessions 0 1400x900
-selected live-finished && CHECKLIST=1 TRACE=finished shot live-finished Sessions 0 1400x900
-selected replay && REPLAY=goal shot replay Goals 0 1400x900
+selected brief && (LEDGER="$WORK/resume-ledger.jsonl" RESUME_PROJECT=/Users/example/code/ledger-api RESUME_DEMO=1 shot brief Resume 0 1400x940)
+selected resume && (LEDGER="$WORK/resume-ledger.jsonl" RESUME_PROJECT=/Users/example/code/ledger-api RESUME_DEMO=1 shot resume Resume 0 1400x2000)
+selected resume-lower && (LEDGER="$WORK/resume-ledger.jsonl" RESUME_PROJECT=/Users/example/code/ledger-api RESUME_DEMO=1 shot resume-lower Resume 1300 1400x1100)
+selected resume-route && (LEDGER="$WORK/resume-ledger.jsonl" RESUME_PROJECT=/Users/example/code/ledger-api RESUME_DEMO=1 shot resume-route Resume 640 1400x1500)
+selected tokens && (FIXTURE="$WORK/tokens.json" shot tokens "Token History" 0 1400x835)
+selected tokens-import && (FIXTURE="$WORK/tokens.json" IMPORTFILE="$WORK/token-import.json" shot tokens-import "Token History" 0 1400x1200)
+selected live && (TRACE=active shot live Sessions 0 1400x900)
+selected live-quiet && (TRACE=quiet shot live-quiet Sessions 0 1400x900)
+selected live-finished && (CHECKLIST=1 TRACE=finished shot live-finished Sessions 0 1400x900)
+selected replay && (REPLAY=goal shot replay Goals 0 1400x900)
 printf 'Done: %s\n' "$OUT_DIR"
