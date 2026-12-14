@@ -448,7 +448,7 @@ struct ClaudeActivityParser {
         return blocks.contains { ["text", "image", "document"].contains(string($0["type"]) ?? "") }
     }
 
-    private static func mergeUsage(_ value: [String: Any], previous: TokenUsage) -> TokenUsage {
+    static func mergeUsage(_ value: [String: Any], previous: TokenUsage) -> TokenUsage {
         var usage = previous
         usage.input = integer(value["input_tokens"]) ?? usage.input
         usage.output = integer(value["output_tokens"]) ?? usage.output

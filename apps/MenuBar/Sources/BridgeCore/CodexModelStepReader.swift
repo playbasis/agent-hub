@@ -34,6 +34,17 @@ enum CodexModelStepReader {
     }
 
     private static let cache = Store()
+
+    /// One isolated pass, with the same counter epochs, replay protection
+    /// and model provenance as live collection. Never warms the live cache.
+    struct AuditCursor {
+        private var state = State()
+        var currentTurn: String? { state.currentTurn }
+        mutating func consume(_ root: [String: Any]) { state.consume(root) }
+        func finish() -> Result {
+            state.result(size: 0, bytesRead: 0, hitBudget: false, hitDeadline: false)
+        }
+    }
     private static let maximumLineBytes = 1_024 * 1_024
     private static let maximumSteps = 50_000
     private static let maximumTurns = 2_048

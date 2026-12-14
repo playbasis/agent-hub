@@ -61,11 +61,14 @@ struct TokenHistoryView: View {
                           systemImage: "exclamationmark.triangle")
                         .foregroundStyle(BridgeTheme.warning).font(BridgeFont.secondary)
                 }
-                if let history {
+                if let history, history.days.isEmpty {
+                    Text("Tokens by model").font(BridgeFont.heading).accessibilityAddTraits(.isHeader)
+                    AntigravityTokenRows(rows: history.antigravityModels)
+                } else if let history {
                     hero(history)
                     providerCards(history)
                     modelBreakdown(history)
-                    if history.hasAntigravityWithoutTotals { antigravityNote(history.antigravityReportedUsage) }
+                    if history.hasAntigravityWithoutTotals && history.antigravityModels.isEmpty { antigravityNote(history.antigravityReportedUsage) }
                     keyFacts(history)
                     weekly(history)
                     footer(history)
@@ -394,6 +397,10 @@ struct TokenHistoryView: View {
             Text("Model counts use dated usage-event evidence. Codex turn settings, older records with unknown model provenance, and archives without matching model evidence stay unclassified.")
                 .font(BridgeFont.caption).foregroundStyle(BridgeTheme.textTertiary)
                 .fixedSize(horizontal: false, vertical: true)
+            if !history.antigravityModels.isEmpty {
+                Divider().padding(.vertical, 4)
+                AntigravityTokenRows(rows: history.antigravityModels)
+            }
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)

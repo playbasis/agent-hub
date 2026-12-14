@@ -17,6 +17,7 @@ public struct AntigravityReportedUsage: Equatable, Sendable {
         }
     }
     public let model: String?
+    public private(set) var efforts: Set<String> = []
     public private(set) var steps = 0
     public private(set) var input = Field()
     public private(set) var output = Field()
@@ -51,6 +52,10 @@ public struct AntigravityReportedUsage: Equatable, Sendable {
             var row = rows[model] ?? Self(model: model)
             let step = source[.init(session: receipt.sessionID, receipt: receipt.id)]
             let counters = step?.antigravityCounters
+            if let effort = RecordedModelIdentity.antigravityEffort(step?.model ?? receipt.model) ?? step?.effort,
+               ["low", "medium", "high", "xhigh", "max"].contains(effort) {
+                row.efforts.insert(effort)
+            }
             if let at = receipt.timestamp, at < report.scope.to,
                report.scope.from.map({ at >= $0 }) ?? true {
                 if singleSession { dates.append(at) }

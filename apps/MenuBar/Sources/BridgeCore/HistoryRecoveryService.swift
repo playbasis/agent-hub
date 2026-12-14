@@ -7,10 +7,13 @@ public actor HistoryRecoveryService {
     private let database: URL
     private let root: URL
     private let plans: URL
+    private let auditHome: URL
     private let manager = FileManager.default
 
     init(database: URL = BridgePaths.applicationSupport.appendingPathComponent("activity.sqlite"),
-         root: URL? = nil) {
+         root: URL? = nil, auditHome: URL? = nil) {
+        self.auditHome = auditHome ?? (TestIsolation.isRunning ? TestIsolation.scratchRoot :
+            FileManager.default.homeDirectoryForCurrentUser)
         let directory = database.deletingLastPathComponent()
         if let path = realpath(directory.path, nil) {
             self.database = URL(fileURLWithPath: String(cString: path)).appendingPathComponent(database.lastPathComponent)
@@ -19,6 +22,13 @@ public actor HistoryRecoveryService {
         self.root = root ?? (TestIsolation.isRunning ? TestIsolation.scratchRoot :
             FileManager.default.homeDirectoryForCurrentUser).appendingPathComponent(".gemini/antigravity")
         plans = self.database.deletingLastPathComponent().appendingPathComponent("HistoryRecovery")
+    }
+
+    public func audit(_ provider: NativeHistoryAudit.Provider,
+                      progress: @Sendable (Int, Int) -> Void = { _,_ in }) throws -> NativeHistoryAudit {
+        let snapshot = try ActivityDatabase.savedTokenOverview(at: database)
+        return try NativeHistoryScanner.scan(provider: provider, home: auditHome, overview: snapshot,
+                                             progress: progress).report
     }
 
     public func coverage() throws -> HistoryCoverage {
@@ -45,6 +55,12 @@ public actor HistoryRecoveryService {
 
     public func scan(progress: @Sendable (Int, Int) -> Void = { _, _ in }) throws -> HistoryRecoveryPlan {
         let (plan, _) = try inspect(progress: progress)
+        var saved = plan
+        saved.id = try persist(plan)
+        return saved
+    }
+
+    private func persist(_ plan: some Encodable) throws -> String {
         let bytes = try BridgeJSON.compactEncoder.encode(plan)
         let id = TraceCrypto.digest(bytes)
         let url = try planURL(id)
@@ -54,9 +70,27 @@ public actor HistoryRecoveryService {
               bytes.count <= 4_194_304 else { throw RecoveryFailure.unsafe }
         try bytes.write(to: url, options: .withoutOverwriting)
         try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
-        var saved = plan
-        saved.id = id
-        return saved
+        return id
+    }
+
+    public func scanNative(_ provider: NativeHistoryAudit.Provider,
+                           progress: @Sendable (Int, Int) -> Void = { _,_ in }) throws -> NativeRecoveryPlan {
+        let overview = try ActivityDatabase.savedTokenOverview(at: database)
+        let review = try NativeHistoryScanner.scan(provider: provider, home: auditHome, overview: overview, progress: progress)
+        var plan = NativeRecoveryPlan(schema: "native-recovery-plan/1", audit: review.report,
+                                      fingerprint: try review.fingerprint(), nonce: UUID())
+        plan.id = try persist(plan)
+        return plan
+    }
+
+    public func nativePreview(planID: String) throws -> NativeRecoveryPlan? {
+        let url = try planURL(planID)
+        guard let data = ProjectMemoryReviewedChanges.stableBytes(path: url.path, limit: 4_194_304),
+              TraceCrypto.digest(data) == planID else { throw RecoveryFailure.invalid }
+        guard var plan = try? BridgeJSON.decoder.decode(NativeRecoveryPlan.self, from: data) else { return nil }
+        guard plan.schema == "native-recovery-plan/1", plan.id.isEmpty else { throw RecoveryFailure.invalid }
+        plan.id = planID
+        return plan
     }
 
     public func receipts() throws -> [HistoryRecoveryReceipt] {
@@ -65,13 +99,26 @@ public actor HistoryRecoveryService {
 
     public func apply(planID: String, confirmed: Bool) throws -> HistoryRecoveryReceipt {
         guard confirmed else { throw RecoveryFailure.denied }
-        let saved = try preview(planID: planID)
         let db = try ActivityDatabase(readOnly: database)
         let receipts = try db.recoveryReceipts()
         if let prior = receipts.first(where: { $0.planID == planID && $0.undoOf == nil }) {
             guard !receipts.contains(where: { $0.undoOf == prior.id }) else { throw RecoveryFailure.stale }
             return prior
         }
+        if let plan = try nativePreview(planID: planID) {
+            guard plan.canApply else { throw RecoveryFailure.noChanges }
+            var ledger = try ActivityDatabase.savedTokenOverview(at: database)
+            guard plan.audit.asOf <= ledger.generatedAt, plan.audit.asOf <= Date() else { throw RecoveryFailure.stale }
+            // Freeze eligibility at preview time. Never extend this batch to newly quiet files.
+            ledger.generatedAt = plan.audit.asOf
+            let fresh = try NativeHistoryScanner.scan(provider: plan.audit.provider, home: auditHome, overview: ledger)
+            guard fresh.report.skipped == 0, !fresh.proposals.isEmpty,
+                  try fresh.fingerprint() == plan.fingerprint,
+                  fresh.report.matchesChanges(plan.audit) else { throw RecoveryFailure.stale }
+            try Task.checkCancellation()
+            return try ActivityDatabase(url: database, recoveryOnly: true).applyNative(plan, review: fresh)
+        }
+        let saved = try preview(planID: planID)
         guard !saved.eligible.isEmpty else { throw RecoveryFailure.noChanges }
         let (current, edits) = try inspect(restrictingTo: Set(saved.eligible.map(\.id)))
         guard current.eligible.sorted(by: { $0.id < $1.id }) == saved.eligible.sorted(by: { $0.id < $1.id }),
