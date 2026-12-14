@@ -9,35 +9,35 @@
     "session": "abcd0123",
     "x-host": "desktop"
   },
-  "summary": "Position fix reads deployments from Git; two of three worktrees verified.",
+  "summary": "The example reader lists three catalogs; two passed their preview checks.",
   "done": [
-    "Added the position line to the overview",
+    "Added a catalog count to the example reader",
     "Wrote tests against a real temporary repository"
   ],
   "verified": [
     {
       "what": "Full test suite passes",
       "how": "make check, exit 0",
-      "revision": "399ae7d"
+      "revision": "bbbb2222"
     },
     {
-      "what": "Overview shows the position for the live project",
-      "how": "bridge overview --project <path>"
+      "what": "Preview lists the expected example catalogs",
+      "how": "make preview-catalog"
     }
   ],
   "half_done": [
-    "Chip wrapping on narrow autonomy cards"
+    "Wrapping long catalog names on narrow screens"
   ],
   "next": [
-    "Install the build",
-    "Start the ship's log reader"
+    "Check the third catalog",
+    "Verify the example search results"
   ],
   "unsure": [
-    "Whether squashed merges should count as deployed"
+    "Whether empty sections belong in the count"
   ],
   "state": {
-    "revision": "399ae7d",
-    "branch": "work/team-room",
+    "revision": "bbbb2222",
+    "branch": "example/catalog",
     "uncommitted": 0
   },
   "learned": [
