@@ -88,6 +88,8 @@ legacy_profiles.mkdir(mode=0o700)
     rule("bridge.png", ["Field Notes", "Captain’s Brief", "What needs you", "Who last worked here"]),
     # A step-only provider previously trapped inside Charts on the 24h Overview.
     rule("antigravity-overview.png", ["Overview", "Model steps per hour", "Antigravity"]),
+    rule("antigravity-agents.png", ["Agents", "with transcript detail", "3 tool requests", "output tokens", "response span", "Inspection"],
+         ["PUBLIC-SMOKE-IGNORED-PAYLOAD", "Tool timing unavailable"]),
     rule("antigravity-sessions.png", ["Antigravity", "Fictional workspace review", model, "3 model steps"],
          ["PUBLIC-SMOKE-IGNORED-PAYLOAD"]),
     rule("antigravity-quota.png", ["Google Antigravity", "Fictional plan", "37% left at capture",
@@ -147,7 +149,7 @@ capture() {
     page=$2
     isolated /usr/bin/env BRIDGE_UI_PREVIEW=1 BRIDGE_GOAL_REPLAY_PREVIEW=1 BRIDGE_REPORTS_PREVIEW=1 \
         BRIDGE_REPORTS_SECTION="$page" BRIDGE_REPORTS_SIZE=1600x1340 BRIDGE_UI_SNAPSHOT_DELAY=8 BRIDGE_NONINTERACTIVE_CAPTURE=1 \
-        BRIDGE_REPORTS_PERIOD="${4:-7 days}" \
+        BRIDGE_REPORTS_PERIOD="${4:-7 days}" BRIDGE_PREVIEW_ANTIGRAVITY="${5:-0}" \
         BRIDGE_PROJECT_PROFILES="${3:-$PROFILES}" BRIDGE_RESUME_PROJECT="$PROJECT" \
         BRIDGE_REFRESH_FIXTURE="$WORK/activity.json" BRIDGE_REPORTS_SNAPSHOT="$WORK/$name.png" \
         /usr/bin/perl -e 'alarm shift; exec @ARGV' 30 /usr/bin/sandbox-exec -f "$WORK/preview.sb" \
@@ -159,6 +161,7 @@ capture project-memory 'Project Overview' "$WORK/without-handover"
 capture handover 'Project Overview'
 capture bridge 'Bridge'
 capture antigravity-overview Overview "$PROFILES" "24 hours"
+capture antigravity-agents Agents "$PROFILES" "24 hours" 1
 capture antigravity-sessions Sessions
 capture antigravity-quota Accounts
 isolated /usr/bin/swift "$ROOT/scripts/check-dated-replay-captures.swift" "$WORK" "$WORK/visible.json"

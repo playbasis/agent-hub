@@ -41,6 +41,29 @@ final class ActivityDatabase {
         return try reader.readSavedSnapshot(for: .tokenHistory)
     }
 
+    /// Extend the selected provider only. Keep the surrounding ownership
+    /// context and never splice a newer ledger into a stale dashboard.
+    static func antigravityRoster(at url: URL, extending snapshot: ActivityOverview) throws -> ActivityOverview {
+        let reader = try ActivityDatabase(readOnly: url)
+        try reader.exec("BEGIN DEFERRED")
+        defer { try? reader.exec("ROLLBACK") }
+        let date: Date? = try reader.metadata("last-refresh")
+        guard let date, ActivityAccountingPrecision.date(date) == ActivityAccountingPrecision.date(snapshot.generatedAt)
+        else { return snapshot }
+        let ids = try reader.ids("""
+            SELECT id FROM activity_sessions WHERE id >= 'antigravity:' AND id < 'antigravity;'
+            ORDER BY updated DESC, id LIMIT 512
+            """)
+        var value = snapshot
+        let included = Set(snapshot.sessions.map(\.id))
+        for id in ids where !included.contains(id) {
+            try Task.checkCancellation()
+            guard let session = try reader.loadSession(id), session.provider == .antigravity else { continue }
+            value.sessions.append(session)
+        }
+        return value
+    }
+
     /// Build or reuse each provider in a single SQLite read snapshot. The
     /// callback keeps only the compact projection of one partition at a time.
     static func readHistoricalModels(at url: URL, using previous: HistoricalModelIndex.Cache?) throws -> HistoricalModelIndex.Cache {

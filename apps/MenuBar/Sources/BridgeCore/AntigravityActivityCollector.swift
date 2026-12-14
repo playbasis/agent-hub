@@ -2,6 +2,20 @@ import Foundation
 import Darwin
 import SQLite3
 
+/// An index-only association is not evidence that work ran in a directory.
+public enum AntigravityProject: Codable, Equatable, Sendable {
+    case outsideProject
+    case reference(UUID)
+
+    static func fallback(projectID: String?, workspaceURIs: String?) -> Self? {
+        guard let id = projectID, let raw = workspaceURIs,
+              raw.isEmpty || (try? JSONDecoder().decode([String].self, from: Data(raw.utf8))) == [] else { return nil }
+        if id == "outside-of-project" { return .outsideProject }
+        guard id.utf8.count == 36, let uuid = UUID(uuidString: id) else { return nil }
+        return .reference(uuid)
+    }
+}
+
 /// Native App summary index and projected metadata from recent exports.
 /// Never opens the browser profile, trajectory DB, search index or credentials.
 public actor AntigravityActivityCollector {
@@ -276,10 +290,14 @@ public actor AntigravityActivityCollector {
               let db else { return health("unavailable", "Antigravity index could not be opened read-only.") }
         sqlite3_exec(db, "PRAGMA trusted_schema=OFF; PRAGMA query_only=ON", nil, nil, nil)
         var stmt: OpaquePointer?
+        // Older index versions do not have project_id. Do not require it
+        // or persist unvalidated strings from a provider-owned database.
+        let projectColumn = sqlite3_table_column_metadata(db, "main", "conversation_summaries", "project_id",
+            nil, nil, nil, nil, nil) == SQLITE_OK ? "substr(project_id,1,37)" : "NULL"
         let sql = """
             SELECT substr(conversation_id,1,37), substr(title,1,161), step_count,
                    substr(last_modified_time,1,65), substr(workspace_uris,1,8193),
-                   substr(parent_conversation_id,1,37), substr(last_user_input_time,1,65)
+                   substr(parent_conversation_id,1,37), substr(last_user_input_time,1,65), \(projectColumn)
             FROM conversation_summaries
             ORDER BY last_modified_time DESC LIMIT 513
             """
@@ -310,6 +328,9 @@ public actor AntigravityActivityCollector {
                 projectPath: workspace, createdAt: entered ?? modified, updatedAt: modified, observedAt: now,
                 runtimeState: "summary-only", parentSessionID: parent, source: "antigravity-summary-index/1",
                 warnings: ["Native summary only; session start, models, turns, tools, duration and tokens are not measured."])
+            if workspace == nil {
+                session.antigravityProject = AntigravityProject.fallback(projectID: string(7), workspaceURIs: string(4))
+            }
             let steps = sqlite3_column_int64(stmt, 2)
             if sqlite3_column_type(stmt, 2) == SQLITE_INTEGER, (0...10_000_000).contains(steps) {
                 session.nativeTrajectorySteps = Int(steps)

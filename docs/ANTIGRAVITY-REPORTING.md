@@ -1,6 +1,29 @@
 # Google Antigravity reporting
 
 Activity lists Google Antigravity as a host alongside Claude Code and Codex.
+
+## Agents
+
+Select Antigravity under **Activity → Agents**. The Hub reads up to 512 saved
+Antigravity conversations independently of the recent all-provider window.
+The coverage line separates transcript-backed conversations from index-only
+entries. Open **Other in view** for sessions without dated work in this
+period. A stale or unavailable ledger falls back to the existing snapshot.
+
+Cards count requests on the responses that fall in the selected period.
+Commands are execution *requests*; focus and task updates are coordination.
+No tool list means unknown, not zero. Older exports without response-level
+detail need a successful re-read before they can show that breakdown.
+Output tokens are shown separately from input and cache counts. **Response
+span** is elapsed time from the first to the last observed response, including
+pauses. Its tooltip also estimates activity by summing gaps capped at one
+minute each. Neither number enters active time, costs or combined token totals.
+
+An explicit outside-project marker or a shortened project UUID can explain
+a missing workspace. Neither assigns a repository. Multiple conflicting or
+invalid workspace entries remain unknown.
+
+## Collection
 The local App summary index is read-only and optional. An exact conversation
 UUID and one unique local workspace URI establish the displayed session and
 project path. No project is inferred from titles, model names, contents or

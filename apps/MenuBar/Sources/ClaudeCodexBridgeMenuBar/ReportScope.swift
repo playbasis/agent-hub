@@ -248,7 +248,15 @@ struct PreparedReportScope: @unchecked Sendable {
 
     init(build: @escaping Builder = { overview, key in
         await Task.detached(priority: .utility) {
-            PerfTrace.measure("prepare", detail: "\(overview.sessions.count) sessions") { PreparedReportScope.build(overview: overview, key: key) }
+            var input = overview
+            if key.scope.provider == AgentName.antigravity.rawValue,
+               !AcceptanceProbe.isActive, ProcessInfo.processInfo.environment["BRIDGE_UI_PREVIEW"] != "1",
+               (overview.savedAntigravityCount ?? 0) > overview.sessions.filter({ $0.provider == .antigravity }).count {
+                input = (try? ActivityReportingService.shared.antigravityRoster(extending: overview)) ?? overview
+            }
+            return PerfTrace.measure("prepare", detail: "\(input.sessions.count) sessions") {
+                PreparedReportScope.build(overview: input, key: key)
+            }
         }.value
     }) { self.build = build }
 

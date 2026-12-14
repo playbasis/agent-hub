@@ -55,6 +55,10 @@ public actor ActivityReportingService {
     }
     public func overview() throws -> ActivityOverview { Self.observed(try storage().overview()) }
 
+    public nonisolated func antigravityRoster(extending snapshot: ActivityOverview) throws -> ActivityOverview {
+        try ActivityDatabase.antigravityRoster(at: databaseURL, extending: snapshot)
+    }
+
     public func historicalModels(provider: AgentName? = nil, rebuild: Bool = false) async throws -> HistoricalModelIndex.Snapshot {
         // Install the additive journal tables on an existing archive before
         // reading through a separate snapshot. Don't create an empty archive.

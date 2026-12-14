@@ -72,8 +72,8 @@ enum AgentRosterEvidence: String, Equatable {
 
     /// A goal attachment alone does not establish a coordinator role. Roles
     /// describe date-safe, owned tool categories from the same report as totals.
-    static func role(_ report: ActivityAccounting.Report) -> AgentRole? {
-        let categories = ActivityReportPresentation.categoryEvidence(report)
+    static func role(_ report: ActivityAccounting.Report, requested: [ActivityTurn]? = nil) -> AgentRole? {
+        let categories = requested ?? ActivityReportPresentation.categoryEvidence(report)
         guard categories.contains(where: { $0.categories.values.contains(where: { $0 > 0 }) }) else { return nil }
         let evidence = ActivitySession(id: "roster-role", provider: .none, nativeID: "", title: "",
             createdAt: report.scope.to, updatedAt: report.scope.to, observedAt: report.scope.to,

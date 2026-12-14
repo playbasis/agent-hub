@@ -193,6 +193,8 @@ public struct ActivitySession: Codable, Equatable, Identifiable, Sendable {
     /// Raw Antigravity transcript counters. They are not a reconciled total.
     public var antigravityCounters: AntigravityCounters? = nil
     public var antigravityDiagnostics: AntigravityTranscriptDiagnostics? = nil
+    /// A display hint, never a folder or repository attribution.
+    public var antigravityProject: AntigravityProject? = nil
     var antigravityFirstTranscriptStep: Int? = nil
     var antigravityLastTranscriptStep: Int? = nil
     public init(id: String, provider: AgentName, nativeID: String, title: String, projectPath: String? = nil, createdAt: Date, updatedAt: Date, observedAt: Date = Date(), runtimeState: String = "unknown", parentSessionID: String? = nil, models: [String] = [], efforts: [String] = [], goal: ActivityGoal? = nil, turns: [ActivityTurn] = [], historyComplete: Bool = false, source: String, warnings: [String] = [], startContext: ActivityStartContext? = nil) {
@@ -327,6 +329,9 @@ public struct ActivityOverview: Codable, Equatable, Sendable {
         self.connectionHistory = connectionHistory; self.projectFolders = projectFolders
     }
     public static let empty = ActivityOverview(generatedAt: .distantPast)
+    public var savedAntigravityCount: Int? {
+        projectFolders.map { $0.reduce(0) { $0 + ($1.providers["antigravity"] ?? 0) } }
+    }
     public var goals: [ActivityGoal] { sessions.compactMap(\.goal).sorted { $0.updatedAt > $1.updatedAt } }
     public var activeGoals: [ActivityGoal] { goals.filter { $0.status == "active" } }
     public var pinnedSession: ActivitySession? {
