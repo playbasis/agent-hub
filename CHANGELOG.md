@@ -4,6 +4,11 @@
 
 ### Added
 
+- [Antigravity history recovery](docs/HISTORY-RECOVERY.md) in Agents, Diagnostics
+  and `bridge history`. Preview local exports, apply verified additions and
+  undo a batch without overwriting unrelated activity. Binary-only conversations
+  are identified, not decoded. Errors are separate from completed responses.
+
 - Select Google Antigravity in **Activity → Agents** for transcript coverage,
   dated tool requests by category, reported output tokens and the span between
   responses. The provider view can find older conversations beyond the recent

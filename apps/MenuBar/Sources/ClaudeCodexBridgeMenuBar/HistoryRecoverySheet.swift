@@ -19,6 +19,15 @@ struct HistoryRecoveryButton: View {
 }
 
 struct HistoryRecoverySheet: View {
+    // Match dated receipts even on Macs using a non-Gregorian system calendar.
+    private static let clock: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.calendar = Calendar(identifier: .gregorian)
+        f.timeZone = .autoupdatingCurrent
+        f.dateFormat = "d MMM yyyy, HH:mm"
+        return f
+    }()
     var changed: () -> Void
     var service = HistoryRecoveryService.shared
     @Environment(\.dismiss) private var dismiss
@@ -140,7 +149,7 @@ struct HistoryRecoverySheet: View {
             Text("\(plan.items.count) of \(plan.coverage.totalSaved) inspected · \(plan.eligible.count) ready · \(plan.items.filter { $0.status == .unsupported }.count) archive only")
                 .font(BridgeFont.bodyMedium)
             Text(delta(plan.additions)).foregroundStyle(BridgeTheme.brand)
-            Text("Checked \(plan.scannedAt.formatted()) · No combined tokens or active time inferred.")
+            Text("Checked \(Self.clock.string(from: plan.scannedAt)) · No combined tokens or active time inferred.")
                 .font(BridgeFont.caption).foregroundStyle(BridgeTheme.textSecondary)
         }.frame(maxWidth: .infinity, alignment: .leading).bridgeCard(padding: 12)
     }
@@ -154,6 +163,9 @@ struct HistoryRecoverySheet: View {
             HStack {
                 Text(verbatim: item.title).font(BridgeFont.bodyMedium).lineLimit(1)
                 Spacer()
+                Text(String(item.id.split(separator: ":").last?.prefix(8) ?? ""))
+                    .font(BridgeFont.caption.monospaced()).foregroundStyle(BridgeTheme.textSecondary)
+                    .help(item.id)
                 Tag(text: item.status.rawValue.capitalized, color: item.status == .ready ? BridgeTheme.success : .secondary)
             }
             Text(item.reason).font(BridgeFont.secondary)
@@ -164,7 +176,7 @@ struct HistoryRecoverySheet: View {
                     Text("Saved: \(item.coverage.responses) responses · \(item.coverage.errors) errors")
                     Text("After review: \(item.proposed.measured) of \(item.proposed.responses) responses with measured output.")
                     if let start = item.proposed.firstResponse, let end = item.proposed.lastResponse {
-                        Text("Observed responses: \(start.formatted()) – \(end.formatted())")
+                        Text("Observed responses: \(Self.clock.string(from: start)) – \(Self.clock.string(from: end))")
                     }
                     ForEach(item.sources.keys.sorted(), id: \.self) { name in
                         Text(name + " · " + (item.sources[name] ?? "")).textSelection(.enabled)
@@ -177,7 +189,7 @@ struct HistoryRecoverySheet: View {
     private func receiptRow(_ receipt: HistoryRecoveryReceipt) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text((receipt.undoOf == nil ? "Applied · " : "Undone · ") + receipt.date.formatted()).font(BridgeFont.bodyMedium)
+                Text((receipt.undoOf == nil ? "Applied · " : "Undone · ") + Self.clock.string(from: receipt.date)).font(BridgeFont.bodyMedium)
                 Spacer()
                 if receipt.undoOf == nil && !receipts.contains(where: { $0.undoOf == receipt.id }) {
                     Button("Undo…") { confirmation = .undo(receipt) }.disabled(busy != nil)
