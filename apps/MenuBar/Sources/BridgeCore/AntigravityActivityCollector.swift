@@ -250,7 +250,7 @@ public actor AntigravityActivityCollector {
         return fd
     }
 
-    private static func readIndex(_ url: URL, now: Date) -> ActivityCollection {
+    static func readIndex(_ url: URL, now: Date) -> ActivityCollection {
         func health(_ state: String, _ message: String, sessions: [ActivitySession] = []) -> ActivityCollection {
             .init(sessions: sessions, health: .init(id: "antigravity", status: state, checkedAt: now,
                 lastSuccessAt: state == "ready" ? now : nil, message: message))

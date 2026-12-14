@@ -195,6 +195,8 @@ public struct ActivitySession: Codable, Equatable, Identifiable, Sendable {
     public var antigravityDiagnostics: AntigravityTranscriptDiagnostics? = nil
     /// A display hint, never a folder or repository attribution.
     public var antigravityProject: AntigravityProject? = nil
+    /// Receipt of the last explicit recovery that added evidence to this session.
+    public var historyRecoveryID: String? = nil
     var antigravityFirstTranscriptStep: Int? = nil
     var antigravityLastTranscriptStep: Int? = nil
     public init(id: String, provider: AgentName, nativeID: String, title: String, projectPath: String? = nil, createdAt: Date, updatedAt: Date, observedAt: Date = Date(), runtimeState: String = "unknown", parentSessionID: String? = nil, models: [String] = [], efforts: [String] = [], goal: ActivityGoal? = nil, turns: [ActivityTurn] = [], historyComplete: Bool = false, source: String, warnings: [String] = [], startContext: ActivityStartContext? = nil) {
