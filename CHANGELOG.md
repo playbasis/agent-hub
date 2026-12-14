@@ -43,6 +43,9 @@
 
 ### Fixed
 
+- Fix a macOS Charts crash when the 24-hour Overview includes Antigravity
+  model steps. Each chart lists only its own providers; output-only records
+  still do not contribute to combined token totals.
 - A helper that stops reading input no longer terminates the Hub with a
   broken pipe. The command timeout covers writing a large request, too.
 - Historical metrics and economics requests include older sessions and
