@@ -41,6 +41,10 @@ provider account. All screenshots here use invented data.
 
 ## First five minutes
 
+**Missing older Antigravity sessions?** Open **Activity → Agents**, select
+Antigravity and choose [Review recovery](docs/HISTORY-RECOVERY.md). Inspect
+missing segments and errors before adding anything. No separate API key is needed.
+
 1. **Activity → Sessions.** Find an existing session. Expand a handoff, then
    open a turn to inspect the recorded model, tools and results.
 2. **Usage → Plans & limits.** Link Claude Code or ChatGPT through its own

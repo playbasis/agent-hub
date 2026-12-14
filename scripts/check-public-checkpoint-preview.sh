@@ -165,3 +165,55 @@ capture antigravity-agents Agents "$PROFILES" "24 hours" 1
 capture antigravity-sessions Sessions
 capture antigravity-quota Accounts
 isolated /usr/bin/swift "$ROOT/scripts/check-dated-replay-captures.swift" "$WORK" "$WORK/visible.json"
+
+# Exercise each command in a fresh, isolated process. Use the fictional
+# metadata above as the initial index, with its responses only in overview.txt.
+isolated /usr/bin/python3 -BI - "$WORK" "$CLI" <<'PY'
+from pathlib import Path
+import json, sqlite3, subprocess, sys
+work, cli = map(Path, sys.argv[1:])
+home = work / "home"
+example = json.loads((work / "activity.json").read_bytes())
+session, = example["sessions"]
+assert session["nativeID"] == "6dc9b85e-d412-48ba-8a3e-8f17cb9240b5"
+directory = home / ".gemini/antigravity/brain" / session["nativeID"] / ".system_generated/logs"
+(directory / "transcript.jsonl").rename(directory / "overview.txt")
+session.update(turns=[], source="antigravity-summary-index/1")
+db_file = home / "Library/Application Support/ClaudeCodexBridge/activity.sqlite"
+db_file.touch(mode=0o600, exist_ok=False)
+db = sqlite3.connect(db_file)
+db.executescript("""
+CREATE TABLE activity_meta(key TEXT PRIMARY KEY, payload BLOB);
+CREATE TABLE activity_sessions(id TEXT PRIMARY KEY, updated REAL, payload BLOB);
+CREATE TABLE activity_turns(session_id TEXT, id TEXT, event_time REAL, payload BLOB, PRIMARY KEY(session_id,id));
+""")
+db.execute("INSERT INTO activity_meta VALUES('last-refresh',?)", (json.dumps(example["generatedAt"]).encode(),))
+db.execute("INSERT INTO activity_sessions VALUES(?,1,?)", (session["id"], json.dumps(session).encode()))
+db.commit()
+db.close()
+
+def check(*args, ok=True):
+    result = subprocess.run(["/usr/bin/sandbox-exec", "-f", work / "preview.sb", cli, "history", *args, "--json"],
+                            cwd=work, stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
+    assert (result.returncode == 0) == ok, args[0]
+    assert b"PUBLIC-SMOKE-IGNORED-PAYLOAD" not in result.stdout
+    if ok:
+        return json.loads(result.stdout)
+
+before = check("coverage", "--provider", "antigravity")
+plan = check("scan", "--provider", "antigravity")
+assert plan["additions"]["responses"] == 3 and plan["additions"]["requests"] == 3
+assert check("preview", "--plan", plan["id"]) == plan
+apply = ("apply", "--plan", plan["id"])
+check(*apply, ok=False)
+assert check("receipts") == []
+receipt = check(*apply, "--confirm")
+assert check(*apply, "--confirm") == receipt
+assert check("scan", "--provider", "antigravity")["additions"]["responses"] == 0
+undo = ("undo", "--receipt", receipt["id"])
+check(*undo, ok=False)
+assert check(*undo, "--confirm")["undoOf"] == receipt["id"]
+assert check("coverage", "--provider", "antigravity") == before
+assert len(check("receipts")) == 2
+print("ok isolated legacy scan, preview, explicit apply, replay, receipts, undo")
+PY

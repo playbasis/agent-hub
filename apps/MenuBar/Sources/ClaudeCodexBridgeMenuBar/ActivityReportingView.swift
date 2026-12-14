@@ -1252,7 +1252,10 @@ struct ActivitySessionInspector: View {
     private var summary: some View {
         let report = accounting
         let totals = report.totals
-        let mix = ActivityReportPresentation.mix(report)
+        let requested = session.provider == .antigravity ?
+            AntigravityReportedUsage.summarize(report: report, sessions: [session]).first : nil
+        let mix = requested.map { ActivityAnalytics.categoryMix([ActivityTurn(id: session.id, categories: $0.requestedCategories)]) }
+            ?? ActivityReportPresentation.mix(report)
         let models = ActivityReportPresentation.models(report)
         let efforts = ActivityReportPresentation.efforts(report)
         return VStack(alignment: .leading, spacing: 12) {
@@ -1264,7 +1267,7 @@ struct ActivitySessionInspector: View {
                     : "Canonical local accounting as of the saved snapshot. Copied parent work is excluded; provider goal counters below use a separate scope.")
             }
             if session.provider == .antigravity {
-                let usage = AntigravityReportedUsage.summarize(report: report, sessions: [session]).first
+                let usage = requested
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
                     tile(session.nativeTrajectorySteps?.formatted() ?? "—", "indexed trajectory steps", "doc.text")
                     tile(session.turns.isEmpty ? "—" : ActivityReportPresentation.steps(report), "observed model responses", "bubble.left.and.text.bubble.right")
@@ -1302,7 +1305,18 @@ struct ActivitySessionInspector: View {
                     tile(totals.toolCalls.map { $0.formatted() } ?? "—", "tool uses", "wrench.and.screwdriver")
                 }
             }
-            if !mix.isEmpty { WorkMixBar(shares: mix, maxLegend: 3) }
+            if !mix.isEmpty {
+                WorkMixBar(shares: mix, maxLegend: 3)
+                DisclosureGroup(session.provider == .antigravity ? "All requested tool categories" : "All tool categories") {
+                    ForEach(mix) { item in
+                        HStack {
+                            Text(item.name)
+                            Spacer()
+                            Text(item.value.formatted()).monospacedDigit()
+                        }
+                    }
+                }.font(BridgeFont.caption)
+            }
             if !models.isEmpty {
                 HStack(spacing: 6) {
                     Image(systemName: "cpu").font(.system(size: 10)).foregroundStyle(BridgeTheme.textTertiary)

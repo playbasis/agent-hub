@@ -99,6 +99,7 @@ final class LogViewerController {
 /// as navigation removes this page or the Reports window is closed.
 struct RuntimeLogsView: View {
     var isActive = true
+    var recoveryChanged: () -> Void = {}
     @ObservedObject private var model = LogViewerController.shared.model
     @FocusState private var searchFocused: Bool
 
@@ -148,7 +149,11 @@ struct RuntimeLogsView: View {
                 HStack(spacing: 8) { search; levelPicker; Spacer(minLength: 0); privacyNote; actions }
                 VStack(alignment: .leading, spacing: 10) { HStack(spacing: 8) { search; levelPicker }; HStack(spacing: 10) { privacyNote; Spacer(); actions } }
             }
-            if !model.snapshot.entries.isEmpty { levelSummary }
+            HStack {
+                if !model.snapshot.entries.isEmpty { levelSummary }
+                Spacer()
+                HistoryRecoveryButton(changed: recoveryChanged)
+            }
         }
         .padding(.horizontal, 22).padding(.vertical, 12)
     }

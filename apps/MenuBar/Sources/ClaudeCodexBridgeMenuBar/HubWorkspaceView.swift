@@ -913,6 +913,7 @@ struct ActivityReportsView: View {
                     case .overview: overviewContent.acceptanceProbe("page.overview")
                     case .team:
                         TeamRosterView(roster: readyReport.roster,
+                                       recoveryChanged: { model.refreshActivity() },
                                        archiveCount: overview.projectFolders.map { $0.reduce(0) { $0 + $1.sessions } },
                                        antigravityOnly: provider == "antigravity",
                                        antigravitySaved: overview.savedAntigravityCount,
@@ -986,7 +987,8 @@ struct ActivityReportsView: View {
         case .glmChat:
             GLMChatView(model: GLMChatController.shared.model, embedded: true).acceptanceProbe("page.glm-chat")
         case .logs:
-            RuntimeLogsView(isActive: navigation.isWindowVisible).acceptanceProbe("page.logs")
+            RuntimeLogsView(isActive: navigation.isWindowVisible, recoveryChanged: { model.refreshActivity() })
+                .acceptanceProbe("page.logs")
         case .settings:
             SettingsView(model: model, openAccounts: { model.openPage(.accounts) }).acceptanceProbe("page.settings")
         case .accounts:

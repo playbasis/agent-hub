@@ -1,5 +1,8 @@
 # Google Antigravity reporting
 
+Use [History Recovery](HISTORY-RECOVERY.md) to inspect missing segments,
+preview verified additions and undo a recovery without replacing the ledger.
+
 Activity lists Google Antigravity as a host alongside Claude Code and Codex.
 
 ## Agents
