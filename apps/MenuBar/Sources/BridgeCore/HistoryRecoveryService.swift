@@ -11,7 +11,11 @@ public actor HistoryRecoveryService {
 
     init(database: URL = BridgePaths.applicationSupport.appendingPathComponent("activity.sqlite"),
          root: URL? = nil) {
-        self.database = database.deletingLastPathComponent().resolvingSymlinksInPath().appendingPathComponent(database.lastPathComponent)
+        let directory = database.deletingLastPathComponent()
+        if let path = realpath(directory.path, nil) {
+            self.database = URL(fileURLWithPath: String(cString: path)).appendingPathComponent(database.lastPathComponent)
+            free(path)
+        } else { self.database = database }
         self.root = root ?? (TestIsolation.isRunning ? TestIsolation.scratchRoot :
             FileManager.default.homeDirectoryForCurrentUser).appendingPathComponent(".gemini/antigravity")
         plans = self.database.deletingLastPathComponent().appendingPathComponent("HistoryRecovery")
@@ -63,8 +67,10 @@ public actor HistoryRecoveryService {
         guard confirmed else { throw RecoveryFailure.denied }
         let saved = try preview(planID: planID)
         let db = try ActivityDatabase(readOnly: database)
-        if let prior = try db.recoveryReceipts().first(where: { $0.planID == planID && $0.undoOf == nil }) {
-            return prior // A retry never reinserts an undone recovery.
+        let receipts = try db.recoveryReceipts()
+        if let prior = receipts.first(where: { $0.planID == planID && $0.undoOf == nil }) {
+            guard !receipts.contains(where: { $0.undoOf == prior.id }) else { throw RecoveryFailure.stale }
+            return prior
         }
         guard !saved.eligible.isEmpty else { throw RecoveryFailure.noChanges }
         let (current, edits) = try inspect(restrictingTo: Set(saved.eligible.map(\.id)))
@@ -120,6 +126,7 @@ public actor HistoryRecoveryService {
                     else { items.append(row(.unavailable, "No structured export on this Mac.")) }
                     continue
                 }
+                sources["Index record"] = try AntigravityRecovery.fingerprint(native)
                 var combined = old
                 let blank = AntigravityRecovery.blank(native)
                 for name in ["transcript.jsonl", "overview.txt"] {

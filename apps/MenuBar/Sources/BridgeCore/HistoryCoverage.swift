@@ -22,6 +22,8 @@ public struct HistoryCoverage: Codable, Equatable, Sendable {
         public var measured: Int
         public var errors: Int
         public var recovered: Bool
+        public var firstResponse: Date?
+        public var lastResponse: Date?
     }
     public let schema: String
     public let provider: String
@@ -39,7 +41,9 @@ public struct HistoryCoverage: Codable, Equatable, Sendable {
         else if errors > 0 { level = .errorHistory }
         else if !session.turns.isEmpty { level = .partialTranscript }
         else { level = archive ? .archiveAvailable : .indexOnly }
+        let dates = steps.compactMap(\.timestamp)
         return Entry(id: session.id, level: level, responses: steps.count, measured: measured,
-                     errors: errors, recovered: session.historyRecoveryID != nil)
+                     errors: errors, recovered: session.historyRecoveryID != nil,
+                     firstResponse: dates.min(), lastResponse: dates.max())
     }
 }

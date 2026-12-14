@@ -73,6 +73,8 @@ enum BridgeCLI {
                 ))
             case "credits":
                 try await credits(options)
+            case "history":
+                try await history(Array(arguments.dropFirst()))
             case "activity":
                 let action = options.positional.first ?? "view"
                 let service = ActivityReportingService.shared
@@ -741,6 +743,59 @@ enum BridgeCLI {
         printJSON(ProjectMemoryTranscriptInspection.inspect(profile: profile, approvalID: approval, after: previous))
     }
 
+    private static func history(_ arguments: [String]) async throws {
+        let usage = BridgeError.invalidRequest("Use history coverage|scan --provider antigravity, preview|apply --plan ID, receipts, or undo --receipt ID. Writes require --confirm. Add --json for structured output.")
+        guard let action = arguments.first else { throw usage }
+        let options = CLIOptions(Array(arguments.dropFirst()))
+        let json = options.has("--json")
+        let writes = ["undo","apply"].contains(action)
+        let expected: Set<String>
+        switch action {
+        case "coverage","scan": expected = ["--provider"]
+        case "preview","apply": expected = ["--plan"]
+        case "receipts": expected = []
+        case "undo": expected = ["--receipt"]
+        default: throw usage
+        }
+        guard options.positional.isEmpty, Set(options.values.keys) == expected,
+              options.flags.isSubset(of: writes ? ["--json","--confirm"] : ["--json"]),
+              arguments.count == 1 + expected.count * 2 + options.flags.count,
+              options.value("--provider").map({ $0 == "antigravity" }) ?? true else { throw usage }
+        if writes && !options.has("--confirm") { throw usage }
+        let history = HistoryRecoveryService.shared
+        func showReceipt(_ item: HistoryRecoveryReceipt) {
+            if json { printJSON(item); return }
+            print("\(item.id) · \(item.undoOf == nil ? "Applied" : "Undid") · \(item.counts.turns) turn groups · \(item.date)")
+        }
+        switch action {
+        case "coverage":
+            let result = try await history.coverage()
+            if json { printJSON(result); return }
+            print("Antigravity · \(result.entries.count) of \(result.totalSaved) saved conversations")
+            for (key, values) in Dictionary(grouping: result.entries, by: { $0.level.label }).sorted(by: { $0.key < $1.key }) {
+                print("\(key): \(values.count)")
+            }
+        case "scan","preview":
+            let plan: HistoryRecoveryPlan
+            if action == "scan" { plan = try await history.scan() }
+            else { plan = try await history.preview(planID: options.required("--plan")) }
+            if json { printJSON(plan); return }
+            print("Plan \(plan.id)\n\(plan.items.count) inspected · \(plan.eligible.count) ready")
+            for item in plan.items {
+                print("\(item.id) · \(item.status.rawValue) · \(item.reason) +\(item.additions.responses) responses, +\(item.additions.requests) tool requests")
+            }
+            print("Proposed: +\(plan.additions.responses) responses · +\(plan.additions.requests) tool requests · +\(plan.additions.errors) errors · +\(plan.additions.output) reported output tokens")
+        case "apply":
+            showReceipt(try await history.apply(planID: options.required("--plan"), confirmed: options.has("--confirm")))
+        case "receipts":
+            let items = try await history.receipts()
+            if json { printJSON(items) } else { items.forEach(showReceipt) }
+        case "undo":
+            showReceipt(try await history.undo(receiptID: options.required("--receipt"), confirmed: options.has("--confirm")))
+        default: throw usage
+        }
+    }
+
     private static func printJSON<T: Encodable>(_ value: T) {
         guard let data = try? BridgeJSON.encoder.encode(value) else { return }
         print(String(decoding: data, as: UTF8.self))
@@ -760,6 +815,10 @@ enum BridgeCLI {
           bridge credits refresh
           bridge credits export --output PATH [--window 24h|7d|all]
           bridge activity view|refresh|antigravity|repositories|journal|publish
+          bridge history coverage|scan --provider antigravity [--json]
+          bridge history preview|apply --plan PLAN_ID [--confirm] [--json]
+          bridge history receipts [--json]
+          bridge history undo --receipt RECEIPT_ID --confirm [--json]
           bridge activity pin [--session PROVIDER:NATIVE_ID]
           bridge jev snapshots --output PRIVATE_NEW_FILE
           bridge jev import|import-tool --input PRIVATE_JSONL

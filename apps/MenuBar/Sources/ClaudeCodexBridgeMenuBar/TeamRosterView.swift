@@ -5,6 +5,7 @@ import SwiftUI
 /// sort menu, work cards and compact evidence rows for other saved sessions.
 struct TeamRosterView: View {
     var roster: Roster
+    var recoveryChanged: () -> Void = {}
     var archiveCount: Int? = nil
     var antigravityOnly = false
     var antigravitySaved: Int? = nil
@@ -141,9 +142,17 @@ struct TeamRosterView: View {
                 .fixedSize(horizontal: false, vertical: true)
             if antigravityOnly {
                 let detail = all.filter(\.hasTranscript).count
-                Label("\(detail) with transcript detail · \(all.count - detail) index only", systemImage: "doc.text.magnifyingglass")
-                    .font(BridgeFont.captionMedium).foregroundStyle(BridgeTheme.textSecondary)
-                    .help("Coverage of the matching saved conversations, not a completeness claim for the selected period.")
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Label("History coverage", systemImage: "doc.text.magnifyingglass")
+                            .font(BridgeFont.bodyMedium).foregroundStyle(BridgeTheme.textPrimary)
+                        Text("\(detail) with transcript detail · \(all.count - detail) index only")
+                            .font(BridgeFont.captionMedium).foregroundStyle(BridgeTheme.textSecondary)
+                            .help("Matching saved conversations across dates. Detail can be partial or errors only.")
+                    }
+                    Spacer()
+                    HistoryRecoveryButton(changed: recoveryChanged)
+                }.bridgeCard(padding: 12)
                 if let saved = antigravitySaved, saved > antigravityLoaded {
                     Text("Loaded \(antigravityLoaded) of \(saved) saved Antigravity conversations before project and search filters.")
                         .font(BridgeFont.caption).foregroundStyle(BridgeTheme.warning)
@@ -376,7 +385,7 @@ private struct AgentCard: View {
                         .help(member.displayTitle)
                     // The provider's own session ID stays one hover away;
                     // the card names the provider and when it started.
-                    Text(session.provider == .antigravity ? "Google Antigravity · " + (member.hasTranscript ? "Transcript" : "Index only") :
+                    Text(session.provider == .antigravity ? "Google Antigravity · " + (session.historyRecoveryID != nil ? "Recovered" : member.hasTranscript ? "Transcript" : "Index only") :
                          "\(ActivityTitles.providerName(session.provider)) · started \(ActivityFormat.relative(session.createdAt, now: now))")
                         .font(BridgeFont.micro).foregroundStyle(BridgeTheme.textTertiary)
                         .lineLimit(1).help(member.nativeIdentity)
@@ -408,6 +417,10 @@ private struct AgentCard: View {
                     if let effort = member.efforts.first {
                         Tag(text: member.efforts.count == 1 ? ModelNaming.effort(effort) : "\(member.efforts.count) effort levels")
                             .help("Reasoning effort: " + member.efforts.map(ModelNaming.effort).joined(separator: ", "))
+                    }
+                    if session.provider == .antigravity && member.models.isEmpty {
+                        Tag(text: member.reported == nil && (session.antigravityDiagnostics?.errorRows ?? 0) > 0
+                            ? "Errors only" : "Model not recorded")
                     }
                     if session.isChild { Tag(text: "Sub-agent") }
                     if !session.historyComplete {
@@ -540,7 +553,9 @@ private struct AgentEvidenceRow: View {
                 Text("\(ActivityTitles.providerName(member.session.provider)) · started \(ActivityFormat.relative(member.session.createdAt, now: now))" + (member.session.isChild ? " · Sub-agent" : ""))
                     .font(BridgeFont.micro).foregroundStyle(BridgeTheme.textTertiary)
                     .lineLimit(1).help(member.nativeIdentity)
-                Text(member.evidence.title).font(BridgeFont.captionMedium).foregroundStyle(BridgeTheme.textSecondary)
+                Text(member.session.provider == .antigravity ? HistoryCoverage.evidence(member.session).level.label +
+                    (member.session.historyRecoveryID != nil ? " · Recovered" : "") : member.evidence.title)
+                    .font(BridgeFont.captionMedium).foregroundStyle(BridgeTheme.textSecondary)
                 Text(member.evidence.explanation)
                     .font(BridgeFont.caption).foregroundStyle(BridgeTheme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)

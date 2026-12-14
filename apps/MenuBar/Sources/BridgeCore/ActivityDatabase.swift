@@ -794,7 +794,11 @@ final class ActivityDatabase {
     func applyRecovery(plan: HistoryRecoveryPlan, edits: [RecoveryEdit]) throws -> HistoryRecoveryReceipt {
         try exec("BEGIN IMMEDIATE")
         defer { if let db, sqlite3_get_autocommit(db) == 0 { try? exec("ROLLBACK") } }
-        if let prior = try recoveryReceipts().first(where: { $0.planID == plan.id && $0.undoOf == nil }) { return prior }
+        let history = try recoveryReceipts()
+        if let prior = history.first(where: { $0.planID == plan.id && $0.undoOf == nil }) {
+            guard !history.contains(where: { $0.undoOf == prior.id }) else { throw RecoveryFailure.stale }
+            return prior
+        }
         let id = UUID().uuidString.lowercased()
         let receipt = HistoryRecoveryReceipt(schema: "history-recovery-receipt/1", id: id, planID: plan.id, date: Date(),
                                              undoOf: nil, changes: plan.eligible, counts: plan.additions)
