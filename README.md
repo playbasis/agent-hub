@@ -41,9 +41,9 @@ provider account. All screenshots here use invented data.
 
 ## First five minutes
 
-**Missing older Antigravity sessions?** Open **Activity → Agents**, select
-Antigravity and choose [Review recovery](docs/HISTORY-RECOVERY.md). Inspect
-missing segments and errors before adding anything. No separate API key is needed.
+**Missing older activity?** Open **Diagnostics → [Review recovery](docs/HISTORY-RECOVERY.md)**.
+Select Codex, Claude Code or Antigravity, review the evidence, then apply
+verified changes. Each batch has its own local receipt and Undo action.
 
 1. **Activity → Sessions.** Find an existing session. Expand a handoff, then
    open a turn to inspect the recorded model, tools and results.
@@ -80,6 +80,8 @@ the clock into six hours of elapsed time.
 Open **Models → All** without a project or text filter to inspect the
 [saved model breakdown](docs/HISTORICAL-MODELS.md). Some history has a token
 count but no reliable model ID.
+Google Antigravity models such as Gemini appear with their reported input,
+cache reads and output. The chart never adds overlapping counters together.
 
 ![Fictional cumulative token history with separate Claude Code and Codex contributions and the date Codex activity began](docs/screenshots/tokens.png)
 

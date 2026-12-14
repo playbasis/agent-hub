@@ -347,6 +347,14 @@ final class TokenHistoryTests: XCTestCase {
         XCTAssertEqual(history.total, 17)
         XCTAssertTrue(history.hasAntigravityWithoutTotals)
         XCTAssertFalse(history.modelTotals.contains { $0.providerID == "antigravity" })
+        XCTAssertEqual(history.antigravityModels.first?.model, "gemini-4-hydrogen")
+        XCTAssertEqual(history.antigravityModels.first?.efforts, ["high"])
+        XCTAssertEqual(history.antigravityModels.first?.output.total, 90)
+        let only = try XCTUnwrap(TokenHistory.build(overview: overview([google]), now: now, timeZone: utc))
+        XCTAssertTrue(only.days.isEmpty)
+        XCTAssertTrue(only.modelTotals.isEmpty)
+        XCTAssertEqual(only.antigravityModels.first?.steps, 1)
+        XCTAssertEqual(only.antigravityModels.first?.output.total, 90)
     }
 
     func testMixedAntigravityTotalsKeepUnmeasuredActivityVisible() throws {

@@ -1,9 +1,49 @@
-# Antigravity history recovery
+# History recovery
 
-**Activity → Agents → Google Antigravity → Review recovery** opens the same review as
-**Diagnostics → Review recovery**. Use **Scan history** to inspect your saved
-conversations across all dates. No account, network or model is required.
-A scan writes a private plan, not new activity. It can be cancelled.
+Open **Diagnostics → Review recovery**, select **Codex**, **Claude Code** or
+**Antigravity**, then choose **Scan history**. A scan reads local evidence
+and saves a private preview, not new activity. It never launches a provider
+or requires an account, API key or network connection.
+
+## Codex and Claude Code
+
+The preview separates saved gaps, proposed changes and records held for
+review. Review the provider and counts before confirming **Apply verified
+changes**. The Hub checks the evidence again. If the proposal changed, scan
+again. Large archives can take several minutes per pass.
+
+- **Codex** compares plain and compressed rollouts, including archives,
+  against the local turn and item index. Only completed, uniquely owned
+  turns with matching times qualify. The ID and type of every completed
+  tool must agree before an empty count can be filled. A missing model
+  and usage record needs a complete dated checkpoint chain. Turn-context
+  labels stay distinct from event labels. The Hub never replaces known
+  zeroes, partial totals or existing model labels.
+- **Claude Code** joins response fragments by request ID across local
+  conversations, subagents and workflows. Repeated usage snapshots are
+  not additional consumption. New rows require unique dated requests,
+  model evidence and measured usage. A child needs a saved or eligible
+  parent. A prompt awaiting a response is not a missing model request.
+- Shared identities, conflicting records and recently modified files are
+  held. The cutoff is 15 minutes before the saved ledger timestamp. An
+  incomplete inventory blocks the batch. Refresh Activity and rescan when
+  files have settled. The on-demand pass is bounded to 64 GiB decoded,
+  1 GiB per file, 64 MiB per line, 500,000 observations and 20 minutes
+  of file reading. Routine refresh remains separate.
+- **Receipts → Undo** reverses just that batch. The local SQLite transaction
+  stores original row bytes for repairs and fingerprints for additions.
+  If affected records changed or a new session has acquired other work,
+  undo stops instead of erasing it. A repeat apply or undo returns the
+  original receipt. An undone plan cannot be applied again.
+- Candidate counters are not a promise of complete lifetime accounting.
+  Use **Usage → Tokens → Recount** after recovery. Antigravity model
+  responses, including Gemini, show input, cache reads and output separately.
+  Overlapping or unknown counters are never added to the combined chart.
+
+## Antigravity
+
+**Activity → Agents → Google Antigravity → Review recovery** also opens
+the recovery sheet. Select Antigravity for export comparison.
 
 ## Read the preview
 
@@ -44,7 +84,9 @@ for upgrades; never replace a newer working ledger just to reverse a batch.
 Use the installed `bridge` helper or the one from `make build`.
 
 ```sh
-bridge history coverage --provider antigravity
+bridge history coverage --provider codex
+bridge history scan --provider codex
+bridge history scan --provider claude
 bridge history scan --provider antigravity
 bridge history preview --plan PLAN_ID
 bridge history apply --plan PLAN_ID --confirm
@@ -53,7 +95,9 @@ bridge history undo --receipt RECEIPT_ID --confirm
 ```
 
 Substitute the ID printed by the previous step. Append `--json` for local automation.
-The internal records are versioned as `history-coverage/1`, `history-recovery-plan/1`
+For Codex and Claude Code the records are `native-history-audit/1`,
+`native-recovery-plan/1` and `native-recovery-receipt/1`.
+The Antigravity records are versioned as `history-coverage/1`, `history-recovery-plan/1`
 and `history-recovery-receipt/1`. They include conversation titles or identifiers,
 dates and source digests. Do not post them or your activity database in issues.
 The scanner never launches an agent, reads a provider credential or rewrites

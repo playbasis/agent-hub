@@ -211,6 +211,7 @@ final class ActivityDatabase {
                 try exec("UPDATE activity_turns SET event_time=COALESCE(CAST(strftime('%s',json_extract(CAST(payload AS TEXT),'$.completedAt')) AS REAL),CAST(strftime('%s',json_extract(CAST(payload AS TEXT),'$.startedAt')) AS REAL),0)")
             }
             try exec("CREATE INDEX IF NOT EXISTS activity_turns_time ON activity_turns(session_id,event_time DESC)")
+            try exec("CREATE TABLE IF NOT EXISTS activity_recovery_rows(session_id TEXT NOT NULL, turn_id TEXT NOT NULL, receipt TEXT NOT NULL, PRIMARY KEY(session_id,turn_id))")
             try exec("CREATE INDEX IF NOT EXISTS activity_sessions_updated ON activity_sessions(updated DESC)")
             try exec("CREATE TABLE IF NOT EXISTS activity_goals (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, payload BLOB NOT NULL)")
             try exec("CREATE TABLE IF NOT EXISTS activity_goal_focus (session_id TEXT PRIMARY KEY, goal_id TEXT NOT NULL)")
@@ -278,6 +279,13 @@ final class ActivityDatabase {
 
     private func recoveryTurns(_ id: String) throws -> [ActivityTurn] {
         try read("SELECT payload FROM activity_turns WHERE session_id=? ORDER BY event_time,id", strings: [id])
+    }
+
+    func recoveryCount() throws -> Int {
+        let stmt = try prepare("SELECT count(*) FROM activity_meta WHERE key GLOB 'history-receipt:*'", strings: [])
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_step(stmt) == SQLITE_ROW else { throw failure() }
+        return Int(sqlite3_column_int64(stmt, 0))
     }
 
     func recoveryReceipts() throws -> [HistoryRecoveryReceipt] {
@@ -406,7 +414,7 @@ final class ActivityDatabase {
                     if complete {
                         let retainedIDs = Set(incomingTurns.map(\.id))
                         for id in previousByID.keys where !retainedIDs.contains(id) {
-                            try write("DELETE FROM activity_turns WHERE session_id=? AND id=?", strings: [session.id, id])
+                            try write("DELETE FROM activity_turns WHERE session_id=?1 AND id=?2 AND NOT EXISTS (SELECT 1 FROM activity_recovery_rows WHERE session_id=?1 AND turn_id=?2)", strings: [session.id, id])
                         }
                     }
                     if let goal = session.goal {
@@ -836,6 +844,9 @@ final class ActivityDatabase {
         defer { if let db, sqlite3_get_autocommit(db) == 0 { try? exec("ROLLBACK") } }
         let receipts = try recoveryReceipts()
         if let reverted = receipts.first(where: { $0.undoOf == id }) { return reverted }
+        if let original = receipts.first(where: { $0.id == id && $0.undoOf == nil && $0.native != nil }) {
+            return try undoNative(original)
+        }
         guard let original = receipts.first(where: { $0.id == id && $0.undoOf == nil }),
               let backups: [RecoveryUndo] = try metadata("history-backup:" + id),
               backups.count == original.changes.count else { throw RecoveryFailure.invalid }
@@ -867,4 +878,233 @@ final class ActivityDatabase {
     }
 
     private func failure() -> BridgeError { .configuration("Activity database: " + (db.map { String(cString: sqlite3_errmsg($0)) } ?? "closed")) }
+}
+
+// MARK: Native recovery
+
+extension ActivityDatabase {
+    private struct NativeUndo: Codable {
+        struct Row: Codable {
+            let session: String
+            let turn: String
+            let before: Data?
+            let afterHash: String
+            let eventTime: Double
+        }
+        var created = [String: String]()
+        var rows = [Row]()
+    }
+
+    private func nativeTurn(_ session: String, _ turn: String) throws -> (Data, Double)? {
+        let stmt = try prepare("SELECT payload,event_time FROM activity_turns WHERE session_id=? AND id=?", strings: [session, turn])
+        defer { sqlite3_finalize(stmt) }
+        let step = sqlite3_step(stmt)
+        if step == SQLITE_DONE { return nil }
+        guard step == SQLITE_ROW, let bytes = sqlite3_column_blob(stmt, 0) else { throw failure() }
+        return (Data(bytes: bytes, count: Int(sqlite3_column_bytes(stmt, 0))), sqlite3_column_double(stmt, 1))
+    }
+
+    /// Read the covering key index under the write lock. A simultaneous
+    /// refresh can claim a native ID in a different folder after the scan.
+    private func nativeOwners(_ provider: NativeHistoryAudit.Provider) throws -> [String:Int] {
+        let stmt = try prepare("SELECT session_id,id FROM activity_turns WHERE session_id LIKE ?", strings: [provider.rawValue + ":%"])
+        defer { sqlite3_finalize(stmt) }
+        var owners = [String: Int]()
+        while true {
+            let code = sqlite3_step(stmt)
+            if code == SQLITE_DONE { return owners }
+            guard code == SQLITE_ROW, let s = sqlite3_column_text(stmt, 0), let t = sqlite3_column_text(stmt, 1) else { throw failure() }
+            let id = String(cString: t)
+            let prefix = provider == .codex ? "codex:turn:" : String(cString: s) + ":claude-request:"
+            if id.hasPrefix(prefix) { owners[String(id.dropFirst(prefix.count)), default: 0] += 1 }
+        }
+    }
+
+    private func nativePayload(_ row: AuditObservation, review: NativeHistoryReview,
+                               previous: Data?) throws -> Data {
+        let provider = review.report.provider
+        let id = row.key.turnID(provider)
+        if let old = review.saved[row.key] {
+            guard provider == .codex, let previous else { throw RecoveryFailure.stale }
+            var existing = try decoder.decode(ActivityTurn.self, from: previous)
+            // Match the savedTokenOverview projection, not a payload with
+            // missing artifacts. Patch only the proven empty fields in the raw record.
+            existing.skills = nil; existing.categories = [:]; existing.artifacts = []
+            guard existing == old, existing.id == id,
+                  var object = try JSONSerialization.jsonObject(with: previous) as? [String: Any] else { throw RecoveryFailure.stale }
+            if let count = row.tools {
+                guard old.toolCount == nil, count > 0 else { throw RecoveryFailure.conflict }
+                object["toolCount"] = count
+            }
+            if let model = row.model {
+                guard old.model == nil, old.modelSteps == nil, old.usage == TokenUsage(), old.usageIsPartial != true,
+                      let steps = row.steps, !steps.isEmpty else { throw RecoveryFailure.conflict }
+                object["usage"] = try JSONSerialization.jsonObject(with: encoder.encode(row.usage))
+                object["modelSteps"] = try JSONSerialization.jsonObject(with: encoder.encode(steps))
+                object["modelStepsComplete"] = true
+                object["usageIsPartial"] = false
+                object["model"] = model
+            }
+            return try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])
+        }
+        guard previous == nil, row.usage.total != nil, row.model != nil else { throw RecoveryFailure.stale }
+        let turn = ActivityTurn(id: id, startedAt: row.at, completedAt: provider == .codex ? row.end : nil,
+                                status: provider == .codex ? "completed" : "observed",
+                                toolCount: row.tools, model: row.model, usage: row.usage,
+                                modelSteps: row.steps, modelStepsComplete: row.steps == nil ? nil : true)
+        return try encoder.encode(turn)
+    }
+
+    func applyNative(_ plan: NativeRecoveryPlan, review: NativeHistoryReview) throws -> HistoryRecoveryReceipt {
+        let audit = review.report
+        let provider = audit.provider
+        let id = UUID().uuidString.lowercased()
+        var backup = NativeUndo()
+        var writes = [Data]()
+        let ordered = review.sortedProposals
+        // Decode and encode large turns before taking the SQLite writer lock.
+        for row in ordered {
+            try Task.checkCancellation()
+            let sid = row.key.sessionID(provider), tid = row.key.turnID(provider)
+            let old = review.saved[row.key] == nil ? nil : try nativeTurn(sid, tid)
+            let bytes = try autoreleasepool { try nativePayload(row, review: review, previous: old?.0) }
+            guard let time = old?.1 ?? (provider == .codex ? row.end : row.at)?.timeIntervalSince1970 else { throw RecoveryFailure.invalid }
+            writes.append(bytes)
+            backup.rows.append(.init(session: sid, turn: tid, before: old?.0, afterHash: TraceCrypto.digest(bytes), eventTime: time))
+        }
+
+        var newSessions = [ActivitySession]()
+        let groups = Dictionary(grouping: ordered, by: { $0.key.session })
+        for (key, rows) in groups where !review.sessions.contains(key) {
+            guard let start = rows.compactMap(\.at).min(), let end = rows.compactMap(\.end).max(),
+                  let first = rows.first else { throw RecoveryFailure.invalid }
+            let sid = first.key.sessionID(provider)
+            let parent = key.firstIndex(of: "/").map { "claude:" + key[..<$0] }
+            var session = ActivitySession(id: sid, provider: provider == .codex ? .codex : .claude, nativeID: key,
+                title: "Recovered \(provider.label) · \(key.suffix(8))", createdAt: start, updatedAt: end,
+                observedAt: audit.asOf, runtimeState: "unknown", parentSessionID: parent,
+                models: Set(rows.compactMap(\.model)).sorted(), source: "native-history-recovery/1",
+                warnings: ["Recovered observations only. Transcript and project coverage may be partial."])
+            session.historyRecoveryID = id
+            backup.created[sid] = TraceCrypto.digest(try encoder.encode(session))
+            newSessions.append(session)
+        }
+        guard backup.created.count == audit.newSessions else { throw RecoveryFailure.invalid }
+        let undo = try encoder.encode(backup)
+        try review.verifySources()
+        try exec("BEGIN IMMEDIATE")
+        defer { if let db, sqlite3_get_autocommit(db) == 0 { try? exec("ROLLBACK") } }
+        let receipts = try recoveryReceipts()
+        if let prior = receipts.first(where: { $0.planID == plan.id && $0.undoOf == nil }) {
+            guard !receipts.contains(where: { $0.undoOf == prior.id }) else { throw RecoveryFailure.stale }
+            return prior
+        }
+        let owners = try nativeOwners(provider)
+        for row in ordered {
+            guard owners[row.key.row, default: 0] == (review.saved[row.key] == nil ? 0 : 1) else { throw RecoveryFailure.stale }
+        }
+        for session in newSessions {
+            try write("INSERT INTO activity_sessions(id,updated,payload) VALUES(?,?,?)", strings: [session.id],
+                      numbers: [session.updatedAt.timeIntervalSince1970], data: encoder.encode(session))
+        }
+        for key in groups.keys {
+            let sid = provider.rawValue + ":" + key
+            let session: ActivitySession? = try read("SELECT payload FROM activity_sessions WHERE id=?", strings: [sid]).first
+            guard session?.nativeID == key, session?.provider.rawValue == provider.rawValue, session?.id == sid else { throw RecoveryFailure.stale }
+            if let slash = key.firstIndex(of: "/") {
+                let parent = "claude:" + key[..<slash]
+                _ = try recoveryOriginal(parent)
+                guard session?.parentSessionID == parent else { throw RecoveryFailure.conflict }
+            }
+        }
+
+        try write("INSERT INTO activity_meta(key,payload) VALUES(?,?)", strings: ["native-backup:" + id], data: undo)
+        for (row, payload) in zip(backup.rows, writes) {
+            try Task.checkCancellation()
+            if let prior = row.before {
+                guard let current = try nativeTurn(row.session, row.turn), current.0 == prior, current.1 == row.eventTime else {
+                    throw RecoveryFailure.stale
+                }
+                try write("UPDATE activity_turns SET payload=?3 WHERE session_id=?1 AND id=?2",
+                          strings: [row.session, row.turn], data: payload)
+            } else {
+                try write("INSERT INTO activity_turns(session_id,id,event_time,payload) VALUES(?,?,?,?)",
+                          strings: [row.session, row.turn], numbers: [row.eventTime], data: payload)
+            }
+            try write("INSERT INTO activity_recovery_rows(session_id,turn_id,receipt) VALUES(?,?,?)",
+                      strings: [row.session, row.turn, id])
+            guard try nativeTurn(row.session, row.turn)?.0 == payload else { throw RecoveryFailure.conflict }
+            staleSessionIDs.insert(row.session)
+        }
+        var counts = HistoryRecoveryPlan.Counts()
+        counts.turns = ordered.count
+        counts.responses = audit.provider == .claude ? audit.proposed : ordered.reduce(0) { $0 + ($1.steps?.count ?? 0) }
+        counts.requests = audit.tools
+        let receipt = HistoryRecoveryReceipt(schema: "native-recovery-receipt/1", id: id, planID: plan.id, date: try receiptDate(),
+            undoOf: nil, changes: [], counts: counts, native: plan.audit)
+        try appendRecovery("history-receipt:" + id, receipt)
+        try review.verifySources()
+        try Task.checkCancellation()
+        try exec("COMMIT")
+        return receipt
+    }
+
+    // Called inside undoRecovery's transaction. New turns in existing sessions
+    // survive. A changed row, or a new dependent of a created session, blocks undo.
+    private func undoNative(_ original: HistoryRecoveryReceipt) throws -> HistoryRecoveryReceipt {
+        guard let audit = original.native,
+              let backup: NativeUndo = try metadata("native-backup:" + original.id),
+              backup.created.count == audit.newSessions, backup.rows.count == original.counts.turns else {
+            throw RecoveryFailure.invalid
+        }
+        let provider = audit.provider.rawValue + ":"
+        let sessions: [ActivitySession] = try read("SELECT payload FROM activity_sessions WHERE id LIKE ?", strings: [provider + "%"])
+        for session in sessions {
+            if let expected = backup.created[session.id] {
+                let (raw, updated) = try recoveryOriginal(session.id)
+                guard TraceCrypto.digest(raw) == expected, session.historyRecoveryID == original.id,
+                      abs(session.updatedAt.timeIntervalSince1970 - updated) < 0.001 else { throw RecoveryFailure.stale }
+            } else if let parent = session.parentSessionID, backup.created[parent] != nil {
+                throw RecoveryFailure.stale
+            }
+        }
+        for row in backup.rows {
+            try Task.checkCancellation()
+            guard row.session.hasPrefix(provider), let current = try nativeTurn(row.session, row.turn),
+                  TraceCrypto.digest(current.0) == row.afterHash, current.1 == row.eventTime else { throw RecoveryFailure.stale }
+            try write("DELETE FROM activity_recovery_rows WHERE session_id=? AND turn_id=? AND receipt=?",
+                      strings: [row.session, row.turn, original.id])
+            guard sqlite3_changes(db) == 1 else { throw RecoveryFailure.stale }
+            if let bytes = row.before {
+                let prior = try decoder.decode(ActivityTurn.self, from: bytes)
+                guard audit.provider == .codex, prior.id == row.turn else { throw RecoveryFailure.conflict }
+                try write("UPDATE activity_turns SET payload=?3 WHERE session_id=?1 AND id=?2",
+                          strings: [row.session, row.turn], data: bytes)
+            } else {
+                try write("DELETE FROM activity_turns WHERE session_id=? AND id=?", strings: [row.session, row.turn])
+            }
+            staleSessionIDs.insert(row.session)
+        }
+
+        for sid in backup.created.keys {
+            guard sid.hasPrefix(provider) else { throw RecoveryFailure.conflict }
+            try write("""
+                DELETE FROM activity_sessions WHERE id=?1 AND NOT EXISTS
+                (SELECT 1 FROM activity_turns WHERE session_id=?1) AND NOT EXISTS
+                (SELECT 1 FROM activity_goals WHERE session_id=?1)
+                """, strings: [sid])
+            guard sqlite3_changes(db) == 1 else { throw RecoveryFailure.stale }
+        }
+        let receipt = HistoryRecoveryReceipt(schema: original.schema, id: UUID().uuidString.lowercased(),
+            planID: original.planID, date: try receiptDate(), undoOf: original.id, changes: [], counts: original.counts, native: audit)
+        try appendRecovery("history-receipt:" + receipt.id, receipt)
+        try Task.checkCancellation()
+        try exec("COMMIT")
+        return receipt
+    }
+
+    private func receiptDate() throws -> Date {
+        // Return the same precision that a subsequent receipt read will see.
+        try decoder.decode(Date.self, from: encoder.encode(Date()))
+    }
 }

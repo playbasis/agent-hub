@@ -60,7 +60,7 @@ extension CodexActivityParser {
         return session
     }
 
-    private static func modelStepUsage(_ steps: [ActivityModelStep]) -> TokenUsage {
+    static func modelStepUsage(_ steps: [ActivityModelStep]) -> TokenUsage {
         let steps = steps.filter { $0.usage.hasAuthoritativeProvenance }
         func component(_ field: KeyPath<TokenUsage, Int?>) -> Int? {
             let values = steps.map { $0.usage[keyPath: field] }

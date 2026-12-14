@@ -43,6 +43,8 @@ public struct HistoryRecoveryReceipt: Codable, Equatable, Identifiable, Sendable
     public let undoOf: String?
     public let changes: [HistoryRecoveryPlan.Item]
     public let counts: HistoryRecoveryPlan.Counts
+    /// Present only for a native audit. Older Antigravity receipts decode unchanged.
+    public internal(set) var native: NativeHistoryAudit? = nil
 }
 
 struct RecoveryEdit: Codable, Sendable {

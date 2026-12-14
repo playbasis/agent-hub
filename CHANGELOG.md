@@ -4,6 +4,13 @@
 
 ### Added
 
+- [History recovery](docs/HISTORY-RECOVERY.md) for Codex and Claude Code.
+  Preview verified gaps, apply a batch and undo it from the receipt.
+  Includes archived and compressed Codex rollouts and Claude subagent history.
+- **Usage → Tokens** now lists observed Antigravity models, including Gemini,
+  even when only separate input, cache or output counters are available.
+  Unknown models stay unclassified. No combined total is inferred.
+
 - [Antigravity history recovery](docs/HISTORY-RECOVERY.md) in Agents, Diagnostics
   and `bridge history`. Preview local exports, apply verified additions and
   undo a batch without overwriting unrelated activity. Binary-only conversations

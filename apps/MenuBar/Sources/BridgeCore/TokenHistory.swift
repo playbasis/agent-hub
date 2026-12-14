@@ -95,6 +95,8 @@ public struct TokenHistory: Equatable, Sendable {
     public var unclassifiedTokens: Int
     public var hasAntigravityWithoutTotals: Bool
     public var antigravityReportedUsage: AntigravityReportedUsage? = nil
+    /// Parallel source fields, not extra tokens for the chart or its denominator.
+    public var antigravityModels: [AntigravityReportedUsage] = []
     public var total: Int
     /// Of `total`, what came from an imported file rather than recorded here.
     public var importedTokens: Int
@@ -115,7 +117,7 @@ public struct TokenHistory: Equatable, Sendable {
 
     // MARK: Building
 
-    /// Nil when there is no recorded or imported token count at all.
+    /// Evidence-only histories have no days: do not draw a zero-usage chart.
     public static func build(overview: ActivityOverview, now: Date, timeZone: TimeZone = .current,
                              imported: TokenHistoryImport? = nil) -> TokenHistory? {
         guard let clock = ActivityAccountingPrecision.date(now) else { return nil }
@@ -136,7 +138,17 @@ public struct TokenHistory: Equatable, Sendable {
         var history = build(series: dated.series, datedModels: dated.models, sourcesPartial: report.sourceCoverageIsPartial,
                      now: clock, timeZone: timeZone, imported: imported,
                      antigravityWithoutTotals: antigravityWithoutTotals)
-        history?.antigravityReportedUsage = AntigravityReportedUsage.summarize(report: report, sessions: overview.sessions).first
+        if hasAntigravity {
+            let rows = AntigravityReportedUsage.summarize(report: report, sessions: overview.sessions, groupByModel: true)
+            if history == nil, !rows.isEmpty {
+                history = TokenHistory(timeZoneIdentifier: timeZone.identifier, days: [], providers: [], modelTotals: [],
+                    unclassifiedTokens: 0, hasAntigravityWithoutTotals: true, total: 0, importedTokens: 0,
+                    undatedTokens: max(0, dated.series.unallocated.tokensKnown ?? 0), activeDays: 0, lastSevenDays: 0,
+                    isPartial: true, generatedAt: clock)
+            }
+            history?.antigravityModels = rows
+            history?.antigravityReportedUsage = AntigravityReportedUsage.summarize(report: report, sessions: overview.sessions).first
+        }
         return history
     }
 

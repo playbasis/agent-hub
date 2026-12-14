@@ -744,7 +744,7 @@ enum BridgeCLI {
     }
 
     private static func history(_ arguments: [String]) async throws {
-        let usage = BridgeError.invalidRequest("Use history coverage|scan --provider antigravity, preview|apply --plan ID, receipts, or undo --receipt ID. Writes require --confirm. Add --json for structured output.")
+        let usage = BridgeError.invalidRequest("Use history coverage|scan --provider codex|claude|antigravity, preview|apply --plan ID, receipts, or undo --receipt ID. Writes require --confirm. Add --json for structured output.")
         guard let action = arguments.first else { throw usage }
         let options = CLIOptions(Array(arguments.dropFirst()))
         let json = options.has("--json")
@@ -760,11 +760,28 @@ enum BridgeCLI {
         guard options.positional.isEmpty, Set(options.values.keys) == expected,
               options.flags.isSubset(of: writes ? ["--json","--confirm"] : ["--json"]),
               arguments.count == 1 + expected.count * 2 + options.flags.count,
-              options.value("--provider").map({ $0 == "antigravity" }) ?? true else { throw usage }
+              options.value("--provider").map({ $0 == "antigravity" ||
+                  NativeHistoryAudit.Provider(rawValue: $0) != nil }) ?? true else { throw usage }
         if writes && !options.has("--confirm") { throw usage }
         let history = HistoryRecoveryService.shared
+        func showNative(_ plan: NativeRecoveryPlan) {
+            if json { printJSON(plan) } else { print("Plan \(plan.id)\n\(plan.audit.summary)") }
+        }
+        if let name = options.value("--provider"), let provider = NativeHistoryAudit.Provider(rawValue: name) {
+            if action == "scan" { showNative(try await history.scanNative(provider)) }
+            else {
+                let audit = try await history.audit(provider)
+                if json { printJSON(audit) } else { print(audit.summary) }
+            }
+            return
+        }
+        if action == "preview", let plan = try await history.nativePreview(planID: options.required("--plan")) {
+            showNative(plan)
+            return
+        }
         func showReceipt(_ item: HistoryRecoveryReceipt) {
             if json { printJSON(item); return }
+            if let native = item.native { print("\(native.provider.label) · \(native.tokens) tokens · \(native.tools) tool calls") }
             print("\(item.id) · \(item.undoOf == nil ? "Applied" : "Undid") · \(item.counts.turns) turn groups · \(item.date)")
         }
         switch action {
@@ -815,7 +832,7 @@ enum BridgeCLI {
           bridge credits refresh
           bridge credits export --output PATH [--window 24h|7d|all]
           bridge activity view|refresh|antigravity|repositories|journal|publish
-          bridge history coverage|scan --provider antigravity [--json]
+          bridge history coverage|scan --provider antigravity|codex|claude [--json]
           bridge history preview|apply --plan PLAN_ID [--confirm] [--json]
           bridge history receipts [--json]
           bridge history undo --receipt RECEIPT_ID --confirm [--json]
