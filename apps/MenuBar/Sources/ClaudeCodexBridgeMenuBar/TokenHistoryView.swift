@@ -16,7 +16,6 @@ struct TokenHistoryView: View {
     @State private var isReading = false
     @State private var hoveredDay: Date?
     @State private var showTable = false
-    @State private var showModels = false
     /// Bumped when the person adds or removes imported history in Settings.
     @State private var importRevision = 0
 
@@ -62,14 +61,20 @@ struct TokenHistoryView: View {
                         .foregroundStyle(BridgeTheme.warning).font(BridgeFont.secondary)
                 }
                 if let history, history.days.isEmpty {
-                    Text("Tokens by model").font(BridgeFont.heading).accessibilityAddTraits(.isHeader)
-                    AntigravityTokenRows(rows: history.antigravityModels)
+                    antigravityCard(history)
                 } else if let history {
+                    // The headline and its quick numbers, then who used them,
+                    // which models, and the slower detail below.
                     hero(history)
-                    providerCards(history)
-                    modelBreakdown(history)
-                    if history.hasAntigravityWithoutTotals && history.antigravityModels.isEmpty { antigravityNote(history.antigravityReportedUsage) }
                     keyFacts(history)
+                    providerCards(history)
+                    TokenModelSection(history: history, providerName: name, marker: { AnyView(marker($0, size: 8)) },
+                                      recoveryChanged: { recountRequested = true; importRevision += 1 })
+                    if !history.antigravityModels.isEmpty {
+                        antigravityCard(history)
+                    } else if history.hasAntigravityWithoutTotals {
+                        antigravityNote(history.antigravityReportedUsage)
+                    }
                     weekly(history)
                     footer(history)
                 } else if readFailed {
@@ -97,7 +102,13 @@ struct TokenHistoryView: View {
             let fixture = TestIsolation.isRunning || env["BRIDGE_UI_PREVIEW"] == "1" || env["BRIDGE_REFRESH_FIXTURE"] != nil
             do {
                 let built: TokenHistory?
-                if fixture {
+                // Preview only: read a copy of a saved activity database, so a
+                // render can show a real lifetime history without the live one.
+                if env["BRIDGE_UI_PREVIEW"] == "1", let path = env["BRIDGE_TOKEN_HISTORY_DB"], path.hasPrefix("/") {
+                    built = try await Task.detached(priority: .utility) {
+                        try SavedTokenHistory.read(at: URL(fileURLWithPath: path), imported: imported)
+                    }.value
+                } else if fixture {
                     built = await Task.detached(priority: .utility) {
                         TokenHistory.build(overview: snapshot, now: snapshot.generatedAt, imported: imported)
                     }.value
@@ -144,7 +155,7 @@ struct TokenHistoryView: View {
                     .help("\(history.total.formatted()) tokens")
                     Text(subtitle(history)).font(BridgeFont.secondary).foregroundStyle(BridgeTheme.textSecondary)
                     HStack(spacing: 8) {
-                        Text("All saved sessions · as of \(history.generatedAt.formatted(date: .abbreviated, time: .shortened))")
+                        Text("All saved sessions · as of \(dayLabel(history.generatedAt)), \(history.generatedAt.formatted(date: .omitted, time: .shortened))")
                             .font(BridgeFont.caption).foregroundStyle(BridgeTheme.textSecondary)
                         Button {
                             recountRequested = true; importRevision += 1
@@ -330,19 +341,21 @@ struct TokenHistoryView: View {
             }
             Text(TokenHistory.compact(entry.tokens)).font(.system(size: 30, weight: .semibold, design: .rounded)).monospacedDigit()
                 .foregroundStyle(BridgeTheme.textPrimary).help("\(entry.tokens.formatted()) tokens")
-            GeometryReader { bar in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Color.white.opacity(0.07))
-                    Capsule().fill(LinearGradient(colors: [color(entry.id).opacity(0.65), color(entry.id)], startPoint: .leading, endPoint: .trailing))
-                        .opacity(entry.isImported ? 0.6 : 1)
-                        .frame(width: max(4, bar.size.width * entry.share))
+            providerBar(entry)
+            if entry.isImported {
+                Label("\(entry.activeDays.formatted()) active days · imported", systemImage: "tray.and.arrow.down")
+                    .labelStyle(CompactLabelStyle()).font(BridgeFont.caption).foregroundStyle(BridgeTheme.textTertiary)
+            } else if entry.importedTokens > 0 {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) { recordedPart(entry); importedPart(entry) }
+                    VStack(alignment: .leading, spacing: 4) { recordedPart(entry); importedPart(entry) }
                 }
-            }.frame(height: 5)
-            Text(detail(entry)).font(BridgeFont.caption).foregroundStyle(BridgeTheme.textTertiary).lineLimit(2)
-                .help(entry.importedTokens > 0 ? "Imported from: \(history?.importSource ?? "a file you chose in Settings")" : "")
-            if !entry.isImported, entry.importedTokens > 0, let model = topModelDescription(entry) {
-                Text(model).font(BridgeFont.caption).foregroundStyle(BridgeTheme.textTertiary).lineLimit(2)
-                    .help("Share of this provider’s total, including imported tokens. Unclassified tokens remain in the denominator.")
+            }
+            if let model = entry.topModel, let share = entry.topModelShare {
+                topModel(entry, model: model, share: share)
+            } else if !entry.isImported, entry.importedTokens == 0 {
+                Label("\(entry.activeDays.formatted()) active days", systemImage: "calendar")
+                    .labelStyle(CompactLabelStyle()).font(BridgeFont.caption).foregroundStyle(BridgeTheme.textTertiary)
             }
         }
         .padding(16)
@@ -352,17 +365,55 @@ struct TokenHistoryView: View {
         .accessibilityElement(children: .combine)
     }
 
-    private func detail(_ entry: TokenHistory.ProviderTotal) -> String {
-        if entry.isImported { return "Imported · \(entry.activeDays.formatted()) active days" }
-        if entry.importedTokens > 0 {
-            return "\(TokenHistory.compact(entry.recordedTokens)) recorded here · \(TokenHistory.compact(entry.importedTokens)) imported"
+    /// The provider's share of everything: solid for what was recorded on
+    /// this Mac, faded for what was imported.
+    private func providerBar(_ entry: TokenHistory.ProviderTotal) -> some View {
+        let recorded = entry.tokens > 0 ? Double(entry.recordedTokens) / Double(entry.tokens) : 0
+        return GeometryReader { bar in
+            let width = max(4, bar.size.width * entry.share)
+            ZStack(alignment: .leading) {
+                Capsule().fill(BridgeTheme.wellBorder)
+                HStack(spacing: entry.importedTokens > 0 && recorded > 0 ? 1 : 0) {
+                    Rectangle().fill(color(entry.id)).frame(width: width * recorded)
+                    Rectangle().fill(color(entry.id).opacity(0.4)).frame(width: width * (1 - recorded))
+                }
+                .frame(width: width, alignment: .leading)
+                .clipShape(Capsule())
+            }
         }
-        return topModelDescription(entry) ?? "\(entry.activeDays.formatted()) active days"
+        .frame(height: 6)
+        .accessibilityHidden(true)
     }
 
-    private func topModelDescription(_ entry: TokenHistory.ProviderTotal) -> String? {
-        guard let model = entry.topModel, let share = entry.topModelShare else { return nil }
-        return "\(ModelNaming.display(model)) · \(percent(share)) of provider total"
+    private func recordedPart(_ entry: TokenHistory.ProviderTotal) -> some View {
+        HStack(spacing: 5) {
+            RoundedRectangle(cornerRadius: 2, style: .continuous).fill(color(entry.id)).frame(width: 8, height: 8)
+            Label("\(TokenHistory.compact(entry.recordedTokens)) here", systemImage: "internaldrive").labelStyle(CompactLabelStyle())
+        }
+        .font(BridgeFont.caption).foregroundStyle(BridgeTheme.textSecondary)
+        .help("Recorded by this app on this Mac")
+    }
+
+    private func importedPart(_ entry: TokenHistory.ProviderTotal) -> some View {
+        HStack(spacing: 5) {
+            RoundedRectangle(cornerRadius: 2, style: .continuous).fill(color(entry.id).opacity(0.4)).frame(width: 8, height: 8)
+            Label("\(TokenHistory.compact(entry.importedTokens)) imported", systemImage: "tray.and.arrow.down").labelStyle(CompactLabelStyle())
+        }
+        .font(BridgeFont.caption).foregroundStyle(BridgeTheme.textSecondary)
+        .help("Imported from: \(history?.importSource ?? "a file you chose in Settings")")
+    }
+
+    /// The provider's largest named model and its share of the provider's total.
+    private func topModel(_ entry: TokenHistory.ProviderTotal, model: String, share: Double) -> some View {
+        HStack(spacing: 9) {
+            SegmentRing(parts: [.init(id: model, fraction: share, color: color(entry.id))], size: 24, lineWidth: 3.5) { EmptyView() }
+            VStack(alignment: .leading, spacing: 1) {
+                Text(ModelNaming.display(model)).font(BridgeFont.captionMedium).foregroundStyle(BridgeTheme.textPrimary).lineLimit(1)
+                Text("\(percent(share)) of \(entry.name) · top model").font(BridgeFont.micro).foregroundStyle(BridgeTheme.textTertiary).lineLimit(1)
+            }
+        }
+        .padding(.top, 2)
+        .help("Share of this provider’s total, including imported tokens. Tokens without a model stay in the total.")
     }
 
     private func percent(_ share: Double) -> String {
@@ -370,67 +421,20 @@ struct TokenHistoryView: View {
         return value > 0 && value < 1 ? "<1%" : String(format: "%.0f%%", value)
     }
 
-    // MARK: Model evidence
+    // MARK: Google Antigravity
 
-    private func modelBreakdown(_ history: TokenHistory) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            DisclosureGroup(isExpanded: $showModels) {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(history.modelTotals) { row in
-                        modelTotalRow(row)
-                    }
-                }
-                .padding(.top, 8)
-            } label: {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Tokens by model")
-                        .font(BridgeFont.heading).foregroundStyle(BridgeTheme.textPrimary)
-                        .accessibilityAddTraits(.isHeader)
-                    let unknown = history.unclassifiedTokens
-                    let share = history.total > 0 ? Double(unknown) / Double(history.total) : 0
-                    Text("\(unknown.formatted()) tokens unclassified · \(percent(share)) of the total")
-                        .font(BridgeFont.caption).foregroundStyle(BridgeTheme.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("bridge.tokens.unclassified")
-                }
-            }
-            Text("Model counts use dated usage-event evidence. Codex turn settings, older records with unknown model provenance, and archives without matching model evidence stay unclassified.")
-                .font(BridgeFont.caption).foregroundStyle(BridgeTheme.textTertiary)
-                .fixedSize(horizontal: false, vertical: true)
-            if !history.antigravityModels.isEmpty {
-                Divider().padding(.vertical, 4)
-                AntigravityTokenRows(rows: history.antigravityModels)
-            }
+    /// Antigravity's own counters overlap (input and cache reads), so they are
+    /// shown apart and never join the totals above.
+    private func antigravityCard(_ history: TokenHistory) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            CardHeader(title: "Google Antigravity", icon: "sparkles", subtitle: "Reported separately · not in the totals above",
+                       info: "Antigravity reports input, cache reads and output per response, and the first two can overlap, so they aren’t added to the totals. Older Antigravity versions wrote neither a model nor token counts on each response; those responses are listed as “Model not recorded”, and a counter that wasn’t written shows as —.")
+            AntigravityTokenRows(rows: history.antigravityModels)
         }
-        .padding(16)
+        .padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(BridgeTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(BridgeTheme.surfaceBorder, lineWidth: 1))
-        .accessibilityIdentifier("bridge.tokens.model-breakdown")
-    }
-
-    private func modelTotalRow(_ row: TokenHistory.ModelTotal) -> some View {
-        let model = row.modelID.map { ModelNaming.display($0) } ?? "Unclassified"
-        let provider = name(row.providerID)
-        let source = row.rawModelIDs.isEmpty
-            ? (row.modelID.map { "Model ID: \($0)" } ?? "No matching model evidence")
-            : "Recorded model IDs: \(row.rawModelIDs.joined(separator: ", "))"
-        return HStack(alignment: .firstTextBaseline, spacing: 8) {
-            marker(row.providerID, size: 6).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(model).font(BridgeFont.secondaryMedium).foregroundStyle(BridgeTheme.textPrimary)
-                Text(provider).font(BridgeFont.micro).foregroundStyle(BridgeTheme.textSecondary)
-            }
-            .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 8)
-            Text(row.tokens.formatted())
-                .font(BridgeFont.numeral).monospacedDigit().foregroundStyle(BridgeTheme.textPrimary)
-        }
-        .padding(.vertical, 7)
-        .overlay(alignment: .bottom) { Divider().overlay(BridgeTheme.surfaceBorder) }
-        .help(source)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(model), \(provider), \(row.tokens.formatted()) tokens")
     }
 
     private func antigravityNote(_ usage: AntigravityReportedUsage? = nil) -> some View {
@@ -446,34 +450,34 @@ struct TokenHistoryView: View {
 
     // MARK: Key facts
 
+    /// Quick numbers, each with a glyph and, where it helps, a small trend.
     private func keyFacts(_ history: TokenHistory) -> some View {
-        let facts = Group {
-            fact("Last 7 days", TokenHistory.compact(history.lastSevenDays), "including today so far")
-            if let busiest = history.busiest {
-                fact("Busiest day", TokenHistory.compact(busiest.total), dayLabel(busiest.start))
-            }
-            if let average = history.averagePerActiveDay {
-                fact("Typical active day", TokenHistory.compact(average), "average of days with any usage")
-            }
-            fact("Active days", history.activeDays.formatted(), "of \(history.spanDays.formatted()) since the first record")
+        let weeks = history.weeks()
+        var items = [MetricItem(title: "Last 7 days", icon: "calendar", value: TokenHistory.compact(history.lastSevenDays),
+                                footnote: "including today so far", series: history.lastSevenDayTotals.map { Double($0) })]
+        if let busiest = history.busiest {
+            // The weeks from the busiest one to now, its bar picked out, when it's recent enough to show.
+            let index = weeks.lastIndex { $0.start <= busiest.start }
+            let window = index.map { weeks.count - $0 } ?? 0
+            let shown = window > 0 && window <= 26 ? Array(weeks.suffix(max(window, min(12, weeks.count)))) : []
+            items.append(MetricItem(title: "Busiest day", icon: "flame", value: TokenHistory.compact(busiest.total),
+                                    footnote: "\(dayLabel(busiest.start)) · by week", series: shown.map { Double($0.total) },
+                                    emphasis: shown.firstIndex { $0.start == index.map { weeks[$0].start } }))
         }
-        return ViewThatFits(in: .horizontal) {
-            HStack(alignment: .top, spacing: 12) { facts }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 200), spacing: 12)], spacing: 12) { facts }
+        if let average = history.averagePerActiveDay {
+            items.append(MetricItem(title: "Typical active day", icon: "gauge.with.dots.needle.50percent", value: TokenHistory.compact(average),
+                                    footnote: "per day with any usage"))
         }
-    }
-
-    private func fact(_ title: String, _ value: String, _ note: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(BridgeFont.captionMedium).foregroundStyle(BridgeTheme.textTertiary)
-            Text(value).font(.system(size: 22, weight: .semibold, design: .rounded)).monospacedDigit().foregroundStyle(BridgeTheme.textPrimary)
-            Text(note).font(BridgeFont.caption).foregroundStyle(BridgeTheme.textTertiary).lineLimit(1)
+        // Days with any usage in each of the last twelve weeks; a week ends where the next begins.
+        let recentStarts = weeks.suffix(12).map(\.start)
+        let activeByWeek = recentStarts.indices.map { index -> Double? in
+            let end = index + 1 < recentStarts.count ? recentStarts[index + 1] : .distantFuture
+            return Double(history.days.filter { $0.total > 0 && $0.start >= recentStarts[index] && $0.start < end }.count)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 16).padding(.vertical, 13)
-        .background(BridgeTheme.surface.opacity(0.7), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(BridgeTheme.surfaceBorder, lineWidth: 1))
-        .accessibilityElement(children: .combine)
+        items.append(MetricItem(title: "Active days", icon: "calendar.badge.checkmark", value: history.activeDays.formatted(),
+                                footnote: "of \(history.spanDays.formatted()) days · by week",
+                                series: activeByWeek))
+        return MetricStrip(items: items)
     }
 
     // MARK: Weekly volume
@@ -529,11 +533,12 @@ struct TokenHistoryView: View {
             } label: {
                 Text("Month by month").font(BridgeFont.secondaryMedium).foregroundStyle(BridgeTheme.textSecondary)
             }
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(footerLine(history))
-                    .font(BridgeFont.caption).foregroundStyle(BridgeTheme.textTertiary)
-                InfoButton(title: "How this is measured", text: TokenHistory.method)
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .center, spacing: 14) { footerChips(history) }
+                VStack(alignment: .leading, spacing: 6) { footerChips(history) }
             }
+            .labelStyle(CompactLabelStyle())
+            .font(BridgeFont.caption).foregroundStyle(BridgeTheme.textTertiary)
             if history.undatedTokens > 0 {
                 Text("\(TokenHistory.compact(history.undatedTokens)) more tokens are recorded without a date, so they are not on the line.")
                     .font(BridgeFont.caption).foregroundStyle(BridgeTheme.textTertiary)
@@ -542,10 +547,16 @@ struct TokenHistoryView: View {
         .padding(.top, 4)
     }
 
-    private func footerLine(_ history: TokenHistory) -> String {
-        var line = "Dated local usage · input, cache and output tokens · updated \(history.generatedAt.formatted(date: .omitted, time: .shortened))"
-        if history.hasImport { line += " · includes \(TokenHistory.compact(history.importedTokens)) imported from \(history.importSource ?? "a file"), removable in Settings" }
-        return line
+    @ViewBuilder private func footerChips(_ history: TokenHistory) -> some View {
+        HStack(spacing: 5) {
+            Label("Updated \(history.generatedAt.formatted(date: .omitted, time: .shortened))", systemImage: "clock")
+            InfoButton(title: "How this is measured", text: TokenHistory.method)
+        }
+        Label("Input, cache and output tokens, dated on this Mac", systemImage: "square.stack.3d.up")
+        if history.hasImport {
+            Label("\(TokenHistory.compact(history.importedTokens)) imported from \(history.importSource ?? "a file")", systemImage: "tray.and.arrow.down")
+                .help("Remove or replace the imported file in Settings.")
+        }
     }
 
     private func monthTable(_ history: TokenHistory) -> some View {

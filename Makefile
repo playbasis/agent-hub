@@ -27,6 +27,7 @@ test:
 	swift test --package-path apps/MenuBar
 	@if command -v python3 >/dev/null; then python3 -I scripts/check-workspace-contracts.py; else echo "python3 not found; skipped the workspace contract cross-check"; fi
 	@if command -v python3 >/dev/null; then python3 -BI scripts/tests/test_project_memory_trial.py && python3 -BI -m unittest discover -s scripts/tests -p 'test_trial_*.py'; else echo "python3 not found; skipped the Project Memory trial recorder tests"; fi
+	@if command -v python3 >/dev/null; then python3 -BI scripts/tests/test_token_history_import_add_models.py; else echo "python3 not found; skipped the token history import tests"; fi
 
 hygiene:
 	./scripts/check-clean.sh

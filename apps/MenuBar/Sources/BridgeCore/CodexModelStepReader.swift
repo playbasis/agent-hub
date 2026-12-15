@@ -48,7 +48,7 @@ enum CodexModelStepReader {
     private static let maximumLineBytes = 1_024 * 1_024
     private static let maximumSteps = 50_000
     private static let maximumTurns = 2_048
-    private static let relevantMarkers = ["\"turn_context\"", "\"task_started\"", "\"task_complete\"", "\"task_failed\"", "\"turn_aborted\"", "\"token_count\""].map { Data($0.utf8) }
+    private static let relevantMarkers = ["\"turn_context\"", "\"task_started\"", "\"task_complete\"", "\"task_failed\"", "\"turn_aborted\"", "\"token_count\"", "\"model_reroute\""].map { Data($0.utf8) }
     /// Skill reads are rare; a line is decoded for them only when it names a
     /// SKILL.md and is a completed item. Codex reads skills early in long
     /// sessions, so the whole-history pass is the one that can see them.
@@ -74,6 +74,9 @@ enum CodexModelStepReader {
         var replaying = false
         var seenIDs = Set<String>()
         var signatures: [String: Int] = [:]
+        /// The model Codex reported rerouting this turn to; later usage in the
+        /// turn belongs to it, not to the turn's setting.
+        var reroutedTo: String?
     }
 
     private struct State {
@@ -168,6 +171,13 @@ enum CodexModelStepReader {
                 if currentTurn == id { currentTurn = nil }
             case "context_compacted":
                 break
+            case "model_reroute":
+                guard let id = nativeID(payload["turn_id"]) ?? currentTurn,
+                      let target = trimmed(payload["to_model"]) ?? trimmed(payload["toModel"]) else {
+                    gap("A model reroute had no turn or target model."); return
+                }
+                ensure(id)
+                turns[id]?.reroutedTo = target
             case "token_count":
                 consumeUsage(payload, timestamp: timestamp)
             default: break
@@ -258,7 +268,7 @@ enum CodexModelStepReader {
                 return
             }
             let eventModel = trimmed(info["model"]) ?? trimmed(payload["model"])
-            let model = eventModel ?? turn.value.model
+            let model = eventModel ?? turn.reroutedTo ?? turn.value.model
             let effort = trimmed(info["effort"]) ?? trimmed(payload["effort"]) ?? turn.value.effort
             let speed = CodexReportedSpeed.read(info) ?? CodexReportedSpeed.read(payload)
                 ?? (model == turn.value.model ? turn.value.speed : nil)
@@ -270,7 +280,8 @@ enum CodexModelStepReader {
             turn.value.modelSteps.append(ActivityModelStep(id: stepID, timestamp: timestamp, model: model, effort: effort,
                                                           speed: speed.flatMap(CodexReportedSpeed.init(rawValue:)),
                                                           usage: usage.usage,
-                                                          evidence: eventModel == nil ? "codex-usage-context-model/1" : "codex-usage-event-model/1",
+                                                          evidence: eventModel != nil ? "codex-usage-event-model/1"
+                                                              : turn.reroutedTo != nil ? "codex-usage-reroute-model/1" : "codex-usage-context-model/1",
                                                           usageIsPartial: partial))
             turn.signatures[signatureHash] = turn.segment
             stepCount += 1

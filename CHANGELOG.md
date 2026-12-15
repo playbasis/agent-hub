@@ -4,6 +4,14 @@
 
 ### Added
 
+- **Usage → Tokens** names the model for most tokens: Codex usage takes the
+  model set for its turn, and an import can carry a per-day model split
+  (`series[].models`, see [the import format](docs/TOKEN-HISTORY-IMPORT.md)).
+  Each token gets at most one model and no total changes. The rest stays
+  unclassified, with the reason shown, and History Recovery is one click away.
+  The page now uses a coverage ring, source tiles, filter chips, per-model
+  share bars and small trend charts instead of lines of text.
+
 - [History recovery](docs/HISTORY-RECOVERY.md) for Codex and Claude Code.
   Preview verified gaps, apply a batch and undo it from the receipt.
   Includes archived and compressed Codex rollouts and Claude subagent history.

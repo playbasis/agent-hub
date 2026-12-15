@@ -53,6 +53,23 @@ final class CodexModelStepReaderTests: XCTestCase {
         XCTAssertEqual(ActivityMetrics.knownTotal(turn.modelSteps.map(\.usage.total)), 20)
     }
 
+    /// Codex can reroute a turn to another model (a safety reroute). Usage
+    /// after the reroute belongs to the model it names, not the turn setting.
+    func testARecordedRerouteRenamesTheRestOfItsTurnOnly() throws {
+        let file = try write([start("t"), context("t", model: "context-a"), usage(10),
+                              line("event_msg", ["type": "model_reroute", "turn_id": "t", "from_model": "context-a",
+                                                 "to_model": "rerouted-b", "reason": "high_risk_cyber_activity"]),
+                              usage(20), finish("t"),
+                              start("u", at: 40), context("u", model: "context-a"), usage(30, at: 50), finish("u", at: 60)])
+        let result = read(.init(), file)
+        let first = try XCTUnwrap(result.turns["t"])
+        XCTAssertEqual(first.modelSteps.map(\.model), ["context-a", "rerouted-b"])
+        XCTAssertEqual(first.modelSteps.map(\.evidence), ["codex-usage-context-model/1", "codex-usage-reroute-model/1"])
+        let next = try XCTUnwrap(result.turns["u"])
+        XCTAssertEqual(next.modelSteps.map(\.model), ["context-a"], "A reroute never leaks into the next turn")
+        XCTAssertEqual(next.modelSteps.map(\.evidence), ["codex-usage-context-model/1"])
+    }
+
     private func write(_ lines: [String], name: String = "rollout.jsonl") throws -> URL {
         let file = directory.appendingPathComponent(name)
         try (lines.joined(separator: "\n") + "\n").write(to: file, atomically: true, encoding: .utf8)
