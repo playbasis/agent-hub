@@ -602,12 +602,57 @@ public enum ActivityAccounting {
         var modelID: String
         var rawModelIDs: [String]
         var tokens: Int
+        var basis: TokenHistory.ModelBasis = .usageRecord
     }
 
-    static func tokenHistorySeries(_ report: Report, timeZone: TimeZone) -> (series: Series, models: [DatedModelTokens]) {
+    /// Dated tokens with no model, and why. Together with `DatedModelTokens`
+    /// they account for every authoritative token of the day exactly once.
+    struct DatedUnnamedTokens: Sendable {
+        var day: Date
+        var providerID: String
+        var cause: TokenHistory.UnnamedCause
+        var tokens: Int
+    }
+
+    enum ModelAttribution: Equatable {
+        case named(modelID: String, raw: String, basis: TokenHistory.ModelBasis)
+        case unnamed(TokenHistory.UnnamedCause)
+    }
+
+    /// How one usage receipt can be attached to a model, or why it can't.
+    /// Totals never depend on this: it only labels tokens already counted.
+    static func modelAttribution(_ receipt: ActivityAccountingReceipt) -> ModelAttribution {
+        if receipt.kind == .nativeUsageRemainder { return .unnamed(.wholeTurnUsage) }
+        let basis: TokenHistory.ModelBasis
+        if receipt.provider == .codex {
+            switch receipt.evidence {
+            case "codex-usage-event-model/1": basis = .usageRecord
+            // The model Codex wrote for the turn the usage belongs to (or the
+            // one it reported rerouting that turn to). One model per turn.
+            case "codex-usage-context-model/1", "codex-usage-reroute-model/1": basis = .turnSetting
+            // Saved before the reader kept where the model came from.
+            default: return .unnamed(.olderRecords)
+            }
+        } else {
+            basis = .usageRecord
+        }
+        guard let raw = ActivityModelAccounting.normalized(receipt.model) else { return .unnamed(.noModel) }
+        guard let modelID = RecordedModelIdentity.accountingModel(raw, provider: receipt.provider) else {
+            return .unnamed(.unrecognisedModel)
+        }
+        return .named(modelID: modelID, raw: raw, basis: basis)
+    }
+
+    static func tokenHistorySeries(_ report: Report, timeZone: TimeZone)
+        -> (series: Series, models: [DatedModelTokens], unnamed: [DatedUnnamedTokens]) {
         struct ModelKey: Hashable {
             let providerID: String
             let modelID: String
+            let basis: TokenHistory.ModelBasis
+        }
+        struct CauseKey: Hashable {
+            let providerID: String
+            let cause: TokenHistory.UnnamedCause
         }
         func seriesID(_ receipt: ActivityAccountingReceipt) -> String {
             guard receipt.provider == .codex else { return receipt.provider.rawValue }
@@ -618,26 +663,32 @@ public enum ActivityAccounting {
             }
         }
         var evidence: [DatedModelTokens] = []
+        var unnamed: [DatedUnnamedTokens] = []
         let series = Self.series(report, granularity: .day, timeZone: timeZone, providerKey: seriesID) { day, receipts in
             var grouped: [ModelKey: (amounts: [Int?], raw: Set<String>)] = [:]
+            var causes: [CauseKey: [Int?]] = [:]
             for receipt in receipts where contributesUsage(receipt) && receipt.usage.hasAuthoritativeProvenance {
-                // Codex legacy and turn-context associations remain available
-                // to Models and estimates, but aren't event-level evidence.
-                if receipt.provider == .codex && receipt.evidence != "codex-usage-event-model/1" { continue }
-                guard let amount = nonnegative(receipt.usage.total), amount > 0,
-                      let raw = ActivityModelAccounting.normalized(receipt.model),
-                      let modelID = RecordedModelIdentity.accountingModel(raw, provider: receipt.provider) else { continue }
-                let key = ModelKey(providerID: seriesID(receipt), modelID: modelID)
-                grouped[key, default: ([], [])].amounts.append(amount)
-                grouped[key, default: ([], [])].raw.insert(raw)
+                guard let amount = nonnegative(receipt.usage.total), amount > 0 else { continue }
+                switch modelAttribution(receipt) {
+                case .named(let modelID, let raw, let basis):
+                    let key = ModelKey(providerID: seriesID(receipt), modelID: modelID, basis: basis)
+                    grouped[key, default: ([], [])].amounts.append(amount)
+                    grouped[key, default: ([], [])].raw.insert(raw)
+                case .unnamed(let cause):
+                    causes[CauseKey(providerID: seriesID(receipt), cause: cause), default: []].append(amount)
+                }
             }
             for (key, value) in grouped {
                 guard let tokens = knownTotal(value.amounts).value else { continue }
                 evidence.append(DatedModelTokens(day: day, providerID: key.providerID, modelID: key.modelID,
-                                                rawModelIDs: value.raw.sorted(), tokens: tokens))
+                                                rawModelIDs: value.raw.sorted(), tokens: tokens, basis: key.basis))
+            }
+            for (key, amounts) in causes {
+                guard let tokens = knownTotal(amounts).value, tokens > 0 else { continue }
+                unnamed.append(DatedUnnamedTokens(day: day, providerID: key.providerID, cause: key.cause, tokens: tokens))
             }
         }
-        return (series, evidence)
+        return (series, evidence, unnamed)
     }
 
     private static func series(_ report: Report, granularity: ActivityAnalytics.Granularity, timeZone: TimeZone,

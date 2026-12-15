@@ -56,12 +56,60 @@ public struct TokenHistory: Equatable, Sendable {
         public var topModelShare: Double?
     }
 
+    /// How a model was attached to tokens. Labels only: no basis changes a
+    /// total, and every token carries at most one model.
+    public enum ModelBasis: String, CaseIterable, Comparable, Sendable {
+        /// The provider named the model on each usage record.
+        case usageRecord
+        /// Codex: the one model it wrote for the turn the usage belongs to.
+        case turnSetting
+        /// The imported file's own split of that day (a billing line, a
+        /// per-model stats cache), for days the import supplied.
+        case archive
+
+        public static func < (lhs: Self, rhs: Self) -> Bool {
+            allCases.firstIndex(of: lhs)! < allCases.firstIndex(of: rhs)!
+        }
+    }
+
+    /// Why tokens have no model. Every unclassified token has exactly one.
+    public enum UnnamedCause: String, CaseIterable, Comparable, Sendable {
+        /// Imported days whose file gives a total but no model split.
+        case archiveWithoutModels
+        /// Codex records saved before the reader kept where the model came from.
+        case olderRecords
+        /// Usage a provider reported for a whole turn, not per response.
+        case wholeTurnUsage
+        /// A usage record with no model name.
+        case noModel
+        /// A model name this app doesn't recognise as a model.
+        case unrecognisedModel
+        /// The day's model detail didn't reconcile with its recorded total.
+        case unreconciled
+
+        public static func < (lhs: Self, rhs: Self) -> Bool {
+            allCases.firstIndex(of: lhs)! < allCases.firstIndex(of: rhs)!
+        }
+    }
+
     public struct ModelTotal: Identifiable, Equatable, Sendable {
         public var providerID: String
+        /// The recorded model ID, or the imported file's own label. Nil for
+        /// the provider's unclassified tokens.
         public var modelID: String?
         public var rawModelIDs: [String]
         public var tokens: Int
+        /// A named row's tokens by how the model was attached; sums to `tokens`.
+        public var byBasis: [ModelBasis: Int] = [:]
+        /// The unclassified row's tokens by why; sums to `tokens`.
+        public var byCause: [UnnamedCause: Int] = [:]
         public var id: String { providerID + ":" + (modelID.map { "model:" + $0 } ?? "unclassified") }
+
+        public init(providerID: String, modelID: String?, rawModelIDs: [String], tokens: Int,
+                    byBasis: [ModelBasis: Int] = [:], byCause: [UnnamedCause: Int] = [:]) {
+            self.providerID = providerID; self.modelID = modelID; self.rawModelIDs = rawModelIDs; self.tokens = tokens
+            self.byBasis = byBasis; self.byCause = byCause
+        }
     }
 
     /// Running totals at the end of one day.
@@ -93,6 +141,11 @@ public struct TokenHistory: Equatable, Sendable {
     public var providers: [ProviderTotal]
     public var modelTotals: [ModelTotal]
     public var unclassifiedTokens: Int
+    /// Named tokens by how the model was attached, and unclassified tokens by
+    /// why. Together they sum to `total`.
+    public var namedByBasis: [ModelBasis: Int] = [:]
+    public var unclassifiedByCause: [UnnamedCause: Int] = [:]
+    public var namedTokens: Int { total - unclassifiedTokens }
     public var hasAntigravityWithoutTotals: Bool
     public var antigravityReportedUsage: AntigravityReportedUsage? = nil
     /// Parallel source fields, not extra tokens for the chart or its denominator.
@@ -106,6 +159,8 @@ public struct TokenHistory: Equatable, Sendable {
     public var activeDays: Int
     public var busiest: Day?
     public var lastSevenDays: Int
+    /// The same seven days as `lastSevenDays`, oldest first, for a trend.
+    public var lastSevenDayTotals: [Int] = []
     public var averagePerActiveDay: Int?
     /// Some records carry no token count, or a source was only partly read.
     public var isPartial: Bool
@@ -135,7 +190,8 @@ public struct TokenHistory: Equatable, Sendable {
                 return !receipt.usage.hasAuthoritativeProvenance || receipt.usage.total == nil || (receipt.usage.total ?? 0) < 0
             }
         )
-        var history = build(series: dated.series, datedModels: dated.models, sourcesPartial: report.sourceCoverageIsPartial,
+        var history = build(series: dated.series, datedModels: dated.models, datedUnnamed: dated.unnamed,
+                     sourcesPartial: report.sourceCoverageIsPartial,
                      now: clock, timeZone: timeZone, imported: imported,
                      antigravityWithoutTotals: antigravityWithoutTotals)
         if hasAntigravity {
@@ -162,7 +218,7 @@ public struct TokenHistory: Equatable, Sendable {
     }
 
     static func build(series: ActivityAccounting.Series, datedModels: [ActivityAccounting.DatedModelTokens] = [],
-                      sourcesPartial: Bool, now: Date, timeZone: TimeZone, imported: TokenHistoryImport? = nil,
+                      datedUnnamed: [ActivityAccounting.DatedUnnamedTokens] = [], sourcesPartial: Bool, now: Date, timeZone: TimeZone, imported: TokenHistoryImport? = nil,
                       antigravityWithoutTotals: Bool = false) -> TokenHistory? {
         var calendar = Calendar(identifier: .gregorian); calendar.timeZone = timeZone
         var partial = sourcesPartial || series.total.tokensArePartial || series.total.tokenOverflow || antigravityWithoutTotals
@@ -204,6 +260,8 @@ public struct TokenHistory: Equatable, Sendable {
         var names: [String: String] = [:]
         var importedByProvider: [String: Int] = [:]
         var importWinners = Set<DayProvider>()
+        // The imported file's own model split for a day it supplied.
+        var archiveSplits: [DayProvider: [String: Int]] = [:]
         let recordedTable = table
         let hasNativeAzure = recordedTable.values.contains { $0[azureID] != nil }
         if let imported {
@@ -229,6 +287,7 @@ public struct TokenHistory: Equatable, Sendable {
                     table[start, default: [:]][id, default: 0] += extra
                     importedByProvider[id, default: 0] += extra
                     importWinners.insert(DayProvider(day: start, providerID: id))
+                    if let split = entry.models?[text], !split.isEmpty { archiveSplits[DayProvider(day: start, providerID: id)] = split }
                 }
             }
         }
@@ -250,42 +309,88 @@ public struct TokenHistory: Equatable, Sendable {
         let sums = days.reduce(into: [String: Int]()) { sums, day in
             for (id, tokens) in day.byProvider { sums[id, default: 0] += tokens }
         }
-        let grouped = Dictionary(grouping: datedModels) { entry in
-            DayProvider(day: entry.day, providerID: entry.providerID)
-        }
-        var modelAmounts: [ModelKey: (tokens: Int, raw: Set<String>)] = [:]
+        // Every token of every day gets one model or one reason for none.
+        // Totals are fixed above; this only labels them, so nothing here can
+        // count a token twice: named + unclassified == total, day by day.
+        let namedRows = Dictionary(grouping: datedModels) { DayProvider(day: $0.day, providerID: $0.providerID) }
+        let unnamedRows = Dictionary(grouping: datedUnnamed) { DayProvider(day: $0.day, providerID: $0.providerID) }
+        struct RowKey: Hashable { let providerID: String; let modelID: String? }
+        struct RowAmount { var tokens = 0; var raw = Set<String>(); var byBasis: [ModelBasis: Int] = [:]; var byCause: [UnnamedCause: Int] = [:] }
+        var rows: [RowKey: RowAmount] = [:]
         for day in days {
             for (providerID, tokens) in day.byProvider {
                 let key = DayProvider(day: day.start, providerID: providerID)
-                var named = 0
-                // A larger flat import wins this day; its contents aren't
-                // identified merely because some native receipts survived.
-                if !importWinners.contains(key), let rows = grouped[key],
-                   let amount = ActivityMetrics.knownTotal(rows.map { Optional($0.tokens) }),
-                   amount <= (recordedTable[day.start]?[providerID] ?? 0),
-                   rows.allSatisfy({ $0.tokens > 0 && !$0.modelID.isEmpty }),
-                   Set(rows.map(\.modelID)).count == rows.count {
-                    for row in rows {
-                        let model = ModelKey(providerID: providerID, modelID: row.modelID)
-                        modelAmounts[model, default: (0, [])].tokens += row.tokens
-                        modelAmounts[model, default: (0, [])].raw.formUnion(row.rawModelIDs)
+                let recorded = min(tokens, recordedTable[day.start]?[providerID] ?? 0)
+                func name(_ modelID: String, raw: [String], basis: ModelBasis, _ amount: Int) {
+                    guard amount > 0 else { return }
+                    let row = RowKey(providerID: providerID, modelID: modelID)
+                    rows[row, default: RowAmount()].tokens += amount
+                    rows[row, default: RowAmount()].raw.formUnion(raw)
+                    rows[row, default: RowAmount()].byBasis[basis, default: 0] += amount
+                }
+                func unnamed(_ cause: UnnamedCause, _ amount: Int) {
+                    guard amount > 0 else { return }
+                    let row = RowKey(providerID: providerID, modelID: nil)
+                    rows[row, default: RowAmount()].tokens += amount
+                    rows[row, default: RowAmount()].byCause[cause, default: 0] += amount
+                }
+                if importWinners.contains(key), let split = archiveSplits[key] {
+                    // The file that supplied this day's total also split it, so
+                    // its split describes the whole day, recorded part included.
+                    var left = tokens
+                    for (label, amount) in split.sorted(by: { ($0.value, $1.key) > ($1.value, $0.key) }) {
+                        let take = min(amount, left)
+                        name(label, raw: [], basis: .archive, take)
+                        left -= take
                     }
-                    named = amount
+                    unnamed(.archiveWithoutModels, left)
+                    continue
                 }
-                if tokens > named {
-                    let unknown = ModelKey(providerID: providerID, modelID: nil)
-                    modelAmounts[unknown, default: (0, [])].tokens += tokens - named
+                // Recorded tokens: model detail is used only when it fits the
+                // recorded count. On a day a larger archive supplied, recorded
+                // detail still names what was recorded; only the excess the
+                // archive added stays unknown.
+                var left = recorded
+                if let models = namedRows[key],
+                   let amount = ActivityMetrics.knownTotal(models.map { Optional($0.tokens) }), amount <= recorded,
+                   models.allSatisfy({ $0.tokens > 0 && !$0.modelID.isEmpty }),
+                   Set(models.map { "\($0.basis.rawValue)|\($0.modelID)" }).count == models.count {
+                    for model in models { name(model.modelID, raw: model.rawModelIDs, basis: model.basis, model.tokens) }
+                    left -= amount
                 }
+                for reason in (unnamedRows[key] ?? []).sorted(by: { $0.cause < $1.cause }) {
+                    let take = min(reason.tokens, left)
+                    unnamed(reason.cause, take)
+                    left -= take
+                }
+                unnamed(.unreconciled, left)
+                unnamed(.archiveWithoutModels, tokens - recorded)
             }
+        }
+        // An imported label joins the recorded row it names ("GPT-5.5" and
+        // gpt-5.5); recorded rows are never merged with each other.
+        let recordedDisplay = Dictionary(grouping: rows.keys.filter { key in
+            key.modelID != nil && (rows[key]?.byBasis.keys.contains { $0 != .archive } ?? false)
+        }) { "\($0.providerID)|\(ModelNaming.display($0.modelID).lowercased())" }
+        for key in Array(rows.keys) where key.modelID != nil {
+            guard let amount = rows[key], amount.byBasis.keys.allSatisfy({ $0 == .archive }),
+                  let target = recordedDisplay["\(key.providerID)|\(ModelNaming.display(key.modelID).lowercased())"]?.first,
+                  target != key else { continue }
+            rows[target]?.tokens += amount.tokens
+            rows[target]?.byBasis[.archive, default: 0] += amount.tokens
+            rows[key] = nil
         }
         var modelTotals: [ModelTotal] = []
         var unclassifiedTokens = 0
-        for (key, value) in modelAmounts {
-            let rawIDs = Array(value.raw.sorted().prefix(12))
-            let row = ModelTotal(providerID: key.providerID, modelID: key.modelID,
-                                 rawModelIDs: rawIDs, tokens: value.tokens)
-            modelTotals.append(row)
+        var namedByBasis: [ModelBasis: Int] = [:]
+        var unclassifiedByCause: [UnnamedCause: Int] = [:]
+        for (key, value) in rows where value.tokens > 0 {
+            modelTotals.append(ModelTotal(providerID: key.providerID, modelID: key.modelID,
+                                          rawModelIDs: Array(value.raw.sorted().prefix(12)), tokens: value.tokens,
+                                          byBasis: value.byBasis, byCause: value.byCause))
             if key.modelID == nil { unclassifiedTokens += value.tokens }
+            namedByBasis.merge(value.byBasis, uniquingKeysWith: +)
+            unclassifiedByCause.merge(value.byCause, uniquingKeysWith: +)
         }
         modelTotals.sort { left, right in
             if left.tokens == right.tokens { return left.id < right.id }
@@ -308,14 +413,17 @@ public struct TokenHistory: Equatable, Sendable {
         let weekAgo = calendar.date(byAdding: .day, value: -7, to: today) ?? today
         // The seven calendar days ending today (today is partial; it says so
         // by being today's count so far).
-        let lastSeven = days.filter { $0.start > weekAgo && $0.start <= today }.reduce(0) { $0 + $1.total }
+        let recentDays = days.filter { $0.start > weekAgo && $0.start <= today }
+        let lastSeven = recentDays.reduce(0) { $0 + $1.total }
         return TokenHistory(timeZoneIdentifier: timeZone.identifier, days: days, providers: providers,
                             modelTotals: modelTotals, unclassifiedTokens: unclassifiedTokens,
+                            namedByBasis: namedByBasis, unclassifiedByCause: unclassifiedByCause,
                             hasAntigravityWithoutTotals: antigravityWithoutTotals, total: total,
                             importedTokens: importedTokens, importSource: importedTokens > 0 ? imported?.source : nil,
                             undatedTokens: max(0, series.unallocated.tokensKnown ?? 0), activeDays: active.count,
                             busiest: active.max { ($0.total, $1.start) < ($1.total, $0.start) },
-                            lastSevenDays: lastSeven, averagePerActiveDay: active.isEmpty ? nil : total / active.count,
+                            lastSevenDays: lastSeven, lastSevenDayTotals: recentDays.map(\.total),
+                            averagePerActiveDay: active.isEmpty ? nil : total / active.count,
                             isPartial: partial, generatedAt: now)
     }
 

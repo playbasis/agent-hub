@@ -96,6 +96,59 @@ enum BridgeTheme {
         return tones[abs(index) % tones.count]
     }
 
+    /// How a model was attached to tokens on the Tokens page: one brand ramp,
+    /// so it never reads as a provider or an imported series. "None" is the
+    /// quiet remainder, never an alarm colour.
+    static func modelBasis(_ basis: TokenHistory.ModelBasis?) -> Color {
+        switch basis {
+        case .usageRecord: return brand
+        case .turnSetting: return brandDeep
+        case .archive: return brandMuted
+        case nil: return Color.white.opacity(0.16)
+        }
+    }
+
+    /// The brand ramp's quietest step: evidence that came from a file.
+    static let brandMuted = Color(red: 86 / 255, green: 140 / 255, blue: 160 / 255)
+
+    /// The glyph for where a model name came from; nil is "no model".
+    static func modelBasisSymbol(_ basis: TokenHistory.ModelBasis?) -> String {
+        switch basis {
+        case .usageRecord: return "doc.text.magnifyingglass"
+        case .turnSetting: return "slider.horizontal.3"
+        case .archive: return "archivebox"
+        case nil: return "questionmark.circle"
+        }
+    }
+
+    /// A glyph's or label's tint for a basis: lifted from the bar colours so
+    /// small text stays readable on dark surfaces; "no model" reads as quiet text.
+    static func modelBasisGlyph(_ basis: TokenHistory.ModelBasis?) -> Color {
+        switch basis {
+        case .usageRecord: return brand
+        case .turnSetting: return Color(red: 122 / 255, green: 160 / 255, blue: 240 / 255)
+        case .archive: return Color(red: 138 / 255, green: 186 / 255, blue: 202 / 255)
+        case nil: return textSecondary
+        }
+    }
+
+    static func unnamedCauseSymbol(_ cause: TokenHistory.UnnamedCause) -> String {
+        switch cause {
+        case .archiveWithoutModels: return "archivebox"
+        case .olderRecords: return "clock.arrow.circlepath"
+        case .wholeTurnUsage: return "square.stack.3d.up"
+        case .noModel: return "tag.slash"
+        case .unrecognisedModel: return "questionmark.diamond"
+        case .unreconciled: return "arrow.left.arrow.right"
+        }
+    }
+
+    /// Greys for the parts of "no model", largest first: told apart, never alarming.
+    static func unnamedTone(_ index: Int) -> Color {
+        let steps = [0.42, 0.30, 0.22, 0.16, 0.12, 0.09]
+        return Color.white.opacity(steps[min(max(0, index), steps.count - 1)])
+    }
+
     // State
     static let success = Color(red: 52 / 255, green: 199 / 255, blue: 89 / 255)
     static let warning = Color(red: 255 / 255, green: 159 / 255, blue: 10 / 255)
@@ -364,6 +417,99 @@ struct ThinkingRing: View {
 }
 
 // MARK: - Gauges
+
+/// A ring cut into parts, each a fraction of one whole, drawn clockwise from
+/// the top in the order given, with any view in the middle. Fractions come
+/// from the caller; the ring never adds anything up itself.
+struct SegmentRing<Center: View>: View {
+    struct Part: Identifiable {
+        var id: String
+        var fraction: Double
+        var color: Color
+    }
+    var parts: [Part]
+    var size: CGFloat = 96
+    var lineWidth: CGFloat = 11
+    @ViewBuilder var center: () -> Center
+
+    private var slices: [(id: String, from: Double, to: Double, color: Color)] {
+        var start = 0.0
+        return parts.compactMap { part in
+            guard part.fraction.isFinite, part.fraction > 0 else { return nil }
+            let end = min(1, start + part.fraction)
+            defer { start = end }
+            return (part.id, start, end, part.color)
+        }
+    }
+
+    var body: some View {
+        let gap = slices.count > 1 ? 0.004 : 0
+        ZStack {
+            Circle().stroke(BridgeTheme.wellBorder, lineWidth: lineWidth)
+            ForEach(slices, id: \.id) { slice in
+                Circle()
+                    .trim(from: slice.from + gap, to: max(slice.from + gap, slice.to - gap))
+                    .stroke(slice.color, style: StrokeStyle(lineWidth: lineWidth, lineCap: .butt))
+                    .rotationEffect(.degrees(-90))
+            }
+            center()
+        }
+        .frame(width: size, height: size)
+    }
+}
+
+/// A glyph in a softly tinted well: the symbol names the thing, the tint
+/// ties it to its series.
+struct IconBadge: View {
+    var symbol: String
+    var tint: Color
+    var size: CGFloat = 26
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.system(size: size * 0.46, weight: .semibold))
+            .foregroundStyle(tint)
+            .frame(width: size, height: size)
+            .background(tint.opacity(0.16), in: RoundedRectangle(cornerRadius: size * 0.3, style: .continuous))
+            .accessibilityHidden(true)
+    }
+}
+
+/// A short label with its glyph, tinted, in a capsule.
+struct GlyphChip: View {
+    var text: String
+    var symbol: String
+    var tint: Color
+
+    var body: some View {
+        HStack(spacing: 3) {
+            Image(systemName: symbol).font(.system(size: 8.5, weight: .bold))
+            Text(text).font(BridgeFont.micro).lineLimit(1)
+        }
+        .foregroundStyle(tint)
+        .padding(.horizontal, 6).padding(.vertical, 2)
+        .background(tint.opacity(0.14), in: Capsule())
+    }
+}
+
+/// A thin track with a filled share, for a fraction of a whole.
+struct ShareTrack: View {
+    var fraction: Double
+    var tint: Color
+    var height: CGFloat = 4
+
+    var body: some View {
+        GeometryReader { geometry in
+            ZStack(alignment: .leading) {
+                Capsule().fill(BridgeTheme.wellBorder)
+                Capsule().fill(tint)
+                    .frame(width: fraction.isFinite && fraction > 0 ? max(height, geometry.size.width * min(1, fraction)) : 0)
+            }
+        }
+        .frame(height: height)
+        .accessibilityHidden(true)
+    }
+}
 
 /// Circular usage gauge. The bright arc is what remains; the colour turns
 /// amber past 75% used and red past 90%.

@@ -21,8 +21,14 @@ public struct TokenHistoryImport: Codable, Equatable, Sendable {
         public var label: String
         /// Calendar day ("2026-03-14") to total tokens that day.
         public var days: [String: Int]
+        /// Optional, per day: how the source itself split that day's tokens
+        /// by model ("GPT-5.5" to tokens). A day may name less than its total;
+        /// the rest stays unclassified. Absent in files that never had it.
+        public var models: [String: [String: Int]]?
 
-        public init(id: String, label: String, days: [String: Int]) { self.id = id; self.label = label; self.days = days }
+        public init(id: String, label: String, days: [String: Int], models: [String: [String: Int]]? = nil) {
+            self.id = id; self.label = label; self.days = days; self.models = models
+        }
     }
 
     public var schema: String
@@ -45,10 +51,13 @@ public struct TokenHistoryImport: Codable, Equatable, Sendable {
     /// A day above this is a typo or a unit mix-up, not usage.
     public static let maximumDailyTokens = 10_000_000_000_000
     public static let localProviders: Set<String> = ["claude", "codex", "grok", "antigravity"]
+    /// Model labels one day may name.
+    public static let maximumModelsPerDay = 40
 
     public enum Failure: LocalizedError, Equatable {
         case tooLarge, notJSON, wrongSchema, noSeries, tooManySeries, tooManyDays
         case badSeriesID(String), duplicateSeries(String), badLabel(String), badDate(String), badTokens(String)
+        case badModels(String)
 
         public var errorDescription: String? {
             switch self {
@@ -63,6 +72,7 @@ public struct TokenHistoryImport: Codable, Equatable, Sendable {
             case .badLabel(let id): return "The series \"\(id)\" needs a short name to show."
             case .badDate(let text): return "\"\(text)\" isn't a calendar day written like 2026-03-14."
             case .badTokens(let day): return "The token count for \(day) isn't a sensible whole number."
+            case .badModels(let day): return "The model split for \(day) doesn't fit that day: each model needs a short name and a whole count, and together they can't exceed the day's total."
             }
         }
     }
@@ -101,7 +111,32 @@ public struct TokenHistoryImport: Codable, Equatable, Sendable {
                       tokens >= 0, tokens <= maximumDailyTokens else { throw Failure.badTokens(day) }
                 if tokens > 0 { days[day] = tokens }
             }
-            result.append(Series(id: id, label: label, days: days))
+            var models: [String: [String: Int]]?
+            if let raw = entry["models"] {
+                guard let rawModels = raw as? [String: Any] else { throw Failure.badModels(id) }
+                var checked: [String: [String: Int]] = [:]
+                for (day, value) in rawModels {
+                    // A split must belong to a day this series counts, and
+                    // can't name more than that day's total.
+                    guard let split = value as? [String: Any], split.count <= maximumModelsPerDay,
+                          let total = days[day] ?? (rawDays[day] != nil ? 0 : nil) else { throw Failure.badModels(String(day.prefix(24))) }
+                    var named: [String: Int] = [:]
+                    var sum = 0
+                    for (name, count) in split {
+                        let label = clean(name, limit: 40)
+                        guard !label.isEmpty, label == name, named[label] == nil,
+                              let number = count as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+                              let tokens = Int(exactly: number.int64Value), Double(tokens) == number.doubleValue,
+                              tokens >= 0, tokens <= maximumDailyTokens else { throw Failure.badModels(day) }
+                        sum += tokens
+                        if tokens > 0 { named[label] = tokens }
+                    }
+                    guard sum <= total else { throw Failure.badModels(day) }
+                    if !named.isEmpty { checked[day] = named }
+                }
+                models = checked.isEmpty ? nil : checked
+            }
+            result.append(Series(id: id, label: label, days: days, models: models))
         }
         guard result.contains(where: { !$0.days.isEmpty }) else { throw Failure.noSeries }
         let source = clean(root["source"] as? String, limit: 80)

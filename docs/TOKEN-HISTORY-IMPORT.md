@@ -27,14 +27,30 @@ Nothing is imported automatically, and the app never looks for such a file.
   of accounting totals elsewhere in the app.
 - **Remove import** deletes the copy and returns the page to recorded data only.
 
-**Tokens by model** uses the dated receipts behind the same provider totals.
-When an archive's higher count replaces a day, that day's model allocation
-is unclassified. An archive tied with native history leaves the dated native
-breakdown intact. Outside imports and missing labels also stay unclassified.
-Antigravity output-only receipts do not supply a combined token total.
-For Codex, a turn-context model is retained as context, not treated as a
-per-usage-event model. Older Codex steps did not distinguish these sources,
-so their model allocation is unclassified; their token totals are unchanged.
+**Which models** labels tokens that are already counted; it never changes a
+total, and every token gets at most one model. Each day and provider is split
+into named tokens and unclassified tokens, and the two always add up to that
+day's total. A model comes from one of three places, shown as its basis:
+
+| Basis | Where the model comes from |
+| --- | --- |
+| Named on each request | The provider wrote the model on every usage record (Claude Code requests, Codex usage events that carry a model, Antigravity responses with a combined total). |
+| Model set for the turn | Codex writes one model for each turn (`turn_context`) and reports usage for that turn. This is the model the Models page already credits. If Codex records a reroute to another model in that turn, usage after it takes the rerouted model. |
+| From your imported archive | The import's own per-day split (`series[].models`, below), used only on days the import supplied. |
+
+Unclassified tokens carry one reason each: imported days with no model split
+(or the part of an archive day above the recorded count); older Codex records
+saved before the reader kept where the model came from; usage a provider
+reported for a whole turn rather than per response; records with no or an
+unrecognised model name; and days whose per-model detail didn't add up to the
+recorded total, where none of it is used.
+
+When an archive's higher count replaces a day, the archive's own split (if it
+has one) describes that whole day. Without one, the recorded part of the day
+keeps its models and only the difference the archive added is unclassified:
+the larger archive day contains what was recorded here, the same assumption
+that lets it replace the recorded count. Antigravity output-only receipts do
+not supply a combined token total.
 
 ## File format
 
@@ -44,7 +60,8 @@ so their model allocation is unclassified; their token totals are unchanged.
   "source": "Azure billing export, Jan to Jul 2026",
   "series": [
     { "id": "azure-openai", "label": "Azure OpenAI",
-      "days": { "2026-01-03": 41200000, "2026-01-04": 38900000 } }
+      "days": { "2026-01-03": 41200000, "2026-01-04": 38900000 },
+      "models": { "2026-01-03": { "GPT-5.5": 40000000, "GPT Image": 1200000 } } }
   ]
 }
 ```
@@ -57,6 +74,7 @@ so their model allocation is unclassified; their token totals are unchanged.
 | `series[].id` | lowercase letters, digits, hyphens; 1 to 32 characters; unique |
 | `series[].label` | plain text, up to 40 characters, shown on the page |
 | `series[].days` | calendar day `YYYY-MM-DD` to a whole number of tokens |
+| `series[].models` | optional; a day in `days` to its split by model, as the source recorded it: up to 40 names of 1 to 40 characters, each a whole number of tokens, together no more than that day's total |
 
 A day is a calendar date, not a moment: `2026-03-14` is March 14 wherever you
 are. Counts follow the same rule as the rest of the app: fresh input + cache
@@ -79,3 +97,22 @@ scripts/token-history-import-from-days.py usage.json --out import.json \
 
 `--series COLUMN=ID:Label` maps a column to a series; repeat it for several. It
 reads only the file you name.
+
+## Adding a model split to an existing file
+
+`scripts/token-history-import-add-models.py` adds `series[].models` to an
+import you already have, without changing any day's total:
+
+```sh
+scripts/token-history-import-add-models.py import.json split.json --out import-with-models.json
+```
+
+`split.json` maps a series id to days to models
+(`{"azure-openai": {"2026-01-03": {"GPT-5.5": 40000000}}}`). Take the split
+from the source the day's total came from (billing lines, a per-model stats
+cache), and only where that source's day total matches the import's. A day
+whose models can only be estimated is better left out: it stays unclassified.
+The script refuses a split for a missing day or series, a count that isn't a
+whole number, or a day whose split exceeds its total, and it checks that no
+total changed before writing. Import the new file in Settings to replace the
+old one.

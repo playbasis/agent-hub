@@ -177,6 +177,7 @@ final class TokenHistoryTests: XCTestCase {
     func testLastSevenDaysCoverTodayAndTheSixBefore() throws {
         let history = try XCTUnwrap(sample())
         XCTAssertEqual(history.lastSevenDays, 3_800, "Day 2 ago (3,000) and today (800); the day 18 ago is outside")
+        XCTAssertEqual(history.lastSevenDayTotals, [0, 0, 0, 0, 3_000, 0, 800], "The same seven days, oldest first, for the trend")
         XCTAssertEqual(history.averagePerActiveDay, 2_500)
     }
 
@@ -275,8 +276,11 @@ final class TokenHistoryTests: XCTestCase {
         XCTAssertEqual(view.providers.first { $0.id == "import:separate" }?.tokens, 11)
         XCTAssertEqual(view.total, 341)
         XCTAssertEqual(view.modelTotals.reduce(0) { $0 + $1.tokens }, view.total)
-        XCTAssertEqual(view.modelTotals.first { $0.providerID == entry.id && $0.modelID != nil }?.tokens, 120)
-        XCTAssertEqual(view.modelTotals.first { $0.providerID == entry.id && $0.modelID == nil }?.tokens, 160)
+        // Recorded detail names what was recorded on every day, including the
+        // day the archive was larger; only what the archive added is unknown.
+        XCTAssertEqual(view.modelTotals.first { $0.providerID == entry.id && $0.modelID != nil }?.tokens, 160)
+        XCTAssertEqual(view.modelTotals.first { $0.providerID == entry.id && $0.modelID == nil }?.tokens, 120)
+        XCTAssertEqual(view.modelTotals.first { $0.providerID == entry.id && $0.modelID == nil }?.byCause, [.archiveWithoutModels: 120])
     }
 
     /// Claude Code and Codex are recorded here too. Adding an archive on top
@@ -304,9 +308,12 @@ final class TokenHistoryTests: XCTestCase {
         let topped = try XCTUnwrap(TokenHistory.build(overview: overview([recorded]), now: now, timeZone: utc, imported: bigger))
         XCTAssertEqual(topped.total, 1_800)
         XCTAssertEqual(topped.importedTokens, 800)
-        XCTAssertEqual(topped.unclassifiedTokens, 1_800, "Don't borrow model labels from a lower overlapping native count")
-        XCTAssertNil(topped.providers[0].topModel)
-        XCTAssertEqual(topped.modelTotals.map(\.tokens), [1_800])
+        // The archive's larger day contains what was recorded: the recorded
+        // 1,000 keep their model, and only the 800 the archive added is unknown.
+        XCTAssertEqual(topped.unclassifiedTokens, 800)
+        XCTAssertEqual(topped.unclassifiedByCause, [.archiveWithoutModels: 800])
+        XCTAssertEqual(topped.providers[0].topModel, "m")
+        XCTAssertEqual(topped.modelTotals.map(\.tokens), [1_000, 800])
     }
 
     func testAntigravityVariantLabelsReconcileAndDoNotCrossHarnesses() throws {
@@ -335,7 +342,9 @@ final class TokenHistoryTests: XCTestCase {
         let imported = importFile([("antigravity", "Archive", [isoDay(2): 40])])
         let merged = try XCTUnwrap(TokenHistory.build(overview: snapshots, now: now, timeZone: utc, imported: imported))
         XCTAssertEqual(merged.total, 70)
-        XCTAssertEqual(merged.unclassifiedTokens, 40)
+        XCTAssertEqual(merged.unclassifiedTokens, 5, "The archive's day of 40 keeps the 35 recorded with their model; only its extra 5 is unknown")
+        XCTAssertEqual(merged.unclassifiedByCause, [.archiveWithoutModels: 5])
+        assertEveryTokenLabelledOnce(merged)
         XCTAssertEqual(merged.providers.filter { $0.agent == .antigravity }.map(\.tokens), [55])
     }
 
@@ -368,7 +377,7 @@ final class TokenHistoryTests: XCTestCase {
         XCTAssertTrue(history.isPartial)
     }
 
-    func testCodexContextAndLegacyModelStayUnclassifiedWithoutChangingTotals() throws {
+    func testCodexTurnSettingIsNamedButOlderRecordsStayUnclassifiedWithoutChangingTotals() throws {
         var context = session(.codex, model: "context-a", daysAgo: 3, tokens: 10, id: "context")
         context.turns[0].modelSteps?[0].evidence = "codex-usage-context-model/1"
         let event = session(.codex, model: "event-b", daysAgo: 2, tokens: 20, id: "event")
@@ -382,9 +391,79 @@ final class TokenHistoryTests: XCTestCase {
         XCTAssertEqual(report.modelRows.first { $0.name == "old-model" }?.tokens, 30)
         let history = try XCTUnwrap(TokenHistory.build(overview: snapshot, now: now, timeZone: utc))
         XCTAssertEqual(history.total, 100)
-        XCTAssertEqual(history.unclassifiedTokens, 80)
-        XCTAssertEqual(history.modelTotals.first { $0.modelID == "event-b" }?.tokens, 20)
-        XCTAssertFalse(history.modelTotals.contains { $0.modelID == "context-a" || $0.modelID == "old-model" })
+        XCTAssertEqual(history.unclassifiedTokens, 70)
+        XCTAssertEqual(history.unclassifiedByCause, [.olderRecords: 30, .noModel: 40])
+        XCTAssertEqual(history.namedByBasis, [.turnSetting: 10, .usageRecord: 20])
+        XCTAssertEqual(history.modelTotals.first { $0.modelID == "context-a" }?.byBasis, [.turnSetting: 10],
+                       "The same tokens the Models page credits to the turn's model")
+        XCTAssertEqual(history.modelTotals.first { $0.modelID == "event-b" }?.byBasis, [.usageRecord: 20])
+        XCTAssertFalse(history.modelTotals.contains { $0.modelID == "old-model" })
+        assertEveryTokenLabelledOnce(history)
+    }
+
+    /// An archive that splits its own days by model names those days; an
+    /// archive label joins the recorded model it names, and what an archive
+    /// day doesn't split stays unknown. Totals never move.
+    func testAnArchiveSplitNamesOnlyTheDaysItSupplied() throws {
+        var recorded = session(.codex, model: "gpt-5.5", daysAgo: 2, tokens: 300, id: "azure")
+        recorded.codexBackend = .azure
+        recorded.turns[0].modelSteps?[0].evidence = "codex-usage-context-model/1"
+        var archive = importFile([("azure-openai", "Azure OpenAI", [isoDay(5): 1_000, isoDay(4): 500, isoDay(2): 200])])
+        archive.series[0].models = [isoDay(5): ["GPT-5.5": 700, "o3 Deep Research": 250], isoDay(2): ["GPT-5.4": 200]]
+        let before = try XCTUnwrap(TokenHistory.build(overview: overview([recorded]), now: now, timeZone: utc,
+                                                      imported: importFile([("azure-openai", "Azure OpenAI", [isoDay(5): 1_000, isoDay(4): 500, isoDay(2): 200])])))
+        let history = try XCTUnwrap(TokenHistory.build(overview: overview([recorded]), now: now, timeZone: utc, imported: archive))
+        XCTAssertEqual(history.total, before.total, "A model split never changes a total")
+        XCTAssertEqual(history.total, 1_800)
+        let gpt55 = try XCTUnwrap(history.modelTotals.first { $0.modelID == "gpt-5.5" })
+        XCTAssertEqual(gpt55.tokens, 1_000, "700 from the archive's own split joins the 300 recorded")
+        XCTAssertEqual(gpt55.byBasis, [.turnSetting: 300, .archive: 700])
+        XCTAssertEqual(history.modelTotals.first { $0.modelID == "o3 Deep Research" }?.byBasis, [.archive: 250])
+        XCTAssertNil(history.modelTotals.first { $0.modelID == "GPT-5.4" },
+                     "The recorded count won day 2, so the archive's split for that day isn't used")
+        let unknown = try XCTUnwrap(history.modelTotals.first { $0.modelID == nil })
+        XCTAssertEqual(unknown.byCause, [.archiveWithoutModels: 550], "50 unsplit on day 5 and all 500 of day 4")
+        assertEveryTokenLabelledOnce(history)
+    }
+
+    func testAnImportedModelSplitIsCheckedAgainstItsDay() throws {
+        func file(_ models: String) -> Data {
+            Data(#"{"schema":"token-history-import/1","source":"x","series":[{"id":"azure-openai","label":"Azure","days":{"2026-03-01":100},"models":\#(models)}]}"#.utf8)
+        }
+        let checked = try TokenHistoryImport.validated(file(#"{"2026-03-01":{"GPT-5.5":60,"GPT-5.4":40}}"#), now: now)
+        XCTAssertEqual(checked.series[0].models, ["2026-03-01": ["GPT-5.5": 60, "GPT-5.4": 40]])
+        for bad in [#"{"2026-03-01":{"GPT-5.5":101}}"#, #"{"2026-03-02":{"GPT-5.5":1}}"#, #"{"2026-03-01":{"":1}}"#,
+                    #"{"2026-03-01":{"GPT-5.5":1.5}}"#, #"{"2026-03-01":{"GPT-5.5":true}}"#, #"["GPT-5.5"]"#] {
+            XCTAssertThrowsError(try TokenHistoryImport.validated(file(bad), now: now), bad)
+        }
+        let plain = try TokenHistoryImport.validated(Data(#"{"schema":"token-history-import/1","source":"x","series":[{"id":"a","label":"A","days":{"2026-03-01":5}}]}"#.utf8), now: now)
+        XCTAssertNil(plain.series[0].models, "Files without a split read exactly as before")
+    }
+
+    /// Per-model detail that claims more than the day's recorded count is a
+    /// contradiction, not a label: none of it is used and the day stays whole.
+    func testModelDetailLargerThanTheRecordedDayIsNotUsed() throws {
+        let view = overview([session(.codex, model: "gpt-6.1-sol", daysAgo: 1, tokens: 50, id: "a")])
+        let report = ActivityAccounting.build(overview: view, from: nil, to: now)
+        let dated = ActivityAccounting.tokenHistorySeries(report, timeZone: utc)
+        var models = dated.models
+        XCTAssertEqual(models.map(\.tokens), [50])
+        models[0].tokens = 80
+        let history = try XCTUnwrap(TokenHistory.build(series: dated.series, datedModels: models, datedUnnamed: dated.unnamed,
+                                                       sourcesPartial: false, now: now, timeZone: utc))
+        XCTAssertEqual(history.total, 50)
+        XCTAssertEqual(history.unclassifiedByCause, [.unreconciled: 50])
+        XCTAssertTrue(history.namedByBasis.isEmpty)
+        assertEveryTokenLabelledOnce(history)
+    }
+
+    private func assertEveryTokenLabelledOnce(_ history: TokenHistory, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertEqual(history.modelTotals.reduce(0) { $0 + $1.tokens }, history.total, file: file, line: line)
+        XCTAssertEqual(history.namedByBasis.values.reduce(0, +) + history.unclassifiedByCause.values.reduce(0, +), history.total, file: file, line: line)
+        XCTAssertEqual(history.unclassifiedByCause.values.reduce(0, +), history.unclassifiedTokens, file: file, line: line)
+        for row in history.modelTotals {
+            XCTAssertEqual((row.modelID == nil ? row.byCause.values.reduce(0, +) : row.byBasis.values.reduce(0, +)), row.tokens, file: file, line: line)
+        }
     }
 
     func testAnImportedLabelNeverCollidesWithARecordedProviderName() throws {
