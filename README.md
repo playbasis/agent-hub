@@ -130,6 +130,8 @@ See [Codex history recovery](docs/CODEX-COMPATIBILITY.md) and
   [bridge-team skill](skills/bridge-team/SKILL.md) is installed, invoke it as
   `$bridge-team` in Codex or `/bridge-team` in Claude Code. See the
   [team roles and task configuration](docs/TEAM-ROOM.md#roles-models-and-playbooks).
+  An optional DECISIONS role can use `$jev` when available and appropriate;
+  it advises the owner rather than making decisions for them.
 - For running controlled missions and evaluating an agent change, see
   [Playbasis Agent OS](https://github.com/playbasis/agent-os), a separate research project.
 
