@@ -458,10 +458,10 @@ public actor AntigravityActivityCollector {
                 let cliCovers = (candidate.antigravityFirstTranscriptStep ?? Int.max) <= (session.antigravityFirstTranscriptStep ?? Int.min)
                     && (candidate.antigravityLastTranscriptStep ?? Int.min) >= (session.antigravityLastTranscriptStep ?? Int.max)
                 if desktopCovers, (try? AntigravityRecovery.join(session, candidate, continuation: true)) != nil {
+                    cliPublished.insert(session.id)
                     continue
                 } else if cliCovers, (try? AntigravityRecovery.join(candidate, session, continuation: true)) != nil {
                     result.sessions[index] = candidate
-                    desktopPublished.remove(session.id)
                     cliPublished.insert(session.id)
                     continue
                 }

@@ -44,6 +44,25 @@ final class AntigravityActivityCollectorTests: XCTestCase {
         XCTAssertEqual(conflict.sessions.first?.source, "antigravity-summary-index/1")
     }
 
+    func testCompatibleSharedTranscriptsStayUnchangedAfterCommit() async throws {
+        for cliIsLarger in [false, true] {
+            let desktop = try indexWithTranscript(), cli = try indexWithTranscript()
+            let first = response(0), both = first + response(1)
+            try Data((cliIsLarger ? first : both).utf8).write(to: transcriptContext(desktop))
+            try Data((cliIsLarger ? both : first).utf8).write(to: transcriptContext(cli))
+            let collector = AntigravityActivityCollector(indexURL: desktop, cliIndexURL: cli)
+            let initial = await collector.collect(now: now)
+            XCTAssertEqual(initial.sessions.first?.turns.count, 2)
+            await collector.didCommit(initial.sessions)
+            for offset in 1...3 {
+                let next = await collector.collect(now: now.addingTimeInterval(Double(offset)))
+                XCTAssertEqual(next.health.status, "ready")
+                XCTAssertTrue(next.unchangedAntigravityTranscripts.contains("antigravity:" + id))
+                await collector.didCommit(next.sessions)
+            }
+        }
+    }
+
     private func index(_ rows: String) throws -> URL {
         let real = try XCTUnwrap(realpath(NSTemporaryDirectory(), nil))
         defer { free(real) }
