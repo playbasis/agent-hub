@@ -18,7 +18,7 @@ public enum AntigravityProject: Codable, Equatable, Sendable {
 
 /// Native App summary index and projected metadata from recent exports.
 /// Never opens the browser profile, trajectory DB, search index or credentials.
-public actor AntigravityActivityCollector {
+actor AntigravityRootCollector {
     private static let sliceBytes = 2 * 1024 * 1024
     private static let passBytes = 8 * 1024 * 1024
     private static let maximumFileBytes = 32 * 1024 * 1024
@@ -156,6 +156,10 @@ public actor AntigravityActivityCollector {
             committed[id] = value.stamp
             pending.removeValue(forKey: id)
         }
+    }
+
+    func invalidate(_ id: String) {
+        committed.removeValue(forKey: id)
     }
 
     private func inspect(_ session: inout ActivitySession, budget: inout Int, now: Date) -> ReadState {
@@ -378,5 +382,123 @@ public actor AntigravityActivityCollector {
         }
         let distinct = Set(paths)
         return paths.count == entries.count && distinct.count == 1 ? distinct.first : nil
+    }
+}
+
+/// Collect both installations without adding observations from two exports of
+/// the same native conversation. A shared index row is counted once.
+public actor AntigravityActivityCollector {
+    private let desktop: AntigravityRootCollector
+    private let cli: AntigravityRootCollector?
+    private var desktopPublished = Set<String>()
+    private var cliPublished = Set<String>()
+
+    static func readIndex(_ url: URL, now: Date) -> ActivityCollection {
+        AntigravityRootCollector.readIndex(url, now: now)
+    }
+
+    public init(indexURL: URL? = nil, cliIndexURL: URL? = nil) {
+        desktop = AntigravityRootCollector(indexURL: indexURL)
+        if let cliIndexURL {
+            cli = AntigravityRootCollector(indexURL: cliIndexURL)
+        } else if indexURL == nil && !TestIsolation.isRunning {
+            cli = AntigravityRootCollector(indexURL: FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent(".gemini/antigravity-cli/conversation_summaries.db"))
+        } else {
+            cli = nil
+        }
+    }
+
+    func seedIfEmpty(_ saved: [ActivitySession], lastSuccess: Date?) async {
+        await desktop.seedIfEmpty(saved, lastSuccess: lastSuccess)
+    }
+
+    func didCommit(_ sessions: [ActivitySession]) async {
+        await desktop.didCommit(sessions.filter { desktopPublished.contains($0.id) })
+        await cli?.didCommit(sessions.filter { cliPublished.contains($0.id) })
+    }
+
+    public func collect(now: Date = Date()) async -> ActivityCollection {
+        var result = await desktop.collect(now: now)
+        desktopPublished = Set(result.sessions.map(\.id))
+        cliPublished = []
+        guard let cli else { return result }
+        var extra = await cli.collect(now: now)
+        for index in extra.sessions.indices {
+            extra.sessions[index].warnings.append("Observed in the Antigravity CLI installation.")
+        }
+        let desktopIDs = Set(result.sessions.map(\.id))
+        let overlap = desktopIDs.intersection(extra.sessions.map(\.id))
+        let cliByID = Dictionary(uniqueKeysWithValues: extra.sessions.map { ($0.id, $0) })
+        var conflicts = false
+        for index in result.sessions.indices {
+            let session = result.sessions[index]
+            if let candidate = cliByID[session.id],
+               (result.unchangedAntigravityTranscripts.contains(session.id) && AntigravityTranscript.isTranscriptSource(candidate.source)) ||
+               (extra.unchangedAntigravityTranscripts.contains(session.id) && AntigravityTranscript.isTranscriptSource(session.source)) {
+                await desktop.invalidate(session.nativeID)
+                await cli.invalidate(session.nativeID)
+                var held = session
+                held.source = "antigravity-summary-index/1"
+                held.turns = []; held.models = []; held.efforts = []
+                held.antigravityCounters = nil; held.antigravityDiagnostics = nil
+                held.antigravityFirstTranscriptStep = nil; held.antigravityLastTranscriptStep = nil
+                held.warnings = ["Cross-installation transcript comparison is pending; previous observations are retained."]
+                result.sessions[index] = held
+                desktopPublished.remove(session.id)
+                result.unchangedAntigravityTranscripts.remove(session.id)
+                conflicts = true
+                continue
+            }
+            if let candidate = cliByID[session.id],
+               AntigravityTranscript.isTranscriptSource(candidate.source),
+               AntigravityTranscript.isTranscriptSource(session.source) {
+                let desktopCovers = (session.antigravityFirstTranscriptStep ?? Int.max) <= (candidate.antigravityFirstTranscriptStep ?? Int.min)
+                    && (session.antigravityLastTranscriptStep ?? Int.min) >= (candidate.antigravityLastTranscriptStep ?? Int.max)
+                let cliCovers = (candidate.antigravityFirstTranscriptStep ?? Int.max) <= (session.antigravityFirstTranscriptStep ?? Int.min)
+                    && (candidate.antigravityLastTranscriptStep ?? Int.min) >= (session.antigravityLastTranscriptStep ?? Int.max)
+                if desktopCovers, (try? AntigravityRecovery.join(candidate, session, continuation: true)) != nil {
+                    cliPublished.insert(session.id)
+                    continue
+                } else if cliCovers, (try? AntigravityRecovery.join(session, candidate, continuation: true)) != nil {
+                    result.sessions[index] = candidate
+                    cliPublished.insert(session.id)
+                    continue
+                }
+                var held = session
+                held.source = "antigravity-summary-index/1"
+                held.turns = []; held.models = []; held.efforts = []
+                held.antigravityCounters = nil; held.antigravityDiagnostics = nil
+                held.antigravityFirstTranscriptStep = nil; held.antigravityLastTranscriptStep = nil
+                held.warnings = ["Conflicting or incomplete cross-installation transcripts require review; previous observations are retained."]
+                result.sessions[index] = held
+                desktopPublished.remove(session.id)
+                conflicts = true
+                continue
+            }
+            if let candidate = cliByID[session.id],
+               AntigravityTranscript.isTranscriptSource(candidate.source),
+               !AntigravityTranscript.isTranscriptSource(session.source),
+               !result.unchangedAntigravityTranscripts.contains(session.id) {
+                result.sessions[index] = candidate
+                desktopPublished.remove(session.id)
+                cliPublished.insert(session.id)
+            }
+        }
+        let cliOnly = extra.sessions.filter { !desktopIDs.contains($0.id) }
+        cliPublished.formUnion(cliOnly.map(\.id))
+        result.sessions.append(contentsOf: cliOnly)
+        result.sessions.sort { $0.updatedAt > $1.updatedAt }
+        result.unchangedAntigravityTranscripts.formUnion(extra.unchangedAntigravityTranscripts.subtracting(overlap))
+        if conflicts || extra.health.status == "partial" || result.health.status == "partial" {
+            result.health.status = "partial"
+        } else if result.health.status == "unavailable" && extra.health.status == "ready" {
+            result.health.status = "ready"
+            result.health.lastSuccessAt = extra.health.lastSuccessAt
+        }
+        result.health.message += " CLI: \(extra.health.message)"
+        if !overlap.isEmpty { result.health.message += " Shared index IDs are counted once." }
+        if conflicts { result.health.message += " Conflicting cross-installation transcripts were held." }
+        return result
     }
 }
