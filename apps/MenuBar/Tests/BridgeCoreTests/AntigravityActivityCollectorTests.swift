@@ -52,7 +52,7 @@ final class AntigravityActivityCollectorTests: XCTestCase {
             try Data((cliIsLarger ? both : first).utf8).write(to: transcriptContext(cli))
             let collector = AntigravityActivityCollector(indexURL: desktop, cliIndexURL: cli)
             let initial = await collector.collect(now: now)
-            XCTAssertEqual(initial.sessions.first?.turns.count, 2)
+            XCTAssertEqual(initial.sessions.first?.turns.flatMap { $0.modelSteps ?? [] }.count, 2)
             await collector.didCommit(initial.sessions)
             for offset in 1...3 {
                 let next = await collector.collect(now: now.addingTimeInterval(Double(offset)))
