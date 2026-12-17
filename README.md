@@ -126,6 +126,10 @@ See [Codex history recovery](docs/CODEX-COMPATIBILITY.md) and
 - The local API and [CLI](#for-power-users-the-bridge-command) expose the
   same records for scripts. Experimental [Team Chat](docs/TEAM-ROOM.md)
   is optional and separate from reporting.
+- For a coordinated task, say “Bridge team: …”. When the
+  [bridge-team skill](skills/bridge-team/SKILL.md) is installed, invoke it as
+  `$bridge-team` in Codex or `/bridge-team` in Claude Code. See the
+  [team roles and task configuration](docs/TEAM-ROOM.md#roles-models-and-playbooks).
 - For running controlled missions and evaluating an agent change, see
   [Playbasis Agent OS](https://github.com/playbasis/agent-os), a separate research project.
 

@@ -8,6 +8,42 @@ final class AntigravityActivityCollectorTests: XCTestCase {
     private let other = "9b10db9b-f8a0-417c-a8b3-2be98c655acc"
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
 
+    func testSeparateRootsAndAmbiguousSharedIdentity() async throws {
+        let desktop = try index("INSERT INTO conversation_summaries VALUES ('\(id)', 'Desktop', 1, '2026-12-02T11:07:00Z', '[]', '', NULL);")
+        let cli = try index("INSERT INTO conversation_summaries VALUES ('\(other)', 'CLI', 1, '2026-12-02T11:07:00Z', '[]', '', NULL);")
+        let result = await AntigravityActivityCollector(indexURL: desktop, cliIndexURL: cli).collect(now: now)
+        XCTAssertEqual(Set(result.sessions.map(\.nativeID)), [id, other])
+        let collision = await AntigravityActivityCollector(indexURL: desktop, cliIndexURL: desktop).collect(now: now)
+        XCTAssertEqual(collision.sessions.map(\.nativeID), [id])
+    }
+
+    func testConflictingSharedTranscriptsAreHeld() async throws {
+        let desktop = try indexWithTranscript(), cli = try indexWithTranscript()
+        try Data(response(0, extras: #", "output_tokens":1"#).utf8).write(to: transcriptContext(desktop))
+        try Data(response(0, extras: #", "output_tokens":2"#).utf8).write(to: transcriptContext(cli))
+        let result = await AntigravityActivityCollector(indexURL: desktop, cliIndexURL: cli).collect(now: now)
+        XCTAssertEqual(result.health.status, "partial")
+        XCTAssertEqual(result.sessions.first?.source, "antigravity-summary-index/1")
+        XCTAssertTrue(result.sessions.first?.turns.isEmpty == true)
+    }
+
+    func testChangedPeerRechecksPreviouslyCommittedTranscript() async throws {
+        let desktop = try indexWithTranscript(), cli = try indexWithTranscript()
+        let desktopLog = try transcriptContext(desktop), cliLog = try transcriptContext(cli)
+        let row = response(0, extras: #", "output_tokens":1"#)
+        try Data(row.utf8).write(to: desktopLog)
+        try Data(row.utf8).write(to: cliLog)
+        let collector = AntigravityActivityCollector(indexURL: desktop, cliIndexURL: cli)
+        let initial = await collector.collect(now: now)
+        await collector.didCommit(initial.sessions)
+        try Data(response(0, extras: #", "output_tokens":2"#).utf8).write(to: cliLog)
+        let pending = await collector.collect(now: now.addingTimeInterval(1))
+        XCTAssertEqual(pending.health.status, "partial")
+        let conflict = await collector.collect(now: now.addingTimeInterval(2))
+        XCTAssertEqual(conflict.health.status, "partial")
+        XCTAssertEqual(conflict.sessions.first?.source, "antigravity-summary-index/1")
+    }
+
     private func index(_ rows: String) throws -> URL {
         let real = try XCTUnwrap(realpath(NSTemporaryDirectory(), nil))
         defer { free(real) }

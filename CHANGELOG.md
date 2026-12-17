@@ -4,6 +4,13 @@
 
 ### Added
 
+- Antigravity activity collection reads both the desktop and CLI indexes.
+  Shared conversations count once; conflicting or incomplete cross-installation
+  transcripts are held for review instead of combining their observations.
+- The [bridge-team skill](skills/bridge-team/SKILL.md) supports opt-in
+  cross-harness consultation, with invocation and task configuration guidance
+  in the [README](README.md) and [Team Room guide](docs/TEAM-ROOM.md).
+
 - **Usage → Tokens** names the model for most tokens: Codex usage takes the
   model set for its turn, and an import can carry a per-day model split
   (`series[].models`, see [the import format](docs/TOKEN-HISTORY-IMPORT.md)).
