@@ -13,7 +13,24 @@ struct ProjectShowcaseView: View {
 
     var body: some View {
         Group {
-            if wide {
+            if wide, showcase.cover == nil, showcase.gallery?.isEmpty != false,
+               let items = showcase.highlights, !items.isEmpty, items.count <= 3 {
+                HStack(spacing: 0) {
+                    if let tagline = showcase.tagline {
+                        Text(tagline).font(.system(size: 17, weight: .semibold))
+                            .foregroundStyle(BridgeTheme.textPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 20)
+                    }
+                    ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                        Divider()
+                        highlight(item).frame(width: 164)
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.vertical, 14)
+            } else if wide {
                 HStack(alignment: .top, spacing: 0) {
                     if let image = showcase.cover {
                         // Fills the row's height, which the details set.

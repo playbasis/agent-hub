@@ -76,6 +76,8 @@ enum OverviewKeyboardShortcut {
 /// Words for incomplete source evidence. Presentation never infers a live
 /// service, a human approval boundary, or a risk ranking from missing fields.
 enum OverviewAnswerPolicy {
+    static func riskCount(_ count: Int) -> String { count == 1 ? "1 open risk" : "\(count) open risks" }
+    static func dashboardColumns(_ available: Int) -> Int { available >= 2 ? 2 : 1 }
     static let noHumanStage = "No human decision recorded"
     static let riskTitle = "Open risk"
     static func decisionFirst(kinds: [String]) -> Bool {
@@ -144,7 +146,9 @@ struct OverviewAnswers<Controls: View>: View {
             }
             if let banner { banner.padding(.bottom, 6) }
             Group {
-                if decisionFirst {
+                if !overview.stages.isEmpty && (decisionFirst || banner != nil) {
+                    dashboard
+                } else if decisionFirst {
                     headline
                 } else {
                     switch columns {
@@ -168,6 +172,74 @@ struct OverviewAnswers<Controls: View>: View {
     }
 
     private var vRule: some View { Rectangle().fill(BridgeTheme.separator).frame(width: 1).gridCellUnsizedAxes(.vertical) }
+
+    private var dashboard: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if OverviewAnswerPolicy.dashboardColumns(columns) == 2 {
+                Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
+                    GridRow { liveCell; vRule; automationCell }
+                    Rectangle().fill(BridgeTheme.separator).frame(height: 1).gridCellColumns(3).gridCellUnsizedAxes(.horizontal)
+                    GridRow { blockedCell; vRule; nextCell }
+                }
+            } else {
+                liveCell; Divider(); automationCell; Divider(); blockedCell; Divider(); nextCell
+            }
+            Divider()
+            HStack {
+                Text("Recorded evidence · Not a live health check")
+                Spacer(minLength: 0)
+                if let databaseEvidence { databaseEvidence }
+            }.font(BridgeFont.caption).foregroundStyle(BridgeTheme.textSecondary)
+                .padding(.horizontal, 20).padding(.vertical, 10)
+        }
+    }
+
+    private var liveCell: some View {
+        AnswerCell(question: "What’s live", anchor: .production, jump: jump, status: BridgeTheme.textSecondary) {
+            if let card = overview.production.first {
+                answer(card.release.service + " · " + String(card.release.revision.prefix(8)))
+                support(OverviewAnswerPolicy.recordedEvidence(
+                    age: OverviewAnswerPolicy.recordedDate(card.release.observedAt, zone: overview.zone) ?? card.evidence.age,
+                    missing: card.evidence.state == .missing, changed: card.evidence.changedSinceObserved))
+                if let summary = OverviewAnswerPolicy.recordedScope(card.release.summary) { support(summary) }
+            } else { answer("No deployment recorded") }
+        }
+    }
+
+    private var automationCell: some View {
+        AnswerCell(question: "Automation", anchor: .autonomy, jump: jump, status: BridgeTheme.textSecondary) {
+            let stages = overview.stages.map(\.stage)
+            let people = stages.filter { $0.state == .humanOwned }.map(\.name)
+            let automated = stages.filter { $0.state == .demonstrated }.map(\.name)
+            let partial = stages.filter { $0.state == .partial }.map(\.name)
+            let pending = stages.filter { $0.state == .notDemonstrated }.map(\.name)
+            if !pending.isEmpty { line("Not demonstrated", list(pending)) }
+            if !automated.isEmpty { line("Demonstrated", list(automated)) }
+            if !partial.isEmpty { line("Partial", list(partial)) }
+            if !people.isEmpty { line("Human decisions", list(people)) }
+            if let proof = stages.first?.demonstrated { support(proof) }
+        }
+    }
+
+    private var blockedCell: some View {
+        AnswerCell(question: "What’s blocked", anchor: .risks, jump: jump, status: overview.risks.isEmpty ? nil : BridgeTheme.warning) {
+            if let top = overview.risks.first {
+                answer(top.risk.title)
+                if let detail = top.risk.detail { support(detail) }
+                note(OverviewAnswerPolicy.riskCount(overview.risks.count) + " · " + top.evidence.age)
+            } else { answer("No open risk recorded") }
+        }
+    }
+
+    private var nextCell: some View {
+        AnswerCell(question: "What’s next", anchor: .milestones, jump: jump, status: BridgeTheme.textSecondary) {
+            if let next = overview.watchlist.first(where: { $0.daysLeft >= 0 }) {
+                answer(next.milestone.title)
+                support(dueDate(next.due) + " · " + next.dueText + (next.milestone.owner.map { " · " + $0 } ?? ""))
+                support(next.milestone.promises)
+            } else { answer("No upcoming milestone recorded") }
+        }
+    }
 
     private var answersRow: some View {
         Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {

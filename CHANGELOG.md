@@ -4,6 +4,11 @@
 
 ### Added
 
+- Full-width Project Overview dashboard for profiles with stages and a
+  showcase or decision-first layout. Review the latest deployment, automation
+  boundaries, top risk and next milestone together, with links to details.
+  Narrow windows stack the same answers in reading order.
+
 - Antigravity activity collection reads both the desktop and CLI indexes.
   Shared conversations count once; conflicting or incomplete cross-installation
   transcripts are held for review instead of combining their observations.
@@ -76,6 +81,9 @@
 
 ### Fixed
 
+- Clarified that decision labels in the Bridge team skill are examples,
+  not built-in application identifiers.
+
 - Fix a macOS Charts crash when the 24-hour Overview includes Antigravity
   model steps. Each chart lists only its own providers; output-only records
   still do not contribute to combined token totals.
@@ -118,6 +126,10 @@
   Worktree checks read refs and ancestry without running worktree filters.
 
 ### Known limits
+
+- Claude Code skill coverage is partial. A tool invocation, a direct file
+  read and a skill listed in a catalog are different signals. Historical
+  request recovery does not reconstruct missing skill metadata.
 
 - The archive Models view supports provider selection, not project or
   text filters. Filtered views and Credits still use a bounded snapshot.
