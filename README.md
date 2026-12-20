@@ -70,6 +70,15 @@ limit moved from eight to sixteen. The brief keeps both decisions visible.
 
 ## Where did the work go?
 
+**Projects → Overview** brings the latest recorded deployment, automation,
+top blocker and next milestone into one view. Use **Details** to jump to
+the evidence. These are dated observations, not live health checks.
+Profiles with stages and a showcase or decision-first layout get the dashboard.
+
+![Fictional Field Notes pilot: 12 libraries, nightly indexing, two blocked sites and an expansion decision](docs/screenshots/project-dashboard.png)
+
+[See the single-column layout](docs/screenshots/project-dashboard-narrow.png)
+
 **Activity → Overview** puts parallel activity beside token use and commits.
 In this example, six agents worked at once. That doesn't turn an hour on
 the clock into six hours of elapsed time.

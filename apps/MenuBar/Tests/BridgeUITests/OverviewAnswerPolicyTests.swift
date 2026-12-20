@@ -2,6 +2,13 @@ import XCTest
 @testable import ClaudeCodexBridgeMenuBar
 
 final class OverviewAnswerPolicyTests: XCTestCase {
+    func testHeadlineRiskCount() {
+        XCTAssertEqual(OverviewAnswerPolicy.riskCount(1), "1 open risk")
+        XCTAssertEqual(OverviewAnswerPolicy.riskCount(3), "3 open risks")
+    }
+    func testDashboardUsesTwoColumnsExceptAtNarrowWidth() {
+        XCTAssertEqual([1, 2, 4].map(OverviewAnswerPolicy.dashboardColumns), [1, 2, 2])
+    }
     func testMissingAndChangedSourcesRemainQualified() {
         XCTAssertEqual(OverviewAnswerPolicy.recordedEvidence(age: "observed 7 days ago", missing: false, changed: false), "observed 7 days ago")
         XCTAssertEqual(OverviewAnswerPolicy.recordedEvidence(age: "observed 7 days ago", missing: true, changed: true), "observed 7 days ago · source unavailable")
