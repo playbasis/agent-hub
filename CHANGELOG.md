@@ -4,6 +4,10 @@
 
 ### Added
 
+- `make audit-labels` lists any tool, model, token field or Claude record type
+  in your own history that the Hub does not name yet. Tests fail for a listed
+  one without a label.
+
 - Full-width Project Overview dashboard for profiles with stages and a
   showcase or decision-first layout. Review the latest deployment, automation
   boundaries, top risk and next milestone together, with links to details.
@@ -152,3 +156,15 @@
   to roll back. Older builds may not read saved Antigravity rows.
 - The Project Memory tooling and fictional examples are verifiable locally.
   The uncoached 30/90-second usability target has not been established.
+
+### Fixed
+
+- Claude Code transcripts are read in full instead of only their latest 2 MiB.
+  Older ones are read once in the background, and again when the reader changes.
+- Stored copies of model requests are no longer counted as prompts or replies,
+  and sessions use the titles Claude Code gave them.
+- Claude, Codex and Antigravity share one tool table, so connector tools are no
+  longer "other". Claude thinking tokens are counted.
+- Refused Codex runs say why, 30-day plan limits read as monthly, and unnamed
+  runs are titled by model and time.
+- More test, lint and read-only commands are recognised.

@@ -49,6 +49,8 @@ struct TeamRosterView: View {
         var reported: AntigravityReportedUsage?
         var id: String { session.id }
         var displayTitle: String { AgentRosterEvidence.displayTitle(session) }
+        /// Set when the session's latest saved turn ended in an error.
+        var failedTurn: ActivityTurn? { session.turns.last.flatMap { $0.failure == nil ? nil : $0 } }
         var nativeIdentity: String { ActivityTitles.providerName(session.provider) + " · " + (session.nativeID.isEmpty ? session.id : session.nativeID) }
         var hasPeriodWork: Bool { evidence == .recorded }
         var hasTranscript: Bool { session.provider == .antigravity && session.source.hasPrefix("antigravity-transcript/") }
@@ -407,12 +409,17 @@ private struct AgentCard: View {
                 status
             }
 
-            if !member.models.isEmpty || !member.efforts.isEmpty || session.isChild || !session.historyComplete {
+            if !member.models.isEmpty || !member.efforts.isEmpty || session.isChild || !session.historyComplete || member.failedTurn != nil {
                 HStack(spacing: 5) {
                     if let model = member.models.first {
                         Tag(text: ModelNaming.display(model), color: BridgeTheme.color(for: session.provider))
                             .lineLimit(1).help(member.models.joined(separator: ", "))
                         if member.models.count > 1 { Tag(text: "+\(member.models.count - 1)").help(member.models.map(ModelNaming.display).joined(separator: ", ")) }
+                    }
+                    // A refused request has no model step, so name the model that was asked for.
+                    if member.models.isEmpty, let asked = member.failedTurn?.model {
+                        Tag(text: ModelNaming.display(asked), color: BridgeTheme.color(for: session.provider))
+                            .lineLimit(1).help("Requested \(asked)")
                     }
                     if let effort = member.efforts.first {
                         Tag(text: member.efforts.count == 1 ? ModelNaming.effort(effort) : "\(member.efforts.count) effort levels")
@@ -512,6 +519,9 @@ private struct AgentCard: View {
                 WorkMixBar(shares: member.mix, maxLegend: 3, compact: true)
                     .help(member.reported?.requestHelp ?? "Reported requests only.")
             }
+        } else if member.mix.isEmpty, let failure = member.failedTurn?.failure {
+            Label(failure.label, systemImage: "exclamationmark.triangle")
+                .font(BridgeFont.micro).foregroundStyle(BridgeTheme.warning).lineLimit(2).help(failure.label)
         } else if member.mix.isEmpty {
             Text(member.accounting.totals.unallocatedNativeCounters.toolCalls != nil ? "Tool timing unavailable" : "Tool categories unavailable")
                 .font(BridgeFont.micro).foregroundStyle(BridgeTheme.textTertiary)
@@ -556,6 +566,10 @@ private struct AgentEvidenceRow: View {
                 Text(member.session.provider == .antigravity ? HistoryCoverage.evidence(member.session).level.label +
                     (member.session.historyRecoveryID != nil ? " · Recovered" : "") : member.evidence.title)
                     .font(BridgeFont.captionMedium).foregroundStyle(BridgeTheme.textSecondary)
+                if let failure = member.failedTurn?.failure {
+                    Label(failure.label, systemImage: "exclamationmark.triangle")
+                        .font(BridgeFont.caption).foregroundStyle(BridgeTheme.warning)
+                }
                 Text(member.evidence.explanation)
                     .font(BridgeFont.caption).foregroundStyle(BridgeTheme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)

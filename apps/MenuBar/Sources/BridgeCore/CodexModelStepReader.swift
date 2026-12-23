@@ -13,6 +13,7 @@ enum CodexModelStepReader {
         var startedAt: Date?
         var completedAt: Date?
         var status = "unknown"
+        var failure: ActivityTurnFailure?
         /// Skill loads and edits recorded in this turn (names and paths only).
         var skills: [ActivitySkillUse] = []
     }
@@ -48,7 +49,7 @@ enum CodexModelStepReader {
     private static let maximumLineBytes = 1_024 * 1_024
     private static let maximumSteps = 50_000
     private static let maximumTurns = 2_048
-    private static let relevantMarkers = ["\"turn_context\"", "\"task_started\"", "\"task_complete\"", "\"task_failed\"", "\"turn_aborted\"", "\"token_count\"", "\"model_reroute\""].map { Data($0.utf8) }
+    private static let relevantMarkers = ["\"thread_settings_applied\"", "\"turn_context\"", "\"task_started\"", "\"task_complete\"", "\"task_failed\"", "\"turn_aborted\"", "\"token_count\"", "\"model_reroute\""].map { Data($0.utf8) }
     /// Skill reads are rare; a line is decoded for them only when it names a
     /// SKILL.md and is a completed item. Codex reads skills early in long
     /// sessions, so the whole-history pass is the one that can see them.
@@ -85,6 +86,7 @@ enum CodexModelStepReader {
         var skills: [String: [String: ActivitySkillUse]] = [:]
         var skillCount = 0
         var currentTurn: String?
+        var threadModel: String?
         var previous: Checkpoint?
         var offset: UInt64 = 0
         var pending = Data()
@@ -164,13 +166,21 @@ enum CodexModelStepReader {
                 ensure(id)
                 var turn = turns.removeValue(forKey: id) ?? PrivateTurn()
                 turn.closed = true
-                turn.value.status = event == "task_complete" ? "completed" : event == "task_failed" ? "failed" : "interrupted"
+                turn.value.failure = ActivityTurnFailure.reported(payload["error"])
+                turn.value.status = turn.value.failure != nil || event == "task_failed" ? "failed"
+                    : event == "task_complete" ? "completed" : "interrupted"
                 turn.value.startedAt = turn.value.startedAt ?? CodexActivityParser.date(payload["started_at"])
                 turn.value.completedAt = CodexActivityParser.date(payload["completed_at"]) ?? timestamp
                 turns[id] = turn
                 if currentTurn == id { currentTurn = nil }
             case "context_compacted":
                 break
+            case "thread_settings_applied":
+                // Forked history replays turns without a turn context; the
+                // thread's settings are then the only record of their model.
+                guard let model = trimmed((payload["thread_settings"] as? [String: Any])?["model"]) else { return }
+                threadModel = model
+                if let id = currentTurn, turns[id] != nil, turns[id]?.value.model == nil { turns[id]?.value.model = model }
             case "model_reroute":
                 guard let id = nativeID(payload["turn_id"]) ?? currentTurn,
                       let target = trimmed(payload["to_model"]) ?? trimmed(payload["toModel"]) else {
@@ -268,7 +278,7 @@ enum CodexModelStepReader {
                 return
             }
             let eventModel = trimmed(info["model"]) ?? trimmed(payload["model"])
-            let model = eventModel ?? turn.reroutedTo ?? turn.value.model
+            let model = eventModel ?? turn.reroutedTo ?? turn.value.model ?? threadModel
             let effort = trimmed(info["effort"]) ?? trimmed(payload["effort"]) ?? turn.value.effort
             let speed = CodexReportedSpeed.read(info) ?? CodexReportedSpeed.read(payload)
                 ?? (model == turn.value.model ? turn.value.speed : nil)

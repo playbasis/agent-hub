@@ -69,6 +69,23 @@ public enum CodexModelCatalog {
         return (models.filter(\.isListed).map(\.slug) + CodexModelPresets.recommended + extra).filter { seen.insert($0).inserted }
     }
 
+    /// Models whose latest recorded outcome on this Mac was a refusal. Evidence,
+    /// not an entitlement rule: a later successful run of the model clears it.
+    public static func refused(in sessions: [ActivitySession], now: Date = Date(),
+                               within window: TimeInterval = 30 * 86_400) -> Set<String> {
+        var latest: [String: (at: Date, refused: Bool)] = [:]
+        for session in sessions where session.provider == .codex && (session.codexBackend ?? .openai) == .openai {
+            for turn in session.turns {
+                guard let at = turn.completedAt ?? turn.startedAt, now.timeIntervalSince(at) <= window,
+                      let model = turn.model else { continue }
+                let refused = turn.failure == .modelUnavailable
+                guard refused || turn.status == "completed" || turn.modelSteps?.isEmpty == false else { continue }
+                if latest[model].map({ $0.at < at }) ?? true { latest[model] = (at, refused) }
+            }
+        }
+        return Set(latest.filter(\.value.refused).keys)
+    }
+
     private static let cache = Cache()
 
     private final class Cache: @unchecked Sendable {

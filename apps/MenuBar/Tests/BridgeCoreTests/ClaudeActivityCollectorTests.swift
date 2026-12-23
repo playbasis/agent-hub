@@ -188,7 +188,7 @@ final class ClaudeActivityCollectorTests: XCTestCase {
         XCTAssertEqual(turn.artifacts.first?.status, "edit_requested")
     }
 
-    func testRecentFileLimitAndLargeTranscriptAreExplicitLowerBounds() async throws {
+    func testRecentFileLimitIsExplicitAndALargeTranscriptIsReadInFull() async throws {
         for i in 0..<43 {
             var row = assistant("request-\(i)"); row["sessionId"] = "session-\(i)"
             let url = try write([row], name: "session-\(i).jsonl")
@@ -204,12 +204,12 @@ final class ClaudeActivityCollectorTests: XCTestCase {
         let largeRoot = root.appendingPathComponent("large")
         let largeRow: [String: Any] = ["type": "progress", "timestamp": stamp(-20), "data": String(repeating: "x", count: 2_100_000)]
         try write([user("p1"), largeRow, assistant("recent", time: -1)], name: "large/session.jsonl")
+        // A large transcript is read in full, so nothing is a lower bound.
         let largeCollection = await ClaudeActivityCollector(root: largeRoot).collect(now: now)
         let session = try XCTUnwrap(largeCollection.sessions.first)
-        XCTAssertFalse(session.historyComplete)
+        XCTAssertTrue(session.historyComplete)
         XCTAssertEqual(session.turns.count, 1)
-        XCTAssertTrue(session.warnings.contains { $0.contains("latest 2 MiB") })
-        XCTAssertTrue(largeCollection.health.message.contains("lower bounds"))
+        XCTAssertFalse(largeCollection.health.message.contains("lower bounds"))
     }
 }
 

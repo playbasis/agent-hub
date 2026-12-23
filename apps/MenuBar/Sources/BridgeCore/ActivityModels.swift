@@ -43,12 +43,38 @@ public struct ActivityArtifact: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
+/// Why a turn ended in an error. Only the kind is kept: the provider's message
+/// can quote a request, an account or an endpoint.
+public enum ActivityTurnFailure: String, Codable, Sendable {
+    case modelUnavailable = "model_unavailable"
+    case other
+
+    /// Reads a rollout's `error` value; nil when the record reports none.
+    static func reported(_ value: Any?) -> Self? {
+        guard let value, !(value is NSNull) else { return nil }
+        let error = value as? [String: Any]
+        let text = [error?["codex_error_info"] as? String, error?["message"] as? String, value as? String]
+            .compactMap { $0?.prefix(2_000).lowercased() }.joined(separator: " ")
+        // Codex words both refusals this way; older versions send no code field.
+        return text.contains("model_not_found") || text.contains("model is not supported") ? .modelUnavailable : .other
+    }
+
+    public var label: String {
+        switch self {
+        case .modelUnavailable: return "Model not available to this account or app version"
+        case .other: return "Ended with an error"
+        }
+    }
+}
+
 public struct ActivityTurn: Codable, Equatable, Identifiable, Sendable {
     public var id: String
     public var startedAt: Date?
     public var completedAt: Date?
     public var durationSeconds: Double?
     public var status: String
+    /// Set only when the provider recorded an error for this turn.
+    public var failure: ActivityTurnFailure? = nil
     /// All user-message submissions, including origins that cannot be verified.
     public var promptCount: Int?
     /// Only submissions whose source establishes a human origin.
@@ -87,6 +113,7 @@ public struct ActivityTurn: Codable, Equatable, Identifiable, Sendable {
         value.durationSeconds = incoming.durationSeconds ?? durationSeconds
         value.promptCount = incoming.promptCount ?? promptCount
         value.humanPromptCount = incoming.humanPromptCount ?? humanPromptCount
+        value.failure = incoming.failure ?? (incoming.status == "completed" ? nil : failure)
         value.toolCount = incoming.toolCount ?? toolCount
         value.model = incoming.model ?? model; value.effort = incoming.effort ?? effort
         value.usage.input = incoming.usage.input ?? usage.input

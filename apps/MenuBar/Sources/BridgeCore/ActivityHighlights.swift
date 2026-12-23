@@ -428,6 +428,7 @@ public enum ActivityHighlights {
         let lower = label.lowercased()
         if lower.contains("5-hour") || lower.contains("five") { return "5-hour limit" }
         if lower.contains("week") || lower.contains("7-day") || lower.contains("seven") { return "weekly limit" }
+        if lower.contains("month") { return "monthly limit" }
         return lower.contains("limit") ? lower : "\(lower) limit"
     }
 
