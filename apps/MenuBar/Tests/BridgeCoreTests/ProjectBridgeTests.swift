@@ -6,7 +6,7 @@ import XCTest
 /// record: a note is an author's account, it carries its age and the commits
 /// that landed after it, and what can't be known is said rather than guessed.
 final class ProjectBridgeTests: XCTestCase {
-    private let zone = ActivityAnalytics.reportingTimeZone
+    private let zone = TimeZone(identifier: "Asia/Bangkok")!
     private let now = ISO8601DateFormatter().date(from: "2026-12-08T12:00:00Z")!   // 19:00 in Bangkok
 
     // MARK: Fixtures

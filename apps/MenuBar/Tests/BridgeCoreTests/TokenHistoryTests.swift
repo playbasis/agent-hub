@@ -200,7 +200,7 @@ final class TokenHistoryTests: XCTestCase {
         var moved = late
         let shifted = day(3, hour: 18)
         moved.turns[0].modelSteps = [ActivityModelStep(id: "late-s", timestamp: shifted, model: "gpt-6.1-sol", usage: TokenUsage(input: 700, output: 0, total: 700, provenance: .providerReported), evidence: "codex-usage-event-model/1")]
-        let bangkok = ActivityAnalytics.reportingTimeZone
+        let bangkok = try XCTUnwrap(TimeZone(identifier: "Asia/Bangkok"))
         let inUTC = try XCTUnwrap(TokenHistory.build(overview: overview([moved]), now: now, timeZone: utc))
         let inBangkok = try XCTUnwrap(TokenHistory.build(overview: overview([moved]), now: now, timeZone: bangkok))
         XCTAssertNotEqual(inUTC.days.first?.start, inBangkok.days.first?.start)
