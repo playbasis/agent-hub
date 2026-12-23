@@ -4,7 +4,7 @@ public actor ActivityReportingService {
     public static let shared = ActivityReportingService()
     private let databaseURL: URL
     private let historicalModelIndex: HistoricalModelIndex
-    private let claudeCollector = ClaudeActivityCollector()
+    private let claudeCollector: ClaudeActivityCollector
     private let antigravityCollector = AntigravityActivityCollector()
     private var didSeedAntigravity = false
     private var database: ActivityDatabase?
@@ -45,6 +45,10 @@ public actor ActivityReportingService {
 
     public init(databaseURL: URL = BridgePaths.applicationSupport.appendingPathComponent("activity.sqlite")) {
         self.databaseURL = databaseURL
+        let ledger = databaseURL.deletingLastPathComponent().appendingPathComponent("claude-read-ledger.json")
+        // A ledger without its database would skip history that is no longer saved anywhere.
+        if !FileManager.default.fileExists(atPath: databaseURL.path) { try? FileManager.default.removeItem(at: ledger) }
+        self.claudeCollector = ClaudeActivityCollector(ledger: ledger)
         self.historicalModelIndex = HistoricalModelIndex(database: databaseURL)
     }
     private func storage() throws -> ActivityDatabase {
@@ -126,6 +130,7 @@ public actor ActivityReportingService {
         // time must be collection completion, not a timestamp before those events.
         let completedAt = Date()
         try database.merge(collections, now: completedAt)
+        await claudeCollector.didCommit()
         if let observed = collections.first(where: { $0.health.id == "antigravity" }) {
             await antigravityCollector.didCommit(observed.sessions)
         }

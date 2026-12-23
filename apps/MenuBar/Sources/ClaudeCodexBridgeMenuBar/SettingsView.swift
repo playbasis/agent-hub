@@ -7,6 +7,7 @@ import SwiftUI
 struct SettingsView: View {
     @ObservedObject var model: BridgeViewModel
     var openAccounts: (() -> Void)? = nil
+    var refusedCodexModels: Set<String> = []
     @AppStorage("bridge.showPersonas", store: AcceptanceProbe.defaults) private var showPersonas = true
 
     var body: some View {
@@ -161,7 +162,7 @@ struct SettingsView: View {
                     if name == "Codex" {
                         Menu("Presets") {
                             ForEach(CodexModelCatalog.suggestions(), id: \.self) { id in
-                                Button(ModelNaming.display(id)) { model.wrappedValue = id }
+                                Button(ModelNaming.display(id) + (refusedCodexModels.contains(id) ? " — refused recently" : "")) { model.wrappedValue = id }
                             }
                         }
                         .accessibilityLabel("Codex model presets")

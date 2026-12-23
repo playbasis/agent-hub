@@ -208,6 +208,7 @@ enum TeamPlanPresentation {
 
 struct TeamRoomView: View {
     @ObservedObject var model: TeamRoomModel
+    var refusedCodexModels: Set<String> = []
     @FocusState private var composing: Bool
     @State private var showSetup = false
     @State private var editingSettings = RoomSettings()
@@ -219,8 +220,9 @@ struct TeamRoomView: View {
     @State private var scrollingGeneration: UUID?
 
     @MainActor
-    init(model: TeamRoomModel) {
+    init(model: TeamRoomModel, refusedCodexModels: Set<String> = []) {
         self.model = model
+        self.refusedCodexModels = refusedCodexModels
         _editingSettings = State(initialValue: model.room?.settings ?? RoomSettings())
     }
 
@@ -852,7 +854,7 @@ struct TeamRoomView: View {
                 .padding(.horizontal, 9).padding(.vertical, 6)
                 .bridgeWell(cornerRadius: 6)
                 .accessibilityLabel(title + " model")
-            Menu("Presets") { ForEach(presets, id: \.self) { preset in Button(preset) { value.wrappedValue = preset } } }
+            Menu("Presets") { ForEach(presets, id: \.self) { preset in Button(preset + (refusedCodexModels.contains(preset) ? " — refused recently" : "")) { value.wrappedValue = preset } } }
                 .frame(width: 90)
         }
     }

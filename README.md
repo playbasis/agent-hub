@@ -35,6 +35,12 @@ build fetches the pinned Zstandard dependency. The installer verifies the
 new app and keeps a backup of the previous bundle. If you may need to go
 back, [back up your local activity database too](docs/ANTIGRAVITY-REPORTING.md).
 
+On first launch the Hub reads your existing Claude Code history in the
+background, about 100 MB per refresh, so older sessions and totals fill in over
+several minutes. If a tool or model from your own setup shows as unnamed,
+`make audit-labels` lists it (Python 3.14 is needed to include compressed Codex
+history).
+
 **No session history yet?** [Try the Field Notes example](docs/PROJECT-MEMORY-ACCEPTANCE.md).
 It creates a fictional project, handover and receipts without needing a
 provider account. All screenshots here use invented data.

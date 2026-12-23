@@ -74,7 +74,9 @@ public struct ProjectVerifiers: Equatable, Sendable {
 
     static func isCheckName(_ key: String) -> Bool {
         let lower = key.lowercased()
-        return ["test", "check", "verify", "validate", "e2e"].contains { lower == $0 || lower.hasPrefix($0 + ":") || lower.hasPrefix($0 + "-") || lower.hasPrefix($0 + "_") }
+        // `docs:verify-logs` and `ops:lint` name the check after a colon.
+        if lower.split(separator: ":").dropFirst().contains(where: { $0.hasPrefix("verify") || $0 == "lint" || $0 == "typecheck" }) { return true }
+        return ["test", "check", "verify", "validate", "e2e", "lint", "typecheck"].contains { lower == $0 || lower.hasPrefix($0 + ":") || lower.hasPrefix($0 + "-") || lower.hasPrefix($0 + "_") }
     }
 
     /// File paths a script body runs, lowercased: `node tools/physics-test.mjs` → `tools/physics-test.mjs`.
@@ -205,6 +207,10 @@ public enum CommandClassifier {
         let name = program(first)
         let rest = Array(words.dropFirst())
         if testPrograms.contains(name) { return true }
+        // A type check that writes nothing.
+        if name == "tsc" { return rest.contains("--noEmit") }
+        if name == "swiftc" { return rest.contains("-typecheck") }
+        if name == "codesign" { return rest.contains("--verify") }
         if name == "playwright" || name == "cypress" { return rest.contains { ["test", "run"].contains($0) } }
         if verbPrograms.contains(name) { return rest.prefix(3).contains { checkTargets.contains($0.lowercased()) && $0.lowercased() != "ci" } || (name == "xcodebuild" && rest.contains("test")) }
         if name == "make" || name == "just" || name == "task" { return rest.contains { checkTargets.contains($0.lowercased()) } }
@@ -219,9 +225,11 @@ public enum CommandClassifier {
             }
             // pnpm exec vitest run x, yarn dlx jest: the program after exec is what ran.
             if let runner = args.first, ["exec", "dlx", "x"].contains(runner), let at = rest.firstIndex(of: runner), at + 1 < rest.count { return runsACheck(Array(rest[(at + 1)...])) }
-            if name == "npx" || name == "pnpx" { return args.first.map { testPrograms.contains(program($0)) || program($0) == "playwright" } ?? false }
+            if name == "npx" || name == "pnpx" { return args.first.map { testPrograms.contains(program($0)) || program($0) == "playwright" || (program($0) == "tsc" && rest.contains("--noEmit")) } ?? false }
             if args.first == "run" || args.first == "run-script" { args.removeFirst() }
             guard let target = args.first?.lowercased() else { return false }
+            // `pnpm vitest run`, `yarn jest`: the test runner is the subcommand.
+            if testPrograms.contains(target) { return true }
             return ProjectVerifiers.isCheckName(target) || checkTargets.contains(target)
         }
         // node --test / --check, python -m unittest | pytest | tox.
@@ -249,22 +257,47 @@ public enum CommandClassifier {
     }
 
     private static func reviewsChanges(_ words: [String]) -> Bool {
-        guard let first = words.first, program(first) == "git" else { return false }
+        gitSubcommand(words).map { ["diff", "show", "log", "status", "blame", "shortlog"].contains($0) } ?? false
+    }
+
+    /// The subcommand after git's own options.
+    private static func gitSubcommand(_ words: [String]) -> String? {
+        guard let first = words.first, program(first) == "git" else { return nil }
         var i = 1
         while i < words.count {
             let arg = words[i]
             if ["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"].contains(arg) { i += 2 }
             else if ["--no-pager", "--no-optional-locks", "--literal-pathspecs", "--no-replace-objects"].contains(arg)
                         || ["--git-dir=", "--work-tree=", "--namespace=", "--config-env="].contains(where: { arg.hasPrefix($0) }) { i += 1 }
-            else { return ["diff", "show", "log", "status", "blame", "shortlog"].contains(arg) }
+            else { return arg }
         }
-        return false
+        return nil
     }
 
     private static func readsOnly(_ words: [String]) -> Bool {
         guard let first = words.first else { return false }
         if program(first) == "sed", words.contains(where: { $0.hasPrefix("-") && $0.contains("i") && !$0.contains("n") }) { return false }
-        return ["rg", "grep", "egrep", "fgrep", "cat", "sed", "find", "head", "tail", "ls", "wc", "awk", "fd", "bat", "tree", "stat", "file", "less", "date", "df", "du", "uname", "whoami", "hostname", "which", "whereis", "sort", "uniq", "cut", "tr", "jq", "nl", "ps", "lsof", "pgrep", "readlink", "realpath", "basename", "dirname", "xxd", "od", "shasum"].contains(program(first))
+        // Programs that only look in some forms.
+        switch program(first) {
+        case "git":
+            guard let command = gitSubcommand(words), let at = words.firstIndex(of: command) else { return false }
+            let rest = words[(at + 1)...]
+            switch command {
+            case "worktree": return rest.first == "list"
+            case "remote": return rest.allSatisfy { $0 == "-v" } || ["get-url", "show"].contains(rest.first ?? "")
+            case "branch": return rest.allSatisfy { ["-a", "-r", "-v", "-vv", "--all", "--list", "--show-current"].contains($0) }
+            default: return ["grep", "rev-parse", "rev-list", "ls-files", "ls-tree", "ls-remote", "cat-file", "for-each-ref", "merge-base", "describe"].contains(command)
+            }
+        case "sqlite3": return words.contains("-readonly")
+        case "docker":
+            let verbs = words.dropFirst().filter { !$0.hasPrefix("-") }.prefix(2)
+            if let first = verbs.first, ["ps", "logs", "inspect", "images"].contains(first) { return true }
+            return ["context ls", "context show", "context inspect", "image ls", "image inspect", "system df", "volume ls"].contains(verbs.joined(separator: " "))
+        case "gh": return words.count > 2 && ["run", "pr", "issue", "release", "workflow"].contains(words[1]) && ["view", "list", "watch", "checks", "diff", "status"].contains(words[2])
+        case "doctl": return words.contains { ["get", "list", "logs"].contains($0) } && !words.contains { ["create", "update", "delete"].contains($0) }
+        default: break
+        }
+        return ["rg", "grep", "egrep", "fgrep", "cat", "sed", "find", "head", "tail", "ls", "wc", "awk", "fd", "bat", "tree", "stat", "file", "less", "date", "df", "du", "uname", "whoami", "hostname", "which", "whereis", "sort", "uniq", "cut", "tr", "jq", "nl", "ps", "lsof", "pgrep", "readlink", "realpath", "basename", "dirname", "xxd", "od", "shasum", "pwd", "diff", "cmp", "comm"].contains(program(first))
     }
 
     /// Words that change nothing and say nothing about purpose.

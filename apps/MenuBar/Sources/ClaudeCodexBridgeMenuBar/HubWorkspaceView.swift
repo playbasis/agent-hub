@@ -983,14 +983,14 @@ struct ActivityReportsView: View {
     private var workspaceContent: some View {
         switch section {
         case .teamChat:
-            TeamRoomView(model: TeamRoomController.shared.model).acceptanceProbe("page.team-chat")
+            TeamRoomView(model: TeamRoomController.shared.model, refusedCodexModels: CodexModelCatalog.refused(in: overview.sessions)).acceptanceProbe("page.team-chat")
         case .glmChat:
             GLMChatView(model: GLMChatController.shared.model, embedded: true).acceptanceProbe("page.glm-chat")
         case .logs:
             RuntimeLogsView(isActive: navigation.isWindowVisible, recoveryChanged: { model.refreshActivity() })
                 .acceptanceProbe("page.logs")
         case .settings:
-            SettingsView(model: model, openAccounts: { model.openPage(.accounts) }).acceptanceProbe("page.settings")
+            SettingsView(model: model, openAccounts: { model.openPage(.accounts) }, refusedCodexModels: CodexModelCatalog.refused(in: overview.sessions)).acceptanceProbe("page.settings")
         case .accounts:
             accountWideNote("Plans and limits")
             ScrollView {

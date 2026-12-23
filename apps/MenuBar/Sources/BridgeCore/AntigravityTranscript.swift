@@ -189,14 +189,5 @@ enum AntigravityTranscript {
         return .other
     }
 
-    private static func category(_ name: String) -> String {
-        switch name.lowercased() {
-        case "manage_task", "update_focus", "task_boundary": "coordination"
-        case "read_file", "list_directory", "list_dir", "view_file", "view_file_outline", "view_code_item", "grep_search", "find_by_name": "inspection"
-        case "edit_file", "write_file", "replace_file_content", "multi_replace_file_content": "implementation"
-        case "run_command", "command_status": "execution"
-        case "search_web", "read_url_content", "view_content_chunk": "research"
-        default: "other"
-        }
-    }
+    private static func category(_ name: String) -> String { ToolCatalog.category(name) ?? "other" }
 }

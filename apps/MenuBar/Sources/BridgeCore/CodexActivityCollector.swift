@@ -478,7 +478,8 @@ public struct CodexActivityCollector {
                 continue
             }
             let isGoal = sessions[index].goal?.isOpen == true
-            let bytes = (isGoal ? 8 : (sessions[index].isChild ? 2 : 1)) * 1_024 * 1_024
+            let bytes = Self.transcriptWindow(path: transcriptPaths[sessions[index].nativeID],
+                                              preferred: (isGoal ? 8 : (sessions[index].isChild ? 2 : 1)) * 1_024 * 1_024)
             let telemetry = CodexActivityTranscript.read(path: transcriptPaths[sessions[index].nativeID],
                 deadline: min(deadline, Date().addingTimeInterval(isGoal ? 1.5 : 0.3)), maximumBytes: UInt64(bytes))
             sessions[index] = CodexActivityParser.enrich(sessions[index], telemetry: telemetry)
@@ -525,6 +526,15 @@ public struct CodexActivityCollector {
             // byte stream. Codex may restore it when a thread resumes.
             transcriptPaths[session.nativeID].map { (session.id, $0.hasSuffix(".jsonl.zst") ? String($0.dropLast(4)) : $0) }
         }, uniquingKeysWith: { first, _ in first }))
+    }
+
+    /// A short run can sit behind several megabytes of instructions, so a tail
+    /// window would miss all of its tool calls. Read such files whole.
+    static func transcriptWindow(path: String?, preferred: Int) -> Int {
+        let whole = 8 * 1_024 * 1_024
+        guard let path, let size = (try? FileManager.default.attributesOfItem(atPath: path))?[.size] as? Int,
+              size <= whole else { return preferred }
+        return max(preferred, whole)
     }
 
     private enum ReadDeadline: String, LocalizedError {
@@ -784,7 +794,7 @@ enum CodexActivityParser {
         let duration = number(raw["durationMs"]).flatMap { Self.duration($0 / 1_000) }
             ?? (start != nil && end != nil && end! >= start! ? end!.timeIntervalSince(start!) : nil)
         if !full, let native {
-            categories = native.categories
+            categories = native.observedCategories
             artifacts = native.artifacts.values.sorted { $0.id < $1.id }
         }
         // Full item views establish a measured list; transcript records add
@@ -796,6 +806,7 @@ enum CodexActivityParser {
             promptCount: full ? prompts : [prompts > 0 ? prompts : nil, native?.observedPromptCount].compactMap { $0 }.max(), humanPromptCount: nil,
             toolCount: full ? tools : native?.observedToolCount, model: native?.model, effort: native?.effort,
             usage: native?.usage ?? TokenUsage(), categories: categories, artifacts: artifacts, skills: skillList)
+        if let failure = native?.failure { value.status = "failed"; value.failure = failure }
         value.usageIsPartial = telemetry.usageIsPartial(for: id, status: value.status)
         return value
     }
@@ -807,13 +818,14 @@ enum CodexActivityParser {
             guard let native = telemetry.turns[id] else { continue }
             session.turns[index].model = native.model
             session.turns[index].effort = native.effort
+            if let failure = native.failure { session.turns[index].status = "failed"; session.turns[index].failure = failure }
             session.turns[index].usage = native.usage
             session.turns[index].usageIsPartial = telemetry.usageIsPartial(for: id, status: session.turns[index].status)
             if native.beganInWindow {
                 session.turns[index].promptCount = [session.turns[index].promptCount, native.observedPromptCount].compactMap { $0 }.max()
                 session.turns[index].toolCount = native.observedToolCount
             }
-            session.turns[index].categories = native.categories
+            session.turns[index].categories = native.observedCategories
             session.turns[index].artifacts = native.artifacts.values.sorted { $0.id < $1.id }
             let nativeSkills = Array(native.skills.values)
             if let known = session.turns[index].skills { session.turns[index].skills = known.mergingSkillUses(nativeSkills) }
@@ -854,6 +866,10 @@ enum CodexActivityParser {
         case "webSearch": return "research"
         case "enteredReviewMode": return "review"
         case "collabAgentToolCall": return "coordination"
+        case "mcpToolCall", "dynamicToolCall": return string(item["tool"] ?? item["name"]).flatMap(ToolCatalog.category) ?? "other"
+        case "imageView": return "inspection"
+        case "imageGeneration": return "implementation"
+        case "sleep": return "coordination"
         case "commandExecution":
             // Examined only to say what the command was for, never kept.
             if let arguments = item["command"] as? [String] {
@@ -871,6 +887,7 @@ struct CodexActivityTranscript {
     struct Turn {
         var model: String?
         var effort: String?
+        var failure: ActivityTurnFailure?
         var startedAt: Date?
         var completedAt: Date?
         var usage = TokenUsage()
@@ -880,13 +897,24 @@ struct CodexActivityTranscript {
         var promptIDs = Set<String>()
         var toolIDs = Set<String>()
         var itemIDs = Set<String>()
+        /// Tool calls recorded only as response items, by call ID, with their category.
+        var wrapperCalls: [String: String] = [:]
         var categories: [String: Int] = [:]
         var artifacts: [String: ActivityArtifact] = [:]
         var skills: [String: ActivitySkillUse] = [:]
         // Older native history modes omit message/tool events. An empty set
         // cannot establish an authoritative zero without a full API item view.
         var observedPromptCount: Int? { beganInWindow && !promptIDs.isEmpty ? promptIDs.count : nil }
-        var observedToolCount: Int? { beganInWindow && !toolIDs.isEmpty ? toolIDs.count : nil }
+        var observedToolCount: Int? {
+            let count = toolIDs.isEmpty ? wrapperCalls.count : toolIDs.count
+            return beganInWindow && count > 0 ? count : nil
+        }
+        /// Some Codex versions record a tool run only as an `exec` wrapper.
+        /// Used only when the turn has no item records, so nothing counts twice.
+        var observedCategories: [String: Int] {
+            guard toolIDs.isEmpty else { return categories }
+            return wrapperCalls.values.reduce(into: categories) { $0[$1, default: 0] += 1 }
+        }
     }
     var turns: [String: Turn] = [:]
     var warnings: [String] = []
@@ -903,7 +931,7 @@ struct CodexActivityTranscript {
     private static let relevantMarkers: [Data] = [
         "\"turn_context\"", "\"task_started\"", "\"task_complete\"", "\"token_count\"", "\"CommandExecution\"", "\"FileChange\"",
         "\"McpToolCall\"", "\"DynamicToolCall\"", "\"CollabAgentToolCall\"", "\"WebSearch\"", "\"ImageGeneration\"", "\"ImageView\"",
-        "\"Sleep\"", "\"EnteredReviewMode\"", "\"role\":\"user\"", "\"role\": \"user\"",
+        "\"Sleep\"", "\"EnteredReviewMode\"", "\"custom_tool_call\"", "\"function_call\"", "\"role\":\"user\"", "\"role\": \"user\"",
     ].map { Data($0.utf8) }
 
     /// Parsed transcripts keyed by path, size, modification date and byte
@@ -1006,6 +1034,7 @@ struct CodexActivityTranscript {
                 turn.startedAt = CodexActivityParser.date(payload["started_at"]) ?? turn.startedAt
                 turn.completedAt = CodexActivityParser.date(payload["completed_at"]) ?? turn.completedAt
                 turn.completedInWindow = true
+                turn.failure = ActivityTurnFailure.reported(payload["error"])
                 turns[id] = turn
                 currentTurn = nil
             case "item_completed":
@@ -1047,6 +1076,13 @@ struct CodexActivityTranscript {
                 turns[id] = turn
             default: break
             }
+        } else if type == "response_item", ["custom_tool_call", "function_call"].contains(payload["type"] as? String),
+                  let name = payload["name"] as? String, let id = currentTurn,
+                  let callID = CodexActivityParser.string(payload["call_id"]) {
+            var turn = turns[id] ?? Turn()
+            turn.wrapperCalls[callID] = name == "exec" ? ToolCatalog.wrapperCategory(payload["input"] as? String ?? "")
+                : ToolCatalog.category(name) ?? "other"
+            turns[id] = turn
         } else if type == "response_item", payload["type"] as? String == "message",
                   payload["role"] as? String == "user", let id = currentTurn,
                   let itemID = CodexActivityParser.string(payload["id"]) {
@@ -1067,6 +1103,7 @@ struct CodexActivityTranscript {
         var item: [String: Any] = ["id": itemID, "type": type]
         // Commands are examined only to infer a category, then discarded.
         item["command"] = raw["command"]
+        item["tool"] = raw["tool"] ?? raw["name"]
         if let category = CodexActivityParser.category(item) { turn.categories[category, default: 0] += 1 }
         for use in CodexActivityParser.skillUses(raw, itemID: itemID, timestamp: { CodexActivityParser.date(timestamp) }) { turn.skills[use.id] = use }
         let status = CodexActivityParser.string(raw["status"])?.lowercased() ?? "observed"

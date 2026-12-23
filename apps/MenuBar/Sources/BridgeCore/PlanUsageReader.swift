@@ -343,6 +343,8 @@ enum CodexUsageParser {
             return "5-hour limit"
         case 9_900 ... 10_200:
             return "Weekly limit"
+        case 40_000 ... 45_000:
+            return "Monthly limit"
         default:
             let hours = durationMinutes / 60
             return hours > 0 ? "\(hours)-hour limit" : fallback

@@ -34,6 +34,10 @@ hygiene:
 
 check: build test hygiene
 
+# Local only: reads this Mac's agent histories and fails on a tool, model or token field nobody has labelled yet.
+audit-labels:
+	python3 -BI scripts/label_inventory.py --check
+
 run:
 	swift run --package-path apps/MenuBar ClaudeCodexBridgeMenuBar
 

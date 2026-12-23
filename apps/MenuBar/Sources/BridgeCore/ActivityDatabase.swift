@@ -340,7 +340,10 @@ final class ActivityDatabase {
                         (stored.first?.antigravityLastTranscriptStep ?? 0) > (session.antigravityLastTranscriptStep ?? 0) ||
                         (stored.first?.antigravityFirstTranscriptStep ?? 0) < (session.antigravityFirstTranscriptStep ?? 0)
                     )
-                    let complete = session.historyComplete || (transcript && !shorterExport)
+                    // A copy of a Claude transcript read later can be older than
+                    // what is saved. It adds turns but never removes or restates.
+                    let olderCopy = session.provider == .claude && stored.first.map { session.updatedAt < $0.updatedAt } == true
+                    let complete = !olderCopy && (session.historyComplete || (transcript && !shorterExport))
                     let incomingTurns = shorterExport ? [] : try reconcilePendingClaudeSubmissions(session)
                     let previousTurns: [ActivityTurn] = complete ? try read("SELECT payload FROM activity_turns WHERE session_id=?", strings: [session.id]) : []
                     let previousByID = Dictionary(previousTurns.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
@@ -377,6 +380,7 @@ final class ActivityDatabase {
                     if let prior = stored.first?.startContext {
                         metadata.startContext = session.startContext.map { prior.merging($0) } ?? prior
                     }
+                    if olderCopy, let prior = stored.first { metadata = prior; metadata.turns = [] }
                     try write("INSERT INTO activity_sessions(id,updated,payload) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET updated=excluded.updated,payload=excluded.payload WHERE activity_sessions.updated IS NOT excluded.updated OR activity_sessions.payload IS NOT excluded.payload", strings: [session.id], numbers: [metadata.updatedAt.timeIntervalSince1970], data: encoder.encode(metadata))
                     // A complete provider snapshot supersedes removed turns;
                     // bounded tails merge without losing previously collected history.

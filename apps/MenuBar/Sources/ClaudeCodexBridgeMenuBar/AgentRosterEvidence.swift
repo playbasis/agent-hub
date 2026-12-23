@@ -67,6 +67,14 @@ enum AgentRosterEvidence: String, Equatable {
            !ActivityTitles.isPlaceholder(objective), !ActivityTitles.isCodexGoalWrapper(objective) {
             return objective
         }
+        // Unnamed Codex runs in one folder would all read alike. Prompts are not
+        // kept, so the model and start time tell them apart.
+        if session.provider == .codex, session.parentSessionID == nil, ActivityTitles.isPlaceholder(native),
+           let model = session.turns.compactMap(\.model).first {
+            var style = Date.FormatStyle.dateTime.day().month(.abbreviated).hour().minute()
+            style.timeZone = ActivityAnalytics.reportingTimeZone
+            return "\(ModelNaming.display(model)) run · \(session.createdAt.formatted(style))"
+        }
         return ActivityTitles.display(native, provider: session.provider, projectPath: session.projectPath)
     }
 

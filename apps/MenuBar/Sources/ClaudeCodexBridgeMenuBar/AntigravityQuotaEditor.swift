@@ -29,7 +29,7 @@ struct AntigravityQuotaEditor: View {
             Text("Copy the reading you see in Antigravity. This is a dated note, not a live limit.")
                 .font(BridgeFont.secondary).foregroundStyle(BridgeTheme.textSecondary)
 
-            DatePicker("Observed (Bangkok time)", selection: $observedAt, in: ...Date(),
+            DatePicker("Observed (\(ActivityAnalytics.reportingTimeZone.identifier))", selection: $observedAt, in: ...Date(),
                        displayedComponents: [.date, .hourAndMinute])
             TextField("Plan", text: $plan, prompt: Text("As shown in Antigravity"))
             TextField("Model group", text: $modelGroup, prompt: Text("As shown in Antigravity"))

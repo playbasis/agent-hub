@@ -36,6 +36,17 @@ final class AgentRosterAccountingTests: XCTestCase {
         XCTAssertNil(card.tokens)
     }
 
+    func testAnUnnamedCodexRunIsTitledByItsModelAndARefusalIsKept() throws {
+        var refused = ActivityTurn(id: "codex:turn:r", startedAt: now.addingTimeInterval(-60), completedAt: now,
+            status: "failed", model: "gpt-6.3-astra")
+        refused.failure = .modelUnavailable
+        var run = session("unnamed", title: "Codex 01a1a665")
+        run.turns = [refused]
+        XCTAssertTrue(AgentRosterEvidence.displayTitle(run).hasPrefix("GPT-6.3 Astra run · "), AgentRosterEvidence.displayTitle(run))
+        let roster = TeamRosterView.Roster.build(sessions: [run], overview: overview([run]), assignments: [:], now: now, after: cutoff)
+        XCTAssertEqual(try XCTUnwrap(roster.members.first).failedTurn?.failure, .modelUnavailable)
+    }
+
     func testDiscoveredSideChatKeepsNativeIdentityWithoutInventingMetricsOrRole() throws {
         var side = session("side", title: "Compare camera options")
         side.goal = goal(side.id, objective: "Read the Codex goal objective file at /old/goal.txt")

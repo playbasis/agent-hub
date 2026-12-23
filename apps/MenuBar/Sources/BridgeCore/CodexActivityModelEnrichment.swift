@@ -13,7 +13,8 @@ extension CodexActivityParser {
             let prior = byID[id]
             // Older receipt-bearing turns may be outside the API's recent
             // turn page. Do not manufacture turns from bare context alone.
-            guard prior != nil || !metadata.modelSteps.isEmpty else { continue }
+            // A refused request has no steps, but its error is evidence of the turn.
+            guard prior != nil || !metadata.modelSteps.isEmpty || metadata.failure != nil else { continue }
             var turn = prior ?? ActivityTurn(id: id, status: metadata.status)
             // A migrated app-server may have no projected turns yet. The
             // matching rollout can still establish recorded tools and edits.
@@ -21,7 +22,7 @@ extension CodexActivityParser {
             if prior == nil, let native = transcript?.turns[nativeID] {
                 turn.promptCount = native.observedPromptCount
                 turn.toolCount = native.observedToolCount
-                turn.categories = native.categories
+                turn.categories = native.observedCategories
                 turn.artifacts = native.artifacts.values.sorted { $0.id < $1.id }
                 if !native.skills.isEmpty { turn.skills = Array(native.skills.values).mergingSkillUses([]) }
             }
@@ -42,6 +43,7 @@ extension CodexActivityParser {
                 turn.usageIsPartial = !metadata.modelStepsComplete || metadata.modelSteps.contains { $0.usageIsPartial == true || !$0.usage.hasAuthoritativeProvenance }
             }
             if prior == nil { turn.status = metadata.status }
+            if let failure = metadata.failure { turn.status = "failed"; turn.failure = failure }
             byID[id] = prior?.merging(turn) ?? turn
         }
         session.turns = byID.values.sorted {
