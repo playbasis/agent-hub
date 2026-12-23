@@ -559,7 +559,7 @@ final class EconomicsTests: XCTestCase {
     }
 
     func testPeriodsUseGregorianCalendarBoundariesInTheChosenZone() throws {
-        let bangkok = ActivityAnalytics.reportingTimeZone
+        let bangkok = try XCTUnwrap(TimeZone(identifier: "Asia/Bangkok"))
         let asOf = Date(timeIntervalSince1970: 1_767_954_600) // Fri 2026-01-09 10:30 UTC = 17:30 Bangkok
         let week = try EconomicReportQuery(period: .week).resolvePeriod(asOf: asOf, timeZone: bangkok)
         XCTAssertEqual(week.from, Date(timeIntervalSince1970: 1_767_546_000), "Monday 00:00 in Bangkok")
