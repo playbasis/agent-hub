@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Less memory and CPU
+
+- A refresh that changes only a session's details no longer reads all of its
+  turns again. On one large history this took a reload from 2.8 to 0.07 seconds.
+- Refreshing pauses while the report window is fully covered or the app is
+  hidden. On the same Mac, CPU while hidden fell from about 11 to 1 second a
+  minute. With the window on screen there was little change.
+- A report is no longer worked out again when only time has passed. It can be
+  up to four minutes old, and the footer says when it was worked out.
+- At most two prepared views are kept, one while the window is hidden.
+
 ### Faster refresh and a token that stays home
 
 - A Codex task that was read in full and saved, and has not changed since, is

@@ -10,10 +10,14 @@ final class ActivityDatabase {
     private let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
     /// Decoded sessions with their display turns, reused by `overview()` while
     /// their rows are unchanged. Decoding every turn of every session was the
-    /// app's largest steady cost; most refreshes change a handful of sessions.
-    private var sessionCache: [String: ActivitySession] = [:]
+    /// app's largest steady cost; most refreshes change a handful of sessions,
+    /// and most of those only the session row (`observedAt`), so the turns are
+    /// tracked separately (`changed_turn_sessions`) and reused.
+    private var sessionCache: [String: CachedSession] = [:]
     /// Sessions this connection wrote since the cache was filled.
     private var staleSessionIDs: Set<String> = []
+    /// One shared copy of each model step's evidence label.
+    private var evidenceLabels: Set<String> = []
     /// SQLite's count of other connections' commits (the CLI shares the file).
     private var cachedDataVersion: Int64?
 
@@ -220,6 +224,7 @@ final class ActivityDatabase {
             try installModelIndexRevisions()
             try exec("PRAGMA user_version=1")
             try exec("COMMIT")
+            try installTurnChangeTracking()
         } catch {
             try? exec("ROLLBACK")
             if let db { sqlite3_close(db) }; db = nil
@@ -252,6 +257,22 @@ final class ActivityDatabase {
                     AFTER \(op) ON \(table) BEGIN \(invalidations) END
                     """)
             }
+        }
+    }
+
+    /// Temporary triggers note the sessions whose turns this connection
+    /// changes, whichever statement does it; a rollback discards the note.
+    /// Other connections' commits are seen through `data_version`.
+    private func installTurnChangeTracking() throws {
+        try exec("CREATE TEMP TABLE changed_turn_sessions (session_id TEXT PRIMARY KEY)")
+        for (op, values) in [("INSERT", ["NEW"]), ("UPDATE", ["OLD", "NEW"]), ("DELETE", ["OLD"])] {
+            let notes = values.map { ref in
+                """
+                INSERT INTO changed_turn_sessions SELECT \(ref).session_id
+                WHERE NOT EXISTS (SELECT 1 FROM changed_turn_sessions WHERE session_id=\(ref).session_id);
+                """
+            }.joined(separator: "\n")
+            try exec("CREATE TEMP TRIGGER changed_turns_\(op.lowercased()) AFTER \(op) ON main.activity_turns BEGIN \(notes) END")
         }
     }
 
@@ -509,10 +530,15 @@ final class ActivityDatabase {
 
     private func readOverview() throws -> ActivityOverview {
         // Another connection's commit can change any row; this connection's
-        // own writes mark exactly the sessions they touched.
+        // own writes mark exactly the sessions and turns they touched.
         let version = try dataVersion()
         if version != cachedDataVersion { sessionCache.removeAll(); cachedDataVersion = version }
-        else { for id in staleSessionIDs { sessionCache.removeValue(forKey: id) } }
+        for id in try ids("SELECT session_id FROM changed_turn_sessions") { sessionCache.removeValue(forKey: id) }
+        try exec("DELETE FROM changed_turn_sessions")
+        // Sessions whose row alone changed keep their turns. Taken out of the
+        // cache first, so a failed read cannot leave an old row behind.
+        var unchangedTurns: [String: TurnEvidence] = [:]
+        for id in staleSessionIDs { unchangedTurns[id] = sessionCache.removeValue(forKey: id)?.evidence }
         staleSessionIDs.removeAll()
         let pinned: String? = try metadata("pinned-session")
         var order = try ids("SELECT id FROM activity_sessions ORDER BY updated DESC,id LIMIT 250")
@@ -522,10 +548,10 @@ final class ActivityDatabase {
         var sessions: [ActivitySession] = []
         sessions.reserveCapacity(order.count)
         for id in order {
-            if let cached = sessionCache[id] { sessions.append(cached); continue }
-            guard let session = try loadSession(id) else { continue }
-            sessionCache[id] = session
-            sessions.append(session)
+            if let cached = sessionCache[id] { sessions.append(cached.session); continue }
+            guard let loaded = try loadCachedSession(id, reusing: unchangedTurns[id]) else { continue }
+            sessionCache[id] = loaded
+            sessions.append(loaded.session)
         }
         sessionCache = sessionCache.filter { included.contains($0.key) }
         let sources: [ActivitySourceHealth] = try read("SELECT payload FROM activity_meta WHERE key LIKE 'source:%' ORDER BY key")
@@ -583,25 +609,61 @@ final class ActivityDatabase {
         } catch { try? exec("ROLLBACK"); throw error }
     }
 
+    /// What a session takes from its turns alone.
+    private struct TurnEvidence {
+        var turns: [ActivityTurn]
+        var models: Set<String>
+        var efforts: Set<String>
+        var truncated: Bool
+    }
+
+    private struct CachedSession {
+        var session: ActivitySession
+        var evidence: TurnEvidence
+    }
+
     /// One session with its newest 3,000 turns and identities derived from them.
     private func loadSession(_ id: String) throws -> ActivitySession? {
+        try loadCachedSession(id, reusing: nil)?.session
+    }
+
+    /// The row is always read afresh and combined with the turns, so reused
+    /// turns give the same session as a full load. Nothing is derived from an
+    /// earlier derived session.
+    private func loadCachedSession(_ id: String, reusing known: TurnEvidence?) throws -> CachedSession? {
         guard var session: ActivitySession = try read("SELECT payload FROM activity_sessions WHERE id=?", strings: [id]).first else { return nil }
-        let turns: [ActivityTurn] = try read("SELECT payload FROM activity_turns WHERE session_id=? ORDER BY event_time DESC,rowid DESC LIMIT 3001", strings: [id])
-        session.turns = Array(turns.prefix(3000)).sorted {
-            $0.startedAt == $1.startedAt ? $0.id < $1.id : ($0.startedAt ?? .distantPast) < ($1.startedAt ?? .distantPast)
-        }
+        let evidence = try known ?? turnEvidence(id)
+        session.turns = evidence.turns
         // Bounded enrichment may omit model/effort metadata on the next
         // refresh. Retained receipts still establish observed identities.
         // Derive on read so a complete provider history removal can also
         // remove identities that no longer have supporting evidence.
-        let stepModels = session.turns.flatMap { ($0.modelSteps ?? []).compactMap(\.model) }
-        session.models = Array(Set(session.models + session.turns.compactMap(\.model) + stepModels))
+        session.models = evidence.models.union(session.models)
             .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.sorted()
-        let stepEfforts = session.turns.flatMap { ($0.modelSteps ?? []).compactMap(\.effort) }
-        session.efforts = Array(Set(session.efforts + session.turns.compactMap(\.effort) + stepEfforts))
+        session.efforts = evidence.efforts.union(session.efforts)
             .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.sorted()
-        if turns.count > 3000 { session.historyComplete = false; session.warnings.append("Display is limited to 3,000 retained turns.") }
-        return session
+        if evidence.truncated { session.historyComplete = false; session.warnings.append("Display is limited to 3,000 retained turns.") }
+        return CachedSession(session: session, evidence: evidence)
+    }
+
+    private func turnEvidence(_ id: String) throws -> TurnEvidence {
+        let newest: [ActivityTurn] = try read("SELECT payload FROM activity_turns WHERE session_id=? ORDER BY event_time DESC,rowid DESC LIMIT 3001", strings: [id])
+        var turns = Array(newest.prefix(3000)).sorted {
+            $0.startedAt == $1.startedAt ? $0.id < $1.id : ($0.startedAt ?? .distantPast) < ($1.startedAt ?? .distantPast)
+        }
+        var models = Set<String>(), efforts = Set<String>()
+        for i in turns.indices {
+            if let model = turns[i].model { models.insert(model) }
+            if let effort = turns[i].effort { efforts.insert(effort) }
+            for j in (turns[i].modelSteps ?? []).indices {
+                guard let step = turns[i].modelSteps?[j] else { continue }
+                if let model = step.model { models.insert(model) }
+                if let effort = step.effort { efforts.insert(effort) }
+                // Every step decodes its own copy of one of a few labels.
+                turns[i].modelSteps?[j].evidence = evidenceLabels.insert(step.evidence).memberAfterInsert
+            }
+        }
+        return TurnEvidence(turns: turns, models: models, efforts: efforts, truncated: newest.count > 3000)
     }
 
     private func ids(_ sql: String, strings: [String] = []) throws -> [String] {
@@ -765,7 +827,8 @@ final class ActivityDatabase {
                 throw BridgeError.configuration("Activity database: a saved record has an empty payload.")
             }
             let count = Int(sqlite3_column_bytes(statement, 0))
-            values.append(try decoder.decode(T.self, from: Data(bytes: bytes, count: count)))
+            // Release each row's decoding temporaries before the next row.
+            try autoreleasepool { values.append(try decoder.decode(T.self, from: Data(bytes: bytes, count: count))) }
         }
     }
 
@@ -799,7 +862,6 @@ final class ActivityDatabase {
         metadata.turns = []
         try write("UPDATE activity_sessions SET updated=?2,payload=?3 WHERE id=?1", strings: [metadata.id],
                   numbers: [metadata.updatedAt.timeIntervalSince1970], data: encoder.encode(metadata))
-        staleSessionIDs.insert(session.id)
     }
 
     private func appendRecovery(_ key: String, _ value: some Encodable) throws {
@@ -808,6 +870,7 @@ final class ActivityDatabase {
     }
 
     func applyRecovery(plan: HistoryRecoveryPlan, edits: [RecoveryEdit]) throws -> HistoryRecoveryReceipt {
+        sessionCache.removeAll() // Bulk rewrite: reload everything.
         try exec("BEGIN IMMEDIATE")
         defer { if let db, sqlite3_get_autocommit(db) == 0 { try? exec("ROLLBACK") } }
         let history = try recoveryReceipts()
@@ -848,6 +911,7 @@ final class ActivityDatabase {
     }
 
     func undoRecovery(id: String) throws -> HistoryRecoveryReceipt {
+        sessionCache.removeAll() // Also covers native undo, which deletes sessions.
         try exec("BEGIN IMMEDIATE")
         defer { if let db, sqlite3_get_autocommit(db) == 0 { try? exec("ROLLBACK") } }
         let receipts = try recoveryReceipts()
@@ -874,7 +938,6 @@ final class ActivityDatabase {
             }
             try write("UPDATE activity_sessions SET updated=?2,payload=?3 WHERE id=?1", strings: [prior.id],
                       numbers: [snapshot.updated], data: snapshot.original)
-            staleSessionIDs.insert(prior.id)
             _ = try checkedRecoverySession(prior.id, matching: item.ledgerDigest)
         }
         let receipt = HistoryRecoveryReceipt(schema: original.schema, id: UUID().uuidString.lowercased(),
@@ -1000,6 +1063,7 @@ extension ActivityDatabase {
         guard backup.created.count == audit.newSessions else { throw RecoveryFailure.invalid }
         let undo = try encoder.encode(backup)
         try review.verifySources()
+        sessionCache.removeAll() // Bulk rewrite: reload everything.
         try exec("BEGIN IMMEDIATE")
         defer { if let db, sqlite3_get_autocommit(db) == 0 { try? exec("ROLLBACK") } }
         let receipts = try recoveryReceipts()
@@ -1042,7 +1106,6 @@ extension ActivityDatabase {
             try write("INSERT INTO activity_recovery_rows(session_id,turn_id,receipt) VALUES(?,?,?)",
                       strings: [row.session, row.turn, id])
             guard try nativeTurn(row.session, row.turn)?.0 == payload else { throw RecoveryFailure.conflict }
-            staleSessionIDs.insert(row.session)
         }
         var counts = HistoryRecoveryPlan.Counts()
         counts.turns = ordered.count
@@ -1091,7 +1154,6 @@ extension ActivityDatabase {
             } else {
                 try write("DELETE FROM activity_turns WHERE session_id=? AND id=?", strings: [row.session, row.turn])
             }
-            staleSessionIDs.insert(row.session)
         }
 
         for sid in backup.created.keys {

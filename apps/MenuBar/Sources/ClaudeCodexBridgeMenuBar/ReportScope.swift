@@ -157,10 +157,63 @@ struct PreparedReportScope: @unchecked Sendable {
                 scope.provider == other.scope.provider && scope.project == other.scope.project &&
                 scope.query == other.scope.query && scope.targetSessionID == other.scope.targetSessionID
         }
+
+        /// Live states, elapsed times and the rolling 24-hour window are read at
+        /// build time, and pages call a snapshot stale after five minutes. With
+        /// a refresh about every minute, rebuilding at four stays inside that.
+        static let maximumKeptAge: TimeInterval = 4 * 60
+
+        /// True when only the clock and the revision moved, so a report built for
+        /// this key may also serve `next` if the evidence turns out unchanged.
+        func canStandIn(for next: Self) -> Bool {
+            let age = next.scope.now.timeIntervalSince(scope.now)
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = ActivityAnalytics.reportingTimeZone
+            // A window either stays put (calendar days) or slides with the clock.
+            func sameWindow(_ old: Date?, _ new: Date?) -> Bool {
+                guard let old, let new else { return old == new }
+                return old == new || abs(new.timeIntervalSince(old) - age) < 0.002
+            }
+            return hasSameSelection(as: next) && includeCreditEstimates == next.includeCreditEstimates &&
+                scope.sessionCount == next.scope.sessionCount && scope.pinnedSessionID == next.scope.pinnedSessionID &&
+                scope.projectGrouping == next.scope.projectGrouping &&
+                age >= 0 && age < Self.maximumKeptAge && calendar.isDate(scope.now, inSameDayAs: next.scope.now) &&
+                sameWindow(scope.cutoff, next.scope.cutoff) && sameWindow(chartCutoff, next.chartCutoff)
+        }
+    }
+
+    /// True when two snapshots differ at most in when they were collected:
+    /// the snapshot time, each session's and the account's read time, source
+    /// check times and the connection monitor's heartbeat (not part of the
+    /// prepared report; the page reads it from the latest snapshot). Everything
+    /// else counts. Unchanged turn arrays share storage and compare at once.
+    static func showsTheSame(_ old: ActivityOverview, _ new: ActivityOverview) -> Bool {
+        func account(_ value: ActivityAccountUsage?) -> ActivityAccountUsage? {
+            var value = value
+            value?.observedAt = .distantPast
+            return value
+        }
+        func source(_ value: ActivitySourceHealth) -> ActivitySourceHealth {
+            var value = value
+            value.checkedAt = .distantPast
+            value.lastSuccessAt = value.lastSuccessAt.map { _ in .distantPast }
+            return value
+        }
+        return old.schemaVersion == new.schemaVersion && old.pinnedSessionID == new.pinnedSessionID &&
+            old.sessions.count == new.sessions.count && old.sources.map(source) == new.sources.map(source) &&
+            account(old.accountUsage) == account(new.accountUsage) && old.repositories == new.repositories &&
+            old.projectFolders == new.projectFolders &&
+            zip(old.sessions, new.sessions).allSatisfy { before, after in
+                var before = before
+                before.observedAt = after.observedAt
+                return before == after
+            }
     }
 
     let key: Key
     let overview: ActivityOverview
+    /// The snapshot that was asked for, when the builder read more into `overview`.
+    var source: ActivityOverview? = nil
     let scope: ReportScope
     let chartAccounting: ActivityAccounting.Report
     let chartSeries: ActivityAccounting.Series
@@ -228,8 +281,8 @@ struct PreparedReportScope: @unchecked Sendable {
 
 /// One active worker and one replaceable pending snapshot, even while the
 /// window hides/reopens or filters change faster than preparation can finish.
-/// Recently prepared views for other selections (Credits' Codex-only scope,
-/// another filter) are kept briefly, so going back to them is instant.
+/// One other selection's view (Credits' Codex-only scope, another filter) is
+/// kept briefly, so going back to it is instant.
 @MainActor final class ReportScopePreparation: ObservableObject {
     typealias Builder = @Sendable (ActivityOverview, PreparedReportScope.Key) async -> PreparedReportScope
     @Published private(set) var prepared: PreparedReportScope?
@@ -238,10 +291,13 @@ struct PreparedReportScope: @unchecked Sendable {
     private var activeKey: PreparedReportScope.Key?
     private var pending: (ActivityOverview, PreparedReportScope.Key)?
     private var worker: Task<Void, Never>?
+    private var isBuilding = false
+    /// A later request found to show nothing new, and the kept report serving it.
+    private var confirmed: (request: PreparedReportScope.Key, report: PreparedReportScope.Key)?
     private let build: Builder
     /// Newest first, one per selection.
     private(set) var recent: [PreparedReportScope] = []
-    static let recentLimit = 4
+    static let recentLimit = 2
     /// Views of older snapshots than this are dropped rather than kept as
     /// stale stand-ins; each one holds a full snapshot.
     static let recentMaximumAge: TimeInterval = 15 * 60
@@ -262,7 +318,7 @@ struct PreparedReportScope: @unchecked Sendable {
 
     func request(overview: ActivityOverview, key: PreparedReportScope.Key) {
         desiredKey = key
-        if prepared?.key == key { isPreparing = false; return }
+        if isCurrent(key) { pending = nil; setPreparing(false); return }
         if let exact = recent.first(where: { $0.key == key }) {
             prepared = exact
             pending = nil
@@ -273,7 +329,8 @@ struct PreparedReportScope: @unchecked Sendable {
             // Show this selection's last view while its newer one is built.
             prepared = recent.first { $0.key.hasSameSelection(as: key) }
         }
-        isPreparing = true
+        // A refresh that only moved the clock is compared first, quietly.
+        setPreparing(isBuilding || !keptCovers(key))
         if activeKey != key { pending = (overview, key) }
         else { pending = nil }
         guard worker == nil else { return }
@@ -281,6 +338,26 @@ struct PreparedReportScope: @unchecked Sendable {
             guard let self else { return }
             await self.drain()
         }
+    }
+
+    /// The published report is exactly what this request would show.
+    func isCurrent(_ key: PreparedReportScope.Key) -> Bool {
+        guard let prepared else { return false }
+        return prepared.key == key || confirmed.map { $0.request == key && $0.report == prepared.key } == true
+    }
+
+    private func keptCovers(_ key: PreparedReportScope.Key) -> Bool {
+        prepared?.key.canStandIn(for: key) == true
+    }
+
+    private func setPreparing(_ value: Bool) {
+        if isPreparing != value { isPreparing = value }
+    }
+
+    /// A closed or covered window needs only the view it last showed; each
+    /// kept one holds a full snapshot.
+    func releaseOtherViews() {
+        recent = prepared.map { [$0] } ?? Array(recent.prefix(1))
     }
 
     /// Stale-while-revalidate is safe only for the same user-selected view.
@@ -305,6 +382,7 @@ struct PreparedReportScope: @unchecked Sendable {
         suspend()
         prepared = nil
         recent = []
+        confirmed = nil
         // Do not cancel and replace an uncancellable CPU-bound worker. Its
         // result will be discarded, then the latest reopened request can run.
     }
@@ -322,7 +400,26 @@ struct PreparedReportScope: @unchecked Sendable {
         while let (overview, key) = pending {
             pending = nil
             activeKey = key
-            let value = await build(overview, key)
+            if let kept = prepared, kept.key.canStandIn(for: key) {
+                let before = kept.source ?? kept.overview
+                let unchanged = await Task.detached(priority: .utility) {
+                    PerfTrace.measure("compare") { PreparedReportScope.showsTheSame(before, overview) }
+                }.value
+                // Skip when nothing changed, or nobody wants this view any more.
+                if unchanged || desiredKey?.hasSameSelection(as: key) != true {
+                    activeKey = nil
+                    if unchanged, desiredKey == key, prepared?.key == kept.key {
+                        confirmed = (key, kept.key)
+                        setPreparing(false)
+                    }
+                    continue
+                }
+                setPreparing(true)
+            }
+            isBuilding = true
+            var value = await build(overview, key)
+            value.source = overview
+            isBuilding = false
             activeKey = nil
             if recent.first(where: { $0.key.hasSameSelection(as: key) }).map({ key.scope.snapshotRevision >= $0.key.scope.snapshotRevision }) ?? true {
                 remember(value)
@@ -335,19 +432,19 @@ struct PreparedReportScope: @unchecked Sendable {
                prepared.map({ key.scope.snapshotRevision >= $0.key.scope.snapshotRevision }) ?? true {
                 prepared = value
             }
-            isPreparing = desiredKey.map { prepared?.key != $0 } ?? false
+            setPreparing(desiredKey.map { !isCurrent($0) && !keptCovers($0) } ?? false)
         }
         worker = nil
     }
 }
 
 /// Holds the current scope plus values derived from it, and those of the
-/// last few scopes, so going back to a page with other filters (Credits'
+/// previous scope, so going back to a page with other filters (Credits'
 /// Codex-only view) reuses its values. Lives in `@State`, so reading it
 /// during a redraw never publishes a change.
 final class ReportScopeCache {
     static let maximumDerivedValues = 64
-    static let maximumScopes = 4
+    static let maximumScopes = 2
     private struct Entry {
         var key: ReportScope.Key
         var scope: ReportScope
@@ -364,6 +461,11 @@ final class ReportScopeCache {
 
     func reset() {
         entries.removeAll(keepingCapacity: false)
+    }
+
+    /// Keeps the current scope only.
+    func releaseOtherScopes() {
+        if entries.count > 1 { entries.removeLast(entries.count - 1) }
     }
 
     func scope(for key: ReportScope.Key, build: () -> ReportScope) -> ReportScope {

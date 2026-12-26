@@ -29,6 +29,78 @@ final class SharedAccountingViewModelTests: XCTestCase {
         XCTAssertEqual(model.tokenSeries.hourly.authoritativeTotals?.tokensKnown, 40)
         await model.shutdown()
     }
+    @MainActor
+    private final class Reads {
+        var refreshes: [Bool] = []
+    }
+
+    /// A shown report window over data of the given age, with every read counted.
+    @MainActor
+    private func visibleReports(dataAge: TimeInterval) async throws -> (ActivityReportsController, BridgeViewModel, Reads, () -> Void) {
+        _ = NSApplication.shared
+        let name = "BridgePollingTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        let controller = ActivityReportsController(defaults: defaults, presentsWindows: false)
+        let model = BridgeViewModel(automaticallyConnect: false, workspaceController: controller, activitySnapshot: nil)
+        let snapshot = fixture(at: Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970) - dataAge), count: 1)
+        let reads = Reads()
+        model.activityReaderOverride = { refresh in
+            await MainActor.run { reads.refreshes.append(refresh) }
+            return snapshot
+        }
+        model.bindReadyRuntimeClient(BridgeAPIClient(configuration: try BridgeConfiguration.makeDefault()))
+        XCTAssertTrue(model.acceptRuntimeActivity(snapshot))
+        model.openPage(.overview)
+        controller.windowDidDeminiaturize(Notification(name: NSWindow.didDeminiaturizeNotification))
+        await model.awaitActivityRefresh()
+        return (controller, model, reads, { controller.close(); defaults.removePersistentDomain(forName: name) })
+    }
+
+    @MainActor
+    func testCoveredWindowPausesPollingAndUncoveringStaleDataRefreshesOnce() async throws {
+        let (controller, model, reads, cleanUp) = try await visibleReports(dataAge: 120)
+        defer { cleanUp() }
+        XCTAssertTrue(model.isPollingActivity)
+        reads.refreshes = []
+        controller.setWindowCovered(true)
+        controller.updateActivityObservation()
+        await model.awaitActivityRefresh()
+        XCTAssertFalse(model.isPollingActivity)
+        XCTAssertEqual(reads.refreshes, [])
+        XCTAssertTrue(controller.isWindowVisible, "Covering must not blank the page or drop its state")
+        controller.setWindowCovered(false)
+        controller.setWindowCovered(false)
+        controller.updateActivityObservation()
+        await model.awaitActivityRefresh()
+        XCTAssertTrue(model.isPollingActivity)
+        XCTAssertEqual(reads.refreshes, [true])
+        await model.shutdown()
+    }
+
+    @MainActor
+    func testUncoveringFreshDataDoesNotRefresh() async throws {
+        let (controller, model, reads, cleanUp) = try await visibleReports(dataAge: 0)
+        defer { cleanUp() }
+        controller.setWindowCovered(true)
+        controller.setWindowCovered(false)
+        await model.awaitActivityRefresh()
+        XCTAssertTrue(model.isPollingActivity)
+        XCTAssertEqual(reads.refreshes, [])
+        await model.shutdown()
+    }
+
+    @MainActor
+    func testOpenPanelKeepsPollingWhileTheReportWindowIsCovered() async throws {
+        let (controller, model, _, cleanUp) = try await visibleReports(dataAge: 0)
+        defer { cleanUp() }
+        model.observeActivity("panel", visible: true)
+        controller.setWindowCovered(true)
+        XCTAssertTrue(model.isPollingActivity)
+        model.observeActivity("panel", visible: false)
+        XCTAssertFalse(model.isPollingActivity)
+        await model.shutdown()
+    }
+
     private func fixture(at: Date, count: Int, project: String? = "/tmp/example") -> ActivityOverview {
         let usage = TokenUsage(input: 8, output: 2, cachedInput: 4, total: 10, provenance: .providerReported)
         let steps = (0..<count).map { ActivityModelStep(id: "step-\($0)", timestamp: at.addingTimeInterval(-10 - Double($0)),

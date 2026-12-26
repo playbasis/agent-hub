@@ -133,7 +133,16 @@ struct ActivityReportsView: View {
     private var prepared: PreparedReportScope? {
         preparation.displayed(for: preparationKey)
     }
-    private var isUpdatingReport: Bool { prepared.map { $0.key != preparationKey } ?? false }
+    /// A refresh that only moved the clock keeps the report; it is "updating"
+    /// only once something shown has changed or the report is due again.
+    private var isUpdatingReport: Bool {
+        guard let prepared, prepared.key != preparationKey else { return false }
+        return preparation.isPreparing || preparationKey.map { prepared.key.canStandIn(for: $0) } != true
+    }
+    private var isKeptReport: Bool { prepared.map { $0.key != preparationKey } ?? false && !isUpdatingReport }
+    /// For read and check times only: while a report is kept, the latest
+    /// snapshot differs from it in nothing else.
+    private var latestReadings: ActivityOverview { isKeptReport ? incomingOverview : overview }
     // These getters are used only inside the matching-ready branch below.
     // Never rebuild a real snapshot synchronously as a rendering fallback.
     private var readyReport: PreparedReportScope { prepared! }
@@ -248,6 +257,7 @@ struct ActivityReportsView: View {
             }
         }
         .onChange(of: navigation.isWindowVisible) { visible in
+            if !visible { releaseOtherViews() }
             // Closing the window on Today counts as having looked.
             if !visible, section == .today { todayLastVisitRaw = Date().timeIntervalSince1970; todayOpened = false }
             if visible, section == .today { todayOpened = true }
@@ -261,6 +271,12 @@ struct ActivityReportsView: View {
             if ProcessInfo.processInfo.environment["BRIDGE_UI_PREVIEW"] == "1", let path = ProcessInfo.processInfo.environment["BRIDGE_RESUME_PROJECT"] { project = path }
         }
         .onDisappear { preparation.deactivate(); cache.reset() }
+        // Deferred one turn, so the window controller has noted the change.
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification)
+            .merge(with: NotificationCenter.default.publisher(for: NSApplication.didHideNotification))
+            .receive(on: DispatchQueue.main)) { _ in
+            if navigation.isWindowCovered { releaseOtherViews() }
+        }
         .onReceive(NotificationCenter.default.publisher(for: AcceptanceProbe.command)) { note in
             guard AcceptanceProbe.isActive, AcceptanceProbe.requestScope(note) == "hub" else { return }
             var supported = true
@@ -290,8 +306,9 @@ struct ActivityReportsView: View {
             let state = ["page": section.id, "provider": provider, "project": project, "query": appliedQuery, "queryDraft": query,
                          "expanded": expandedParents.sorted().joined(separator: ","), "selected": navigation.selectedSessionID ?? "", "period": periodRaw,
                          "aboutOpen": String(aboutExpanded), "preparing": String(prepared == nil || isUpdatingReport),
-                         "renderedRevision": prepared.map { String($0.key.scope.snapshotRevision) } ?? "none",
-                         "preparedMatchesInputs": String(prepared != nil && prepared?.key == preparationKey)]
+                         "renderedRevision": preparationKey.flatMap { preparation.isCurrent($0) ? String($0.scope.snapshotRevision) : nil }
+                             ?? prepared.map { String($0.key.scope.snapshotRevision) } ?? "none",
+                         "preparedMatchesInputs": String(preparationKey.map { preparation.isCurrent($0) } ?? false)]
             AcceptanceProbe.hubState = state
             AcceptanceProbe.record(note, scope: "hub", state: state, supported: supported)
         }
@@ -301,6 +318,11 @@ struct ActivityReportsView: View {
             guard !Task.isCancelled else { return }
             appliedQuery = query
         }
+    }
+
+    private func releaseOtherViews() {
+        preparation.releaseOtherViews()
+        cache.releaseOtherScopes()
     }
 
     /// The page itself, by section. Kept apart from `body` so the compiler
@@ -875,6 +897,11 @@ struct ActivityReportsView: View {
                     if model.isRefreshingActivity { ProgressView().controlSize(.mini) }
                     else { Image(systemName: model.activityError == nil ? "clock" : "exclamationmark.circle").font(.system(size: 9)) }
                     Text("Saved data from \(ActivityFormat.relative(overview.generatedAt, now: context.date)) · \(model.isRefreshingActivity ? "refreshing" : model.activityError != nil ? "refresh failed" : model.isReady ? "waiting for refresh" : "waiting for connection")")
+                } else if section.needsActivityCollection && isKeptReport {
+                    if model.isRefreshingActivity { ProgressView().controlSize(.mini) } else { Image(systemName: "clock").font(.system(size: 9)) }
+                    Text("Figures as of \(ActivityFormat.relative(reportNow, now: context.date)) · checked \(ActivityFormat.relative(requestedNow, now: context.date))")
+                        .accessibilityIdentifier("bridge.report.kept")
+                        .help("The latest check found no new records, so these figures were not worked out again. They are refreshed every few minutes.")
                 } else if section.needsActivityCollection && overview.generatedAt != .distantPast {
                     if model.isRefreshingActivity { ProgressView().controlSize(.mini) } else { Image(systemName: "clock").font(.system(size: 9)) }
                     Text("Updated \(ActivityFormat.relative(overview.generatedAt, now: context.date))")
@@ -1090,7 +1117,7 @@ struct ActivityReportsView: View {
                 }
                 .bridgeCard(padding: 16)
             }
-            if showsAccount, let account = overview.accountUsage, let range = accountDateRange {
+            if showsAccount, let account = latestReadings.accountUsage, let range = accountDateRange {
                 AccountUsagePanel(account: account, fromDate: range.from, toDate: range.to, now: reportNow)
             }
             if isHourly { requestsByHourCard(tokenData) } else { weekHourCard }
@@ -1507,7 +1534,7 @@ struct ActivityReportsView: View {
     private func tokensPerDayChart(_ data: TokenChartData) -> some View {
         let series = OverviewProviderScale.domain(data.bars.map(\.series))
         let scale = ChartScale(stacked: data.bars.map { ($0.day, $0.tokens) })
-        let interruptions = overview.connectionHistory?.interruptions(from: data.days.first?.windowStart ?? scope.accounting.scope.to, to: data.days.last?.end ?? scope.accounting.scope.to) ?? []
+        let interruptions = latestReadings.connectionHistory?.interruptions(from: data.days.first?.windowStart ?? scope.accounting.scope.to, to: data.days.last?.end ?? scope.accounting.scope.to) ?? []
         return reportCard {
             CardHeader(title: isHourly ? "Tokens per hour" : "Tokens per day", icon: "chart.bar.fill",
                        subtitle: "\(knownTokenValue(data.period.tokensKnown, partial: data.period.tokensArePartial)) local tokens · \(period == .all ? "last 30 days (chart subset)" : "same accounting window as the table")",
@@ -1811,7 +1838,7 @@ struct ActivityReportsView: View {
                     EvidenceChecksum(report: accounting, revision: readyReport.key.scope.snapshotRevision)
                 }
                 Text("Native session files are read, never changed. A dash or gap means unknown; reported zero remains zero. Cache and reasoning subsets are not added twice. Interval-only usage stays unallocated when it cannot be dated safely.")
-                ForEach(overview.sources) { source in
+                ForEach(latestReadings.sources) { source in
                     HStack(alignment: .top, spacing: 8) {
                         Image(systemName: source.status == "ok" ? "checkmark.circle.fill" : "circle.lefthalf.filled")
                             .foregroundStyle(source.status == "ok" ? BridgeTheme.success : BridgeTheme.warning).font(.system(size: 11))

@@ -763,6 +763,10 @@ final class ActivityReportsController: NSObject, ObservableObject, NSWindowDeleg
     static let shared = ActivityReportsController(defaults: AcceptanceProbe.defaults)
     @Published private(set) var navigation: BridgeNavigationState
     @Published private(set) var isWindowVisible = false
+    /// Fully covered, or the app is hidden. This only pauses activity polling:
+    /// pages keep reading `isWindowVisible`, so nothing is blanked or dropped.
+    /// Not published, so covering a window never redraws it.
+    private(set) var isWindowCovered = false
     /// In full screen the titlebar band disappears, so pages add their own
     /// top margin instead of sitting against the screen edge.
     @Published private(set) var isFullScreen = ProcessInfo.processInfo.environment["BRIDGE_REPORTS_FULLSCREEN"] == "1" && AcceptanceProbe.isActive
@@ -806,6 +810,22 @@ final class ActivityReportsController: NSObject, ObservableObject, NSWindowDeleg
         self.presentsWindows = presentsWindows
         navigation = BridgeNavigationState(restoredPage: defaults.string(forKey: "bridge.workspace.page") ?? defaults.string(forKey: "activityReports.section.v2"))
         super.init()
+        for name in [NSApplication.didHideNotification, NSApplication.didUnhideNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(windowExposureDidChange), name: name, object: nil)
+        }
+    }
+
+    @objc private func windowExposureDidChange() {
+        // Captures, previews and probes may render offscreen on purpose.
+        guard let window, !SnapshotCapture.isActive, !AcceptanceProbe.isActive,
+              ProcessInfo.processInfo.environment["BRIDGE_UI_PREVIEW"] != "1" else { return }
+        setWindowCovered(NSApp.isHidden || !window.occlusionState.contains(.visible))
+    }
+
+    func setWindowCovered(_ covered: Bool) {
+        guard covered != isWindowCovered else { return }
+        isWindowCovered = covered
+        updateActivityObservation()
     }
 
     func navigate(to page: BridgePage) {
@@ -925,7 +945,7 @@ final class ActivityReportsController: NSObject, ObservableObject, NSWindowDeleg
 
     func updateActivityObservation() {
         let wantsActivity = Self.collectsActivity(page: page, projectDetail: model?.shouldCollectProjectActivity == true)
-        model?.observeActivity("reports", visible: isWindowVisible && wantsActivity)
+        model?.observeActivity("reports", visible: isWindowVisible && !isWindowCovered && wantsActivity)
     }
 
     static func collectsActivity(page: BridgePage, projectDetail: Bool) -> Bool {
@@ -980,6 +1000,8 @@ final class ActivityReportsController: NSObject, ObservableObject, NSWindowDeleg
         guard presentsWindows else { selectionChanged(); return }
         MenuBarController.shared.close()
         isWindowVisible = true
+        // Presenting brings it forward; a later occlusion change corrects this.
+        isWindowCovered = false
         selectionChanged()
         if window?.isMiniaturized == true { window?.deminiaturize(nil) }
         if SnapshotCapture.isActive {
@@ -1003,7 +1025,8 @@ final class ActivityReportsController: NSObject, ObservableObject, NSWindowDeleg
     func close() { window?.close(); isWindowVisible = false; selectionChanged() }
     func windowWillClose(_ notification: Notification) { isWindowVisible = false; selectionChanged() }
     func windowDidMiniaturize(_ notification: Notification) { isWindowVisible = false; selectionChanged() }
-    func windowDidDeminiaturize(_ notification: Notification) { isWindowVisible = true; selectionChanged() }
+    func windowDidDeminiaturize(_ notification: Notification) { isWindowVisible = true; isWindowCovered = false; selectionChanged() }
+    func windowDidChangeOcclusionState(_ notification: Notification) { windowExposureDidChange() }
     func windowWillEnterFullScreen(_ notification: Notification) { isFullScreen = true }
     func windowDidExitFullScreen(_ notification: Notification) { isFullScreen = false }
 

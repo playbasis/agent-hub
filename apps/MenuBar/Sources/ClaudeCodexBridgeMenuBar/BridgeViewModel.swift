@@ -143,6 +143,9 @@ final class BridgeViewModel: ObservableObject {
     private var activityOperationTask: Task<Void, Never>?
     private var journalPublishTask: Task<Void, Never>?
     private var activityConsumers: Set<String> = []
+    var isPollingActivity: Bool { activityPollingTask != nil }
+    /// Tests stand in for the runtime here, to count reads.
+    var activityReaderOverride: ((_ refresh: Bool) async throws -> ActivityOverview)?
     /// Follows the files of working sessions while the Sessions page is shown.
     /// The files are only reachable when this app hosts the runtime itself.
     lazy var liveTrace = LiveTraceController { [weak self] ids in
@@ -827,10 +830,16 @@ final class BridgeViewModel: ObservableObject {
         }
     }
 
+    /// Test synchronization without initiating a read.
+    func awaitActivityRefresh() async {
+        await activityRefreshTask?.value
+    }
+
     /// The runtime this app hosts hands over its snapshot directly; encoding
     /// and decoding it as JSON cost seconds of CPU a minute. A runtime owned by
     /// another process is read over HTTP as before.
     private func readActivity(client: BridgeAPIClient, refresh: Bool) async throws -> ActivityOverview {
+        if let activityReaderOverride { return try await activityReaderOverride(refresh) }
         if let runtime = ownedRuntime {
             let service = ActivityReportingService.shared
             return refresh ? try await service.refresh(configuration: runtime.configuration.agents, force: true) : try await service.overview()
