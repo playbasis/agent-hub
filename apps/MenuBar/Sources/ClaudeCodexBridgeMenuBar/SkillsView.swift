@@ -10,7 +10,16 @@ import SwiftUI
     @Published private(set) var catalog: SkillCatalog?
     @Published private(set) var isReading = false
 
+    private var projects: [String] = []
+
+    /// Read the folders again after a link was added or removed here.
+    func rescan() async {
+        await SkillCatalogReader.shared.rescanNext()
+        await refresh(projects: projects)
+    }
+
     func refresh(projects: [String]) async {
+        self.projects = projects
         isReading = true
         let value = await SkillCatalogReader.shared.catalog(projects: projects)
         if catalog?.revision != value.revision || catalog?.notes != value.notes { catalog = value }
@@ -517,6 +526,8 @@ private struct SkillDetailPanel: View {
 
     @State private var expanded = false
     @State private var showAllLoads = false
+    @State private var linking: AgentName?
+    @State private var linkError: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -544,6 +555,7 @@ private struct SkillDetailPanel: View {
             if !row.copies.isEmpty {
                 Hairline()
                 copies
+                sharing
                 ForEach(versionCopies) { copy in
                     Hairline()
                     versions(copy)
@@ -775,6 +787,10 @@ private struct SkillDetailPanel: View {
                             Text(SkillPresentation.homeRelative(copy.path)).font(BridgeFont.mono).foregroundStyle(BridgeTheme.textTertiary)
                                 .lineLimit(1).truncationMode(.middle)
                             Text(SkillPresentation.sizeLine(copy)).font(BridgeFont.micro).foregroundStyle(BridgeTheme.textTertiary)
+                            if let target = linkTarget(copy) {
+                                Text("Link to \(SkillPresentation.homeRelative(target))").font(BridgeFont.micro).foregroundStyle(BridgeTheme.textTertiary)
+                                    .lineLimit(1).truncationMode(.middle)
+                            }
                         }
                         Spacer(minLength: 4)
                         Image(systemName: "arrow.up.forward.square").font(.system(size: 10)).foregroundStyle(BridgeTheme.textTertiary)
@@ -792,6 +808,64 @@ private struct SkillDetailPanel: View {
                 }
             }
         }
+    }
+
+    // Sharing
+
+    private func linkTarget(_ copy: InstalledSkill) -> String? {
+        let folder = URL(fileURLWithPath: copy.path).deletingLastPathComponent()
+        guard (try? FileManager.default.destinationOfSymbolicLink(atPath: folder.path)) != nil else { return nil }
+        return folder.resolvingSymlinksInPath().path
+    }
+
+    @ViewBuilder private var sharing: some View {
+        let addable = SkillLinker.agents.filter { SkillLinker.source(for: $0, copies: row.copies) != nil }
+        let linked = SkillLinker.agents.filter { SkillLinker.link(for: $0, copies: row.copies) != nil }
+        let blocked = SkillLinker.agents.compactMap { agent in
+            SkillLinker.blocked(for: agent, copies: row.copies).map { (agent, $0.path) }
+        }
+        if !addable.isEmpty || !linked.isEmpty || !blocked.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    ForEach(addable, id: \.self) { agent in
+                        Button("Add to \(agentTitle(agent))…") { linking = agent }
+                            .help("Link this skill into \(agentTitle(agent)). No file is copied or changed.")
+                    }
+                    ForEach(linked, id: \.self) { agent in
+                        Button("Remove from \(agentTitle(agent))") { change { try SkillLinker.remove(from: agent, copies: row.copies) } }
+                            .help("Removes only the link. The skill's files stay where they are.")
+                    }
+                }
+                ForEach(blocked, id: \.1) { agent, path in
+                    Text("Can't add to \(agentTitle(agent)): \(SkillPresentation.homeRelative(path)) already exists but has no readable SKILL.md.")
+                        .font(BridgeFont.caption).foregroundStyle(BridgeTheme.warning).fixedSize(horizontal: false, vertical: true)
+                }
+                if let linkError { Text(linkError).font(BridgeFont.caption).foregroundStyle(BridgeTheme.warning) }
+            }
+            .confirmationDialog(linking.map { "Add \(row.name) to \(agentTitle($0))?" } ?? "",
+                                isPresented: Binding(get: { linking != nil }, set: { if !$0 { linking = nil } }),
+                                presenting: linking) { agent in
+                Button("Add link") { change { try SkillLinker.add(to: agent, copies: row.copies) } }
+                Button("Cancel", role: .cancel) {}
+            } message: { agent in
+                Text(linkMessage(agent))
+            }
+        }
+    }
+
+    private func linkMessage(_ agent: AgentName) -> String {
+        let missing = SkillLinker.unavailableTools(for: agent, copies: row.copies)
+        let warning = missing.isEmpty ? "" : " Its instructions mention things \(agentTitle(agent)) doesn't have: \(missing.joined(separator: ", ")). Those steps may not work."
+        return "A link to the existing folder is created, so both agents read the same files. You can remove the link here." + warning
+    }
+
+    private func agentTitle(_ agent: AgentName) -> String { agent == .claude ? "Claude Code" : "Codex" }
+
+    private func change(_ work: () throws -> Void) {
+        // Previews and acceptance runs never touch the person's folders.
+        guard !AcceptanceProbe.isActive, ProcessInfo.processInfo.environment["BRIDGE_UI_PREVIEW"] != "1" else { return }
+        do { try work(); linkError = nil } catch { linkError = error.localizedDescription }
+        Task { await SkillCatalogModel.shared.rescan() }
     }
 
     // Versions

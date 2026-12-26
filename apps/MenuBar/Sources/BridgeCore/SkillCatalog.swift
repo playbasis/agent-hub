@@ -110,6 +110,9 @@ public actor SkillCatalogReader {
         self.codexSessions = codexSessions ?? home.appendingPathComponent(".codex/sessions", isDirectory: true)
     }
 
+    /// Forget the last scan, after the folders were changed from the app.
+    public func rescanNext() { last = nil }
+
     /// `projects` adds each project's own skill folders. Results are reused
     /// for `maximumAge` seconds unless the project list changes.
     public func catalog(projects: [String], now: Date = Date(), maximumAge: TimeInterval = 60) -> SkillCatalog {
@@ -238,6 +241,8 @@ public actor SkillCatalogReader {
     }
 
     private func supportingFileCount(_ folder: URL) -> Int {
+        // The enumerator does not enter a linked folder, so resolve it first.
+        let folder = folder.resolvingSymlinksInPath()
         guard let enumerator = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.isRegularFileKey],
                                                               options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { return 0 }
         var count = 0
@@ -245,7 +250,7 @@ public actor SkillCatalogReader {
         for case let url as URL in enumerator {
             visited += 1
             if visited > 400 { break }
-            if url.lastPathComponent == "SKILL.md" && url.deletingLastPathComponent().path == folder.path { continue }
+            if enumerator.level == 1 && url.lastPathComponent == "SKILL.md" { continue }
             if (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true { count += 1 }
         }
         return count
