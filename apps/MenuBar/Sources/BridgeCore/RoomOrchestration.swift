@@ -7,6 +7,8 @@ public struct RoomSettings: Codable, Sendable, Equatable {
     /// Nil in earlier rooms: keep their legacy account route rather than
     /// charging a newly added Team Chat credential.
     public var geminiUseTeamKey: Bool?
+    /// Nil in rooms saved before Grok could join, and where it was left out.
+    public var grokModel: String?
     public var claudeEffort = "high"
     public var codexEffort = "high"
     public var maxParallelScouts = 3
@@ -18,7 +20,29 @@ public struct RoomSettings: Codable, Sendable, Equatable {
     public var helpLimit: Int?
     public var leadName: String { leadProvider ?? "Gemini" }
     public var selectedLeadModel: String {
-        leadModel ?? (leadName == "Claude" ? claudeModel : leadName == "Codex" ? codexModel : geminiModel)
+        leadModel ?? model(for: leadName) ?? geminiModel
+    }
+    public var includesGrok: Bool { grokModel?.isEmpty == false }
+    /// Everyone in this room, in the order they are listed.
+    public var members: [String] { ["Claude", "Codex", "Gemini"] + (includesGrok ? ["Grok"] : []) }
+    /// Members with their own command-line tool, who can be given project work.
+    public var workers: [String] { members.filter { $0 != "Gemini" } }
+    public func model(for member: String) -> String? {
+        switch member {
+        case "Claude": return claudeModel
+        case "Codex": return codexModel
+        case "Gemini": return geminiModel
+        case "Grok": return grokModel
+        default: return nil
+        }
+    }
+    mutating func setModel(_ model: String, for member: String) {
+        switch member {
+        case "Claude": claudeModel = model
+        case "Codex": codexModel = model
+        case "Grok": grokModel = model
+        default: geminiModel = model
+        }
     }
     public var delegationGuidance: String {
         "Use the smallest capable model for each child: cheap models for extraction and inspection, medium models for implementation and tests, premium models for architecture, hard blockers and final synthesis. Keep the selected lead at \(selectedLeadModel). Do not copy that premium model to every child. Use at most \(maxParallelScouts) simultaneous top-level scouts and \(helpLimit ?? 6) consultation calls this round. Reserve roughly a third of the available allowance for integration, fixes and final verification. Avoid duplicate research; reuse posted evidence. These are routing heuristics and launch limits, not measured token-budget enforcement. Native tools and skills remain available."
@@ -31,14 +55,16 @@ public struct RoomSettings: Codable, Sendable, Equatable {
     }
     /// New rooms lead with Gemini only when its key is configured; Claude and
     /// Codex sign in through their own CLIs, so a keyless setup still works.
-    public init(configuration: BridgeConfiguration, geminiAvailable: Bool) {
+    /// Grok joins only when its command is installed.
+    public init(configuration: BridgeConfiguration, geminiAvailable: Bool, grokAvailable: Bool = false) {
         self.init(configuration: configuration)
+        if grokAvailable { grokModel = configuration.agents.grokModel }
         if !geminiAvailable || geminiModel.isEmpty { leadProvider = "Claude" }
     }
     public func validate() throws {
-        guard ["Gemini", "Claude", "Codex"].contains(leadName), (1...12).contains(helpLimit ?? 6) else { throw BridgeError.configuration("Invalid lead or consultation limit.") }
+        guard members.contains(leadName), (1...12).contains(helpLimit ?? 6) else { throw BridgeError.configuration("Invalid lead or consultation limit.") }
         if let leadModel, leadModel.isEmpty || leadModel.count > 160 || leadModel.contains("\n") { throw BridgeError.configuration("Invalid lead model ID.") }
-        for value in [claudeModel, codexModel] + (geminiModel.isEmpty ? [] : [geminiModel]) {
+        for value in [claudeModel, codexModel] + (geminiModel.isEmpty ? [] : [geminiModel]) + (grokModel.map { [$0] } ?? []) {
             guard !value.isEmpty, value.count <= 160, value == value.trimmingCharacters(in: .whitespacesAndNewlines), !value.contains("\n") else {
                 throw BridgeError.configuration("Enter a valid provider model ID.")
             }
@@ -104,7 +130,7 @@ public struct RoomPlan: Codable, Sendable, Equatable {
     public var contract: String
     public var tasks: [RoomWork]
 
-    public func validate(project: String?, discussionOnly: Bool) throws {
+    public func validate(project: String?, discussionOnly: Bool, workers: [String] = ["Claude", "Codex"]) throws {
         guard !message.isEmpty, message.count <= 8_000, contract.count <= 16_000, tasks.count <= 6 else { throw BridgeError.configuration("Coordinator plan exceeds room limits.") }
         if mode == .discuss || mode == .clarify {
             guard tasks.isEmpty else { throw BridgeError.configuration("Conversation cannot dispatch project tasks.") }
@@ -114,7 +140,7 @@ public struct RoomPlan: Codable, Sendable, Equatable {
         var seen = Set<String>()
         for task in tasks {
             guard !task.id.isEmpty, task.id.count <= 80, !seen.contains(task.id),
-                  ["Claude", "Codex"].contains(task.owner), !task.prompt.isEmpty, task.prompt.count <= 12_000,
+                  workers.contains(task.owner), !task.prompt.isEmpty, task.prompt.count <= 12_000,
                   !task.title.isEmpty, task.title.count <= 160,
                   task.dependsOn.allSatisfy({ seen.contains($0) }),
                   mode == .implement || task.kind != .implement else {
@@ -183,6 +209,7 @@ public enum RoomPrompts {
             RoomRoleCard(id: "coordinator", role: "Selected lead · coordinate", model: "Per-room lead selection", instructions: resource("room-coordinator-v1")),
             RoomRoleCard(id: "frontend", role: "Claude · frontend", model: configuration.agents.claudeModel, instructions: resource("room-frontend-v1")),
             RoomRoleCard(id: "backend", role: "Codex · backend", model: backendModel, instructions: resource("room-backend-v1")),
+            RoomRoleCard(id: "builder", role: "Grok · assigned work", model: configuration.agents.grokModel, instructions: resource("room-builder-v1")),
             RoomRoleCard(id: "review", role: "Shared · inspect and verify", model: "Assigned worker", instructions: resource("room-review-v1"))
         ]
     }
@@ -219,6 +246,18 @@ public enum RoomEventParser {
             else if root["is_error"] as? Bool == true, let result = root["result"] as? String { messages.append(result) }
         }
         return TraceRedactor.redact(messages.last ?? String(output.stderr.suffix(1000)), maximumCharacters: 500)
+    }
+    /// Grok's stream names the session only at the end, so the caller passes the ID it started.
+    public static func grokActivities(line: String, sessionID: String) -> [RoomActivity] {
+        guard let root = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else { return [] }
+        switch root["type"] as? String {
+        case "available_commands":
+            return [RoomActivity(kind: "session", label: "Grok child session connected", nativeID: sessionID)]
+        case "tool_call":
+            let name = root["toolName"] as? String ?? root["kind"] as? String ?? "a tool"
+            return [RoomActivity(kind: ["spawn_subagent", "task", "agent"].contains(name.lowercased()) ? "subagent" : "tool", label: "Using \(name.prefix(80))", nativeID: root["toolCallId"] as? String)]
+        default: return []
+        }
     }
     public static func activities(line: String, claude: Bool) -> [RoomActivity] {
         guard let data = line.data(using: .utf8), let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [] }

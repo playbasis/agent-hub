@@ -34,7 +34,10 @@ enum CodexModelStepReader {
         cache.read(path: path, deadline: deadline, maximumBytes: maximumBytes, priority: priority)
     }
 
-    private static let cache = Store()
+    /// A refresh visits about 90 rollouts in the same order every time. With fewer
+    /// reader slots than that, each file's checkpoint is evicted just before it
+    /// is needed again and the whole file is read from disk on every pass.
+    private static let cache = Store(retainedSteps: 100_000, retainedTurns: 8_192)
 
     /// One isolated pass, with the same counter epochs, replay protection
     /// and model provenance as live collection. Never warms the live cache.
@@ -362,10 +365,18 @@ enum CodexModelStepReader {
         private let turnLimit: Int
         private let pathLimit: Int
 
-        init(maximumSteps: Int = 50_000, maximumTurns: Int = 2_048, maximumPaths: Int = 8) {
+        private let retainedSteps: Int
+        private let retainedTurns: Int
+
+        /// `maximumSteps` and `maximumTurns` bound one file; the retained values
+        /// bound all files together and default to the same numbers.
+        init(maximumSteps: Int = 50_000, maximumTurns: Int = 2_048, maximumPaths: Int = 256,
+             retainedSteps: Int? = nil, retainedTurns: Int? = nil) {
             stepLimit = max(1, min(maximumSteps, CodexModelStepReader.maximumSteps))
             turnLimit = max(1, min(maximumTurns, CodexModelStepReader.maximumTurns))
-            pathLimit = max(1, min(maximumPaths, 8))
+            pathLimit = max(1, min(maximumPaths, 256))
+            self.retainedSteps = max(stepLimit, retainedSteps ?? stepLimit)
+            self.retainedTurns = max(turnLimit, retainedTurns ?? turnLimit)
         }
 
         private func freshState() -> State {
@@ -403,6 +414,8 @@ enum CodexModelStepReader {
             var hitDeadline = false
             do {
                 if !file.compressed || state.offset < size { try file.seek(toOffset: state.offset) }
+                var otherSteps = entries.values.reduce(0) { $0 + $1.state.stepCount }
+                var otherTurns = entries.values.reduce(0) { $0 + $1.state.turns.count }
                 while state.offset < size && bytesRead < maximumBytes {
                     if Date() >= deadline || Task.isCancelled { hitDeadline = true; break }
                     let count = Int(min(65_536, min(size - state.offset, maximumBytes - bytesRead)))
@@ -411,11 +424,13 @@ enum CodexModelStepReader {
                     state.offset += UInt64(chunk.count)
                     bytesRead += UInt64(chunk.count)
                     consume(chunk, state: &state)
-                    // Retain at most 50k checkpoints globally, not per path.
-                    while state.stepCount + entries.values.reduce(0, { $0 + $1.state.stepCount }) > stepLimit
-                            || state.turns.count + entries.values.reduce(0, { $0 + $1.state.turns.count }) > turnLimit {
+                    // Bound what every file retains together, not each path.
+                    while state.stepCount + otherSteps > retainedSteps || state.turns.count + otherTurns > retainedTurns {
                         guard let victim = evictionCandidate() else { break }
-                        entries.removeValue(forKey: victim); order.removeAll { $0 == victim }
+                        if let removed = entries.removeValue(forKey: victim) {
+                            otherSteps -= removed.state.stepCount; otherTurns -= removed.state.turns.count
+                        }
+                        order.removeAll { $0 == victim }
                         state.warnings.insert("Older reader checkpoints were evicted to keep memory bounded; their persisted evidence is unchanged.")
                     }
                 }

@@ -6,6 +6,7 @@ public actor ActivityReportingService {
     private let historicalModelIndex: HistoricalModelIndex
     private let claudeCollector: ClaudeActivityCollector
     private let antigravityCollector = AntigravityActivityCollector()
+    private let grokCollector = GrokActivityCollector()
     private var didSeedAntigravity = false
     private var database: ActivityDatabase?
     private var refreshTask: Task<ActivityOverview, Error>?
@@ -123,7 +124,8 @@ public actor ActivityReportingService {
         async let codex = CodexActivityCollector(configuration: configuration).collect(now: now, knownSessions: knownSessions)
         async let claude = claudeCollector.collect(now: now)
         async let antigravity = antigravityCollector.collect(now: now)
-        let collections = await [codex, claude, antigravity]
+        async let grok = grokCollector.collect(now: now)
+        let collections = await [codex, claude, antigravity] + [grok].compactMap { $0 }
         try Task.checkCancellation()
         let database = try storage()
         // The snapshot includes events discovered during collection. Its as-of

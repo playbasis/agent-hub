@@ -394,7 +394,10 @@ public enum ActivityMetrics {
     public static func uniqueTurns(_ sessions: [ActivitySession]) -> [ActivityTurn] {
         var values: [String: ActivityTurn] = [:]
         for session in sessions.sorted(by: { $0.observedAt == $1.observedAt ? $0.id < $1.id : $0.observedAt < $1.observedAt }) {
-            for turn in session.turns { values[turn.id] = values[turn.id]?.merging(turn) ?? turn }
+            for turn in session.turns {
+                let key = NativeTurnScope.identity(turn.id)
+                values[key] = values[key]?.merging(turn) ?? turn
+            }
         }
         return values.values.sorted { $0.id < $1.id }
     }

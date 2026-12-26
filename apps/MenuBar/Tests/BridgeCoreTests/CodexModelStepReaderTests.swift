@@ -314,6 +314,16 @@ final class CodexModelStepReaderTests: XCTestCase {
         XCTAssertGreaterThan(read(store, first).bytesRead, 0, "the first parsed cache was evicted to respect global limits")
     }
 
+    func testARefreshSizedSweepRereadsNothing() throws {
+        let store = CodexModelStepReader.Store(retainedSteps: 100_000, retainedTurns: 8_192)
+        let files = try (0..<120).map { index in
+            try write([start("t\(index)"), context("t\(index)"), usage(10), finish("t\(index)")], name: "sweep-\(index).jsonl")
+        }
+        for file in files { XCTAssertGreaterThan(read(store, file).bytesRead, 0) }
+        XCTAssertEqual(files.map { read(store, $0).bytesRead }.reduce(0, +), 0,
+                       "fewer reader slots than files in a pass means reading every file again")
+    }
+
     func testAmbiguousInitialQuotaBaselineIsNotDatedOrCountedAsAModelStep() throws {
         let file = try write([start("t"), context("t"), usage(100, last: 10, at: 1),
                               usage(100, last: 10, at: 2), usage(110, last: 10, at: 3), finish("t")])

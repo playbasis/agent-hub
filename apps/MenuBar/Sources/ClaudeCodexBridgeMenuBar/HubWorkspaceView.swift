@@ -537,7 +537,7 @@ struct ActivityReportsView: View {
             Divider().padding(.horizontal, -SidebarGrid.margin)
             sidebarStatus
         }
-        .help("\(overview.sessions.count.formatted()) sessions · \(model.accounts.linkedCount) of \(LinkedProvider.allCases.count) plans linked")
+        .help("\(overview.sessions.count.formatted()) sessions · \(model.accounts.linkedCount) of \(model.accounts.expected.count) plans linked")
         .accessibilityElement(children: .contain)
     }
 
@@ -737,7 +737,7 @@ struct ActivityReportsView: View {
                 }
             }
         case .accounts:
-            if model.accounts.hasLoaded && model.accounts.linkedCount < LinkedProvider.allCases.count {
+            if model.accounts.hasLoaded && model.accounts.linkedCount < model.accounts.expected.count {
                 Circle().fill(BridgeTheme.warning).frame(width: 6, height: 6).help("A plan isn't linked yet")
             }
         default:
@@ -1817,7 +1817,8 @@ struct ActivityReportsView: View {
                             .foregroundStyle(source.status == "ok" ? BridgeTheme.success : BridgeTheme.warning).font(.system(size: 11))
                         VStack(alignment: .leading, spacing: 2) {
                             Text(source.id == "antigravity" ? "Google Antigravity · local index" :
-                                 source.id.hasPrefix("claude") ? "Claude Code sessions" : source.id.hasPrefix("codex") ? "Codex sessions" : source.id)
+                                 source.id.hasPrefix("claude") ? "Claude Code sessions" : source.id.hasPrefix("codex") ? "Codex sessions" :
+                                 source.id == "grok" ? "Grok Build sessions" : source.id)
                                 .font(BridgeFont.secondaryMedium).foregroundStyle(BridgeTheme.textPrimary)
                             Text(source.message).foregroundStyle(BridgeTheme.textTertiary).textSelection(.enabled)
                             Text(source.lastSuccessAt.map { "Last read \(ActivityFormat.relative($0, now: Date()))" } ?? "Not read yet")

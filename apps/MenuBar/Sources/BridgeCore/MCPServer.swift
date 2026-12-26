@@ -62,8 +62,7 @@ public enum MCPServer {
                 throw BridgeError.invalidRequest("project_path and goal are required")
             }
             let duration = arguments["duration_minutes"] as? Int ?? 240
-            let agent = AgentName(rawValue: arguments["starting_agent"] as? String ?? "claude")
-                ?? .claude
+            let agent = try AgentName.requested(arguments["starting_agent"] as? String)
             let session = try await client.start(
                 try SessionRequest(
                     projectPath: project,
@@ -111,7 +110,7 @@ public enum MCPServer {
                         "duration_minutes": ["type": "integer", "minimum": 5, "maximum": 1_440],
                         "starting_agent": [
                             "type": "string",
-                            "enum": ["claude", "codex"],
+                            "enum": ["claude", "codex", "grok"],
                         ],
                     ],
                 ],
@@ -127,12 +126,12 @@ public enum MCPServer {
             ],
             [
                 "name": "bridge_force_handoff",
-                "description": "Force the active session to Claude or Codex.",
+                "description": "Force the active session to Claude, Codex or Grok.",
                 "inputSchema": [
                     "type": "object",
                     "required": ["agent"],
                     "properties": [
-                        "agent": ["type": "string", "enum": ["claude", "codex"]],
+                        "agent": ["type": "string", "enum": ["claude", "codex", "grok"]],
                         "reason": ["type": "string"],
                     ],
                 ],

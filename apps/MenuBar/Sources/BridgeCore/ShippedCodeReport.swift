@@ -170,7 +170,7 @@ public enum ShippedCodeReport {
 
     public static func build(_ input: Input) -> Result {
         func inPeriod(_ date: Date) -> Bool { date < input.to && (input.from.map { date >= $0 } ?? true) }
-        let sessions = input.sessions.filter { $0.provider == .claude || $0.provider == .codex }
+        let sessions = input.sessions.filter(\.provider.canExecuteBridgeTurns)
         var result = Result.empty
         var totals = Totals()
         var sessionOutputs: [String: SessionOutput] = [:]

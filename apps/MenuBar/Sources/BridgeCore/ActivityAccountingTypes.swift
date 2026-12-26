@@ -50,6 +50,14 @@ public enum ActivityAccountingTimeBasis: String, Codable, Sendable {
 /// Only this exact shape is local. A copied model checkpoint still has its
 /// own identity and must not be charged again for each child that copied it.
 enum NativeTurnScope {
+    /// A resumed or forked Claude transcript starts with its parent's requests,
+    /// saved again under the new session. The API's request ID is what was
+    /// billed, so copies share one identity.
+    static func identity(_ turnID: String) -> String {
+        guard let marker = turnID.range(of: ":claude-request:") else { return turnID }
+        return String(turnID[marker.lowerBound...])
+    }
+
     static func isLocal(_ provider: AgentName, _ id: String) -> Bool {
         let prefix = "codex:turn:rollout-"
         guard provider == .codex, id.hasPrefix(prefix) else { return false }

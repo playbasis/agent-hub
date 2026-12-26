@@ -1,11 +1,12 @@
 import Foundation
 
-/// The two subscriptions the Bridge can link from inside the app. Each maps to
-/// the provider's own CLI sign-in, so credentials are stored by Claude Code
-/// and Codex themselves — the Bridge never reads or writes a token.
+/// The subscriptions the Bridge can link from inside the app. Each maps to
+/// the provider's own CLI sign-in, so credentials are stored by Claude Code,
+/// Codex and Grok Build themselves — the Bridge never reads or writes a token.
 public enum LinkedProvider: String, Codable, CaseIterable, Sendable, Identifiable {
     case claude
     case codex
+    case grok
 
     public var id: String { rawValue }
 
@@ -14,6 +15,7 @@ public enum LinkedProvider: String, Codable, CaseIterable, Sendable, Identifiabl
         switch self {
         case .claude: return "Claude"
         case .codex: return "ChatGPT"
+        case .grok: return "Grok"
         }
     }
 
@@ -21,6 +23,7 @@ public enum LinkedProvider: String, Codable, CaseIterable, Sendable, Identifiabl
         switch self {
         case .claude: return "Claude Code"
         case .codex: return "Codex CLI"
+        case .grok: return "Grok Build"
         }
     }
 
@@ -28,17 +31,23 @@ public enum LinkedProvider: String, Codable, CaseIterable, Sendable, Identifiabl
         switch self {
         case .claude: return .claude
         case .codex: return .codex
+        case .grok: return .grok
         }
     }
 
-    /// Claude Code opens the sign-in page itself; Codex's app-server hands
-    /// the URL back and expects the client to open it.
-    public var cliOpensBrowser: Bool { self == .claude }
+    /// Claude Code and Grok Build open the sign-in page themselves; Codex's
+    /// app-server hands the URL back and expects the client to open it.
+    public var cliOpensBrowser: Bool { self != .codex }
+
+    /// The Hub is built around Claude and Codex. Nobody is asked to link Grok
+    /// unless they have installed it.
+    public var isOptional: Bool { self == .grok }
 
     public var installURL: URL {
         switch self {
         case .claude: return URL(string: "https://docs.anthropic.com/en/docs/claude-code/quickstart")!
         case .codex: return URL(string: "https://developers.openai.com/codex/cli")!
+        case .grok: return URL(string: "https://docs.grok.com/build/overview")!
         }
     }
 }
@@ -47,7 +56,7 @@ public struct ProviderAccountStatus: Codable, Equatable, Sendable {
     public var provider: LinkedProvider
     public var installed: Bool
     public var linked: Bool
-    /// `claude.ai`, `console`, `chatgpt`, `apikey`, or nil when signed out.
+    /// `claude.ai`, `console`, `chatgpt`, `grok`, `apikey`, or nil when signed out.
     public var method: String?
     public var email: String?
     public var planName: String?
@@ -83,7 +92,7 @@ public struct ProviderAccountStatus: Codable, Equatable, Sendable {
     /// True when the link is a consumer subscription rather than API billing —
     /// the only case in which plan windows are exposed by the provider.
     public var isSubscription: Bool {
-        linked && (method == "claude.ai" || method == "chatgpt")
+        linked && ["claude.ai", "chatgpt", "grok"].contains(method)
     }
 }
 
@@ -190,7 +199,10 @@ public actor AccountLinker {
     private var activeLoginID: String?
     private var activeTask: Task<Void, Never>?
 
-    public init(configuration: AgentConfiguration, currentDirectory: URL? = nil) {
+    private let signInDeadline: TimeInterval
+
+    public init(configuration: AgentConfiguration, currentDirectory: URL? = nil, signInDeadline: TimeInterval = 15 * 60) {
+        self.signInDeadline = signInDeadline
         self.configuration = configuration
         self.currentDirectory = currentDirectory ?? BridgePaths.providerProbeDirectory
     }
@@ -201,6 +213,24 @@ public actor AccountLinker {
         switch provider {
         case .claude: return await claudeStatus()
         case .codex: return await codexStatus()
+        case .grok: return await grokStatus()
+        }
+    }
+
+    private func grokStatus() async -> ProviderAccountStatus {
+        guard let executable = try? resolve(configuration.grokCommand) else {
+            return ProviderAccountStatus(provider: .grok, installed: false, linked: false,
+                                         message: "Grok Build is not installed or not on PATH.")
+        }
+        async let version = cliVersion(executable, arguments: ["--version"])
+        do {
+            try ensureProbeDirectory()
+            let process = try await ProcessRunner.run(executable: executable.path, arguments: ["whoami", "--format", "json"],
+                currentDirectory: currentDirectory, stdin: "", timeoutSeconds: 10, maximumOutputCharacters: 50_000)
+            return GrokAccountParser.status(process.stdout, cliVersion: await version)
+        } catch {
+            return ProviderAccountStatus(provider: .grok, installed: true, linked: false, cliVersion: await version,
+                                         message: "Could not read Grok sign-in: \(concise(error))")
         }
     }
 
@@ -304,7 +334,7 @@ public actor AccountLinker {
                 continuation.yield(.preparing)
                 let final: AccountLinkPhase
                 switch provider {
-                case .claude: final = await linkClaude(report: { continuation.yield($0) })
+                case .claude, .grok: final = await linkInTerminal(provider, report: { continuation.yield($0) })
                 case .codex: final = await linkCodex(report: { continuation.yield($0) })
                 }
                 clearActive()
@@ -329,7 +359,7 @@ public actor AccountLinker {
 
     public func unlink(_ provider: LinkedProvider) async -> ProviderAccountStatus {
         cancelActive()
-        let command = provider == .claude ? configuration.claudeCommand : configuration.codexCommand
+        let command = command(for: provider)
         let arguments = provider == .claude ? ["auth", "logout"] : ["logout"]
         if let executable = try? resolve(command) {
             try? ensureProbeDirectory()
@@ -345,26 +375,43 @@ public actor AccountLinker {
         return await status(provider)
     }
 
-    private func linkClaude(report: @escaping @Sendable (AccountLinkPhase) -> Void) async -> AccountLinkPhase {
+    private func command(for provider: LinkedProvider) -> String {
+        switch provider {
+        case .claude: return configuration.claudeCommand
+        case .codex: return configuration.codexCommand
+        case .grok: return configuration.grokCommand
+        }
+    }
+
+    /// Claude Code and Grok Build sign in from their own command, which opens
+    /// the browser and keeps the credentials.
+    private func linkInTerminal(_ provider: LinkedProvider, report: @escaping @Sendable (AccountLinkPhase) -> Void) async -> AccountLinkPhase {
         let executable: URL
         do {
             try ensureProbeDirectory()
-            executable = try resolve(configuration.claudeCommand)
+            executable = try resolve(command(for: provider))
         } catch {
-            return .failed("Claude Code is not installed or not on PATH.")
+            return .failed("\(provider.toolName) is not installed or not on PATH.")
         }
         let terminal: PseudoTerminalProcess
         do {
             terminal = try PseudoTerminalProcess(
                 executable: executable,
-                arguments: ["auth", "login", "--claudeai"],
+                arguments: provider == .claude ? ["auth", "login", "--claudeai"] : ["login"],
                 currentDirectory: currentDirectory,
                 columns: 1_000
             )
         } catch {
-            return .failed("Could not start Claude Code sign-in: \(concise(error))")
+            return .failed("Could not start \(provider.toolName) sign-in: \(concise(error))")
         }
         activeTerminal = terminal
+        // A CLI left waiting for a browser nobody opened would otherwise never end.
+        let deadline = Date().addingTimeInterval(signInDeadline)
+        let expiry = Task { [signInDeadline] in
+            try? await Task.sleep(for: .seconds(signInDeadline))
+            if !Task.isCancelled { terminal.terminate() }
+        }
+        defer { expiry.cancel() }
 
         var transcript = ""
         var reportedURL: URL?
@@ -389,16 +436,17 @@ public actor AccountLinker {
                 reportedSuccess = true
                 report(.verifying)
                 // Claude Code waits on a final keypress after success.
-                terminal.write("\r")
+                if provider == .claude { terminal.write("\r") }
             }
         }
         let exit = await terminal.waitForExit()
         if Task.isCancelled { return .cancelled }
         report(.verifying)
-        let status = await claudeStatus()
+        let status = await status(provider)
         if status.linked { return .linked(status) }
+        if Date() >= deadline { return .failed("\(provider.toolName) sign-in timed out. Start it again when you are ready.") }
         let reason = AccountLinkParser.failureMessage(transcript)
-            ?? (exit == 0 ? "Claude Code finished without signing in." : "Claude Code sign-in exited with status \(exit).")
+            ?? (exit == 0 ? "\(provider.toolName) finished without signing in." : "\(provider.toolName) sign-in exited with status \(exit).")
         return .failed(reason)
     }
 
@@ -484,15 +532,16 @@ public actor AccountLinker {
 
     /// Waits up to `seconds` for a task to finish; nil means it is still running.
     private func withTimeout<T: Sendable>(seconds: Double, of task: Task<T, Never>) async -> T? {
-        await withTaskGroup(of: T?.self) { group in
-            group.addTask { await task.value }
-            group.addTask {
+        // Not a task group: a group waits for every child, and awaiting another
+        // task's value can't be cancelled, so the limit would never apply.
+        let once = OnceResume<T?>()
+        return await withCheckedContinuation { continuation in
+            once.set(continuation)
+            Task { once.resume(await task.value) }
+            Task {
                 try? await Task.sleep(for: .seconds(seconds))
-                return nil
+                once.resume(nil)
             }
-            let first = await group.next() ?? nil
-            group.cancelAll()
-            return first
         }
     }
 
@@ -564,6 +613,23 @@ struct ClaudeAuthDocument: Decodable, Equatable {
     }
 }
 
+/// `grok whoami --format json`. Only whether someone is signed in, and as whom.
+enum GrokAccountParser {
+    private struct Document: Decodable {
+        struct User: Decodable { var email: String? }
+        var isAuthenticated: Bool?
+        var userInfo: User?
+    }
+
+    static func status(_ stdout: String, cliVersion: String?) -> ProviderAccountStatus {
+        let document = try? JSONDecoder().decode(Document.self, from: Data(stdout.utf8))
+        let linked = document?.isAuthenticated == true
+        return ProviderAccountStatus(provider: .grok, installed: true, linked: linked, method: linked ? "grok" : nil,
+                                     email: linked ? document?.userInfo?.email : nil, cliVersion: cliVersion,
+                                     message: linked ? nil : "Sign in with your Grok account to link it.")
+    }
+}
+
 enum CodexAccountParser {
     static func status(from result: [String: Any], cliVersion: String?) -> ProviderAccountStatus {
         guard let account = result["account"] as? [String: Any] else {
@@ -594,5 +660,17 @@ enum CodexAccountParser {
         case "free": return "ChatGPT Free"
         default: return "ChatGPT " + raw.capitalized
         }
+    }
+}
+
+private final class OnceResume<Value: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Value, Never>?
+
+    func set(_ value: CheckedContinuation<Value, Never>) { lock.withLock { continuation = value } }
+
+    func resume(_ value: Value) {
+        let waiting = lock.withLock { let held = continuation; continuation = nil; return held }
+        waiting?.resume(returning: value)
     }
 }

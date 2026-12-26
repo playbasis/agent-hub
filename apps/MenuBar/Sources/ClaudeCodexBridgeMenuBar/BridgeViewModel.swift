@@ -19,6 +19,8 @@ final class BridgeViewModel: ObservableObject {
     @Published var durationMinutes: Int
     @Published var startingAgent: AgentName
     @Published var isBusy = false
+    @Published private(set) var isRefreshingPlanUsage = false
+    private var planUsageTask: Task<Void, Never>?
     @Published var errorMessage: String?
     @Published var hooksInstalled = false
     @Published private(set) var connectionPhase: RuntimeConnectionPhase = .hydrating
@@ -550,12 +552,22 @@ final class BridgeViewModel: ObservableObject {
         }
     }
 
+    /// Reading plan limits can take most of a minute. It has its own flag so
+    /// that Stop and Pause are never ignored while it runs.
     func refreshPlanUsage() {
-        perform { [self] in
-            guard let client = self.client else {
-                throw BridgeError.configuration("Runtime is not ready")
+        guard !AcceptanceProbe.isActive, !isShuttingDown, planUsageTask == nil, let client else { return }
+        isRefreshingPlanUsage = true
+        errorMessage = nil
+        planUsageTask = Task { [weak self] in
+            guard let self else { return }
+            defer { isRefreshingPlanUsage = false; planUsageTask = nil }
+            do {
+                let updated = try await client.refreshPlanUsage()
+                guard !Task.isCancelled, !isShuttingDown else { return }
+                accept(updated)
+            } catch {
+                if !Task.isCancelled, !isShuttingDown { errorMessage = error.localizedDescription }
             }
-            self.accept(try await client.refreshPlanUsage())
         }
     }
 
@@ -992,6 +1004,7 @@ final class BridgeViewModel: ObservableObject {
         activityRefreshTask?.cancel()
         activityOperationTask?.cancel()
         journalPublishTask?.cancel()
+        planUsageTask?.cancel()
         tokenSeriesTask?.cancel()
         tokenProjectionTask?.cancel()
         pollingTask?.cancel()
@@ -1080,7 +1093,8 @@ final class BridgeViewModel: ObservableObject {
                 guard !Task.isCancelled else { return }
                 if isReady {
                     await refresh()
-                    await refreshPlanUsageIfStale()
+                    // Not awaited: status polling continues while limits are read.
+                    Task { [weak self] in await self?.refreshPlanUsageIfStale() }
                     refreshCodexCreditsIfStale()
                     refreshTokenSeriesIfStale()
                 } else {

@@ -195,14 +195,7 @@ enum TeamPlanPresentation {
 
     static func reportedModel(_ record: RoomWorkRecord, settings: RoomSettings?) -> String {
         if let value = record.model?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty { return "Provider reported: \(value)" }
-        let configured: String?
-        switch record.task.owner {
-        case "Claude": configured = settings?.claudeModel
-        case "Codex": configured = settings?.codexModel
-        case "Gemini": configured = settings?.geminiModel
-        default: configured = nil
-        }
-        return configured.map { "Requested: \($0) · provider model not reported" } ?? "Model not reported"
+        return settings?.model(for: record.task.owner).map { "Requested: \($0) · provider model not reported" } ?? "Model not reported"
     }
 }
 
@@ -228,7 +221,7 @@ struct TeamRoomView: View {
 
     private var participants: [String] {
         let lead = model.room?.settings?.leadName ?? "Gemini"
-        return [lead] + ["Claude", "Codex", "Gemini"].filter { $0 != lead }
+        return [lead] + (model.room?.settings?.members ?? RoomSettings().members).filter { $0 != lead }
     }
 
     var body: some View {
@@ -449,12 +442,7 @@ struct TeamRoomView: View {
         let modelName: String? = {
             guard let settings = model.room?.settings else { return nil }
             if lead { return settings.selectedLeadModel }
-            switch name {
-            case "Claude": return settings.claudeModel
-            case "Codex": return settings.codexModel
-            case "Gemini": return settings.geminiModel
-            default: return nil
-            }
+            return settings.model(for: name)
         }()
         return HStack(spacing: 7) {
             AgentAvatar(name: name, size: 18, thinking: thinking)
@@ -507,11 +495,12 @@ struct TeamRoomView: View {
                 AgentAvatar(name: "Claude", size: 30)
                 AgentAvatar(name: "Gemini", size: 30)
                 AgentAvatar(name: "Codex", size: 30)
+                AgentAvatar(name: "Grok", size: 30)
             }
             Text("A room for your team")
                 .font(BridgeFont.title)
                 .foregroundStyle(BridgeTheme.textPrimary)
-            Text("Claude, Codex and Gemini work as one unit: a lead plans, teammates build, everyone can ask each other for help.")
+            Text("Claude, Codex, Gemini and Grok work as one unit: a lead plans, teammates build, everyone can ask each other for help.")
                 .font(BridgeFont.secondary)
                 .foregroundStyle(BridgeTheme.textSecondary)
                 .multilineTextAlignment(.center)
@@ -749,14 +738,15 @@ struct TeamRoomView: View {
                     setupSection("Lead", icon: "crown.fill", tint: BridgeTheme.warning) {
                         Picker("Team lead", selection: Binding(get: { editingSettings.leadName }, set: { provider in
                             editingSettings.leadProvider = provider
-                            editingSettings.leadModel = provider == "Codex" ? "gpt-6-astra" : provider == "Claude" ? "claude-fable-5-1" : editingSettings.geminiModel
+                            editingSettings.leadModel = provider == "Codex" ? "gpt-6-astra" : provider == "Claude" ? "claude-fable-5-1" : editingSettings.model(for: provider)
                         })) {
                             Text("Gemini").tag("Gemini")
                             Text("Codex").tag("Codex")
                             Text("Claude").tag("Claude")
+                            if editingSettings.includesGrok { Text("Grok").tag("Grok") }
                         }
                         .pickerStyle(.segmented)
-                        modelField("Lead model", value: Binding(get: { editingSettings.selectedLeadModel }, set: { editingSettings.leadModel = $0 }), presets: editingSettings.leadName == "Codex" ? CodexModelCatalog.suggestions(extra: ["gpt-6-astra", "gpt-5.6-sol"]) : editingSettings.leadName == "Claude" ? ["claude-fable-5-1", "claude-opus-5"] : geminiPresets)
+                        modelField("Lead model", value: Binding(get: { editingSettings.selectedLeadModel }, set: { editingSettings.leadModel = $0 }), presets: editingSettings.leadName == "Codex" ? CodexModelCatalog.suggestions(extra: ["gpt-6-astra", "gpt-5.6-sol"]) : editingSettings.leadName == "Claude" ? ["claude-fable-5-1", "claude-opus-5"] : editingSettings.leadName == "Grok" ? [MetaConfiguration.grokModel] : geminiPresets)
                         Text("Premium lead; economical workers. Start small, reuse evidence and reserve capacity for integration and verification.")
                             .font(BridgeFont.caption).foregroundStyle(BridgeTheme.textTertiary)
                     }
@@ -775,6 +765,21 @@ struct TeamRoomView: View {
                             set: { editingSettings.geminiUseTeamKey = $0 }
                         ))
                         .help("When off, this room uses its legacy Gemini account, if one was configured. There is no automatic fallback between accounts.")
+                    }
+                    setupSection("Grok · builder", icon: nil, tint: BridgeTheme.grok, avatar: "Grok") {
+                        Toggle("Include Grok in this room", isOn: Binding(
+                            get: { editingSettings.includesGrok },
+                            set: { on in
+                                editingSettings.grokModel = on ? MetaConfiguration.grokModel : nil
+                                if !on, editingSettings.leadName == "Grok" {
+                                    editingSettings.leadProvider = "Claude"; editingSettings.leadModel = editingSettings.claudeModel
+                                }
+                            }
+                        ))
+                        .help("Needs Grok Build installed and signed in on this Mac. Its turns use your Grok plan.")
+                        if editingSettings.includesGrok {
+                            modelField("Model", value: Binding(get: { editingSettings.grokModel ?? "" }, set: { editingSettings.grokModel = $0 }), presets: [MetaConfiguration.grokModel])
+                        }
                     }
                     setupSection("Limits", icon: "gauge.with.dots.needle.33percent", tint: .secondary) {
                         Stepper("Parallel scouts: \(editingSettings.maxParallelScouts)", value: $editingSettings.maxParallelScouts, in: 1...3)
@@ -998,7 +1003,7 @@ private struct WorkRecordRow: View {
 private struct TeamChatWelcome: View {
     private let steps: [(icon: String, title: String, detail: String)] = [
         ("folder.badge.plus", "Attach a project", "Pick the folder the team should work in."),
-        ("play.circle", "Start the team", "The lead reads the chat and splits the work between Claude, Codex and Gemini."),
+        ("play.circle", "Start the team", "The lead reads the chat and splits the work between Claude, Codex, Gemini and Grok."),
         ("text.bubble", "Ask for something", "Choose Discuss to talk it through, or Auto to let the lead decide when to build."),
     ]
 
@@ -1008,6 +1013,7 @@ private struct TeamChatWelcome: View {
                 AgentAvatar(name: "Gemini", size: 26)
                 AgentAvatar(name: "Claude", size: 26)
                 AgentAvatar(name: "Codex", size: 26)
+                AgentAvatar(name: "Grok", size: 26)
             }
             VStack(alignment: .leading, spacing: 4) {
                 Text("Your team is ready").font(.system(size: 18, weight: .semibold)).foregroundStyle(BridgeTheme.textPrimary)

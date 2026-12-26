@@ -346,26 +346,24 @@ public enum TraceCrypto {
 }
 
 public enum TraceRedactor {
-    private static let patterns = [
-        #"(?i)bearer\s+[a-z0-9._~+/\-=]+"#,
-        #"(?i)(api[_-]?key|token|secret|password|authorization)\s*[:=]\s*[^\s,;]+"#,
-        #"sk-[a-zA-Z0-9_-]{16,}"#,
+    /// Each pattern with a cheap sign it could match at all. History reading
+    /// redacts the same goals thousands of times a pass, so the patterns are
+    /// compiled once and skipped when their sign is absent.
+    private static let patterns: [(sign: @Sendable (String) -> Bool, regex: NSRegularExpression, replacement: String)] = [
+        ({ $0.range(of: "bearer", options: .caseInsensitive) != nil }, compile(#"(?i)bearer\s+[a-z0-9._~+/\-=]+"#), "[REDACTED]"),
+        ({ $0.utf8.contains(58) || $0.utf8.contains(61) }, compile(#"(?i)(api[_-]?key|token|secret|password|authorization)\s*[:=]\s*[^\s,;]+"#), "[REDACTED]"),
+        ({ $0.contains("sk-") }, compile(#"sk-[a-zA-Z0-9_-]{16,}"#), "[REDACTED]"),
+        ({ $0.contains("/Users/") }, compile(#"/Users/[^/\s]+"#), "/Users/[REDACTED]"),
     ]
+
+    private static func compile(_ pattern: String) -> NSRegularExpression { try! NSRegularExpression(pattern: pattern) }
 
     public static func redact(_ value: String, maximumCharacters: Int = 240) -> String {
         var output = value
-        for pattern in patterns {
-            output = output.replacingOccurrences(
-                of: pattern,
-                with: "[REDACTED]",
-                options: .regularExpression
-            )
+        for pattern in patterns where pattern.sign(output) {
+            output = pattern.regex.stringByReplacingMatches(in: output, range: NSRange(output.startIndex..., in: output),
+                                                           withTemplate: NSRegularExpression.escapedTemplate(for: pattern.replacement))
         }
-        output = output.replacingOccurrences(
-            of: #"/Users/[^/\s]+"#,
-            with: "/Users/[REDACTED]",
-            options: .regularExpression
-        )
         if output.count > maximumCharacters {
             output = String(output.prefix(maximumCharacters)) + "…"
         }

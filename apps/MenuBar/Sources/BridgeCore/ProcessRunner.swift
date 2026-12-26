@@ -43,7 +43,8 @@ public enum ExecutableLocator {
                     // Newest first by version number, so v20 wins over v9.
                     .sorted { $0.lastPathComponent.compare($1.lastPathComponent, options: .numeric) == .orderedDescending }
                     .map { $0.appendingPathComponent("bin").path },
-                at: 0
+                // After the caller's PATH: its choice wins over a stale install.
+                at: environmentPath.split(separator: ":").count
             )
         }
         for directory in search {
@@ -145,11 +146,12 @@ public enum ProcessRunner {
 
         try process.run()
 
+        let stop = ProcessDrainStop()
         let stdoutTask = Task.detached {
-            await drain(output.fileHandleForReading, characterLimit: maximumOutputCharacters, onOutputLine: onOutputLine)
+            await drain(output.fileHandleForReading, characterLimit: maximumOutputCharacters, stop: stop, onOutputLine: onOutputLine)
         }
         let stderrTask = Task.detached {
-            await drain(errors.fileHandleForReading, characterLimit: maximumOutputCharacters, onOutputLine: nil)
+            await drain(errors.fileHandleForReading, characterLimit: maximumOutputCharacters, stop: stop, onOutputLine: nil)
         }
 
         let timeoutTask = Task.detached {
@@ -187,6 +189,9 @@ public enum ProcessRunner {
             terminate(process)
         }
         process.waitUntilExit()
+        // Something the helper left running can hold the pipes open for ever.
+        // Its reply is already written, so stop reading shortly after it exits.
+        stop.after(seconds: 2)
 
         let stdout = await stdoutTask.value
         let stderr = await stderrTask.value
@@ -203,21 +208,47 @@ public enum ProcessRunner {
         )
     }
 
+    /// Timeout and cancel stop the helper and everything it started, so no tool
+    /// keeps editing the project after the turn is over.
     private static func terminate(_ process: Process) {
         guard process.isRunning else { return }
+        let children = descendants(of: process.processIdentifier)
         process.terminate()
+        for child in children { Darwin.kill(child, SIGTERM) }
         Task.detached {
             try? await Task.sleep(for: .seconds(2))
             if process.isRunning {
                 Darwin.kill(process.processIdentifier, SIGKILL)
             }
+            // Only a child that still has the same start time is signalled:
+            // a finished one's number may already belong to someone else.
+            for child in children where startTime(of: child) != nil { Darwin.kill(child, SIGKILL) }
         }
+    }
+
+    private static func descendants(of root: pid_t) -> [pid_t] {
+        var found: [pid_t] = [], queue = [root], seen: Set<pid_t> = [root]
+        while let parent = queue.popLast(), found.count < 512 {
+            var buffer = [pid_t](repeating: 0, count: 512)
+            let count = proc_listchildpids(parent, &buffer, Int32(buffer.count * MemoryLayout<pid_t>.stride))
+            for child in buffer.prefix(max(0, Int(count))) where child > 1 && seen.insert(child).inserted {
+                found.append(child); queue.append(child)
+            }
+        }
+        return found
+    }
+
+    private static func startTime(of pid: pid_t) -> UInt64? {
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size, info.pbi_status != UInt32(SZOMB) else { return nil }
+        return info.pbi_start_tvsec
     }
 
     /// Both pipes must keep draining even after capture is full. Reads and
     /// retained payloads are independently bounded; callback backpressure
     /// cannot prevent stderr from being consumed on its own task.
-    private static func drain(_ handle: FileHandle, characterLimit: Int, onOutputLine: (@Sendable (String) async -> Void)?) async -> String {
+    private static func drain(_ handle: FileHandle, characterLimit: Int, stop: ProcessDrainStop, onOutputLine: (@Sendable (String) async -> Void)?) async -> String {
         await withCheckedContinuation { continuation in
             // Blocking pipe reads must not occupy Swift's cooperative pool.
             // Otherwise several simultaneous children can starve the other
@@ -227,7 +258,10 @@ public enum ProcessRunner {
                 var lines = BoundedProcessLineFramer()
                 var bytes = [UInt8](repeating: 0, count: 16 * 1024)
                 defer { continuation.resume(returning: capture.result()) }
-                while true {
+                while !stop.passed {
+                    var ready = pollfd(fd: handle.fileDescriptor, events: Int16(POLLIN), revents: 0)
+                    let state = poll(&ready, 1, 100)
+                    if state == 0 || (state < 0 && errno == EINTR) { continue }
                     let count = bytes.withUnsafeMutableBytes { Darwin.read(handle.fileDescriptor, $0.baseAddress, $0.count) }
                     if count == 0 { break }
                     if count < 0 {
@@ -391,6 +425,14 @@ struct BoundedProcessLineFramer {
         guard !discarding, !pending.isEmpty else { return nil }
         return String(decoding: pending, as: UTF8.self)
     }
+}
+
+private final class ProcessDrainStop: @unchecked Sendable {
+    private let lock = NSLock()
+    private var deadline: DispatchTime?
+
+    func after(seconds: Double) { lock.withLock { deadline = .now() + seconds } }
+    var passed: Bool { lock.withLock { deadline.map { .now() >= $0 } ?? false } }
 }
 
 private final class ProcessCompletionGate: @unchecked Sendable {

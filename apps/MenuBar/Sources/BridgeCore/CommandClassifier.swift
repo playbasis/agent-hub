@@ -134,7 +134,8 @@ public enum CommandClassifier {
         if wrapperDepth < 2, segments.count == 1, let words = segments.first, let inner = wrappedScript(words) {
             return classify(inner, verifiers: verifiers, wrapperDepth: wrapperDepth + 1)
         }
-        if verifiers.matches(command) != nil || segments.contains(where: runsACheck) { return testsCategory }
+        let ran = segments.filter { !reviewsChanges($0) && !readsOnly($0) }.map { $0.joined(separator: " ") }.joined(separator: "\n")
+        if verifiers.matches(ran) != nil || segments.contains(where: runsACheck) { return testsCategory }
         if segments.contains(where: { reviewsChanges($0) }) { return "review" }
         // Research means the whole command only looks: a script run, a here-document
         // write or a redirect to a file anywhere in it makes it something else, even
@@ -165,6 +166,9 @@ public enum CommandClassifier {
                 if character == open { quote = nil } else { token.append(character) }
             } else if character == "\"" || character == "'" {
                 quote = character
+            } else if character == "&", token.hasSuffix(">") {
+                // `2>&1` joins two streams; it doesn't start another command.
+                token.append(character)
             } else if character == "&" || character == ";" || character == "|" || character == "\n" || character == "(" || character == ")" || character == "`" {
                 flushSegment()
             } else if character == " " || character == "\t" {
@@ -182,17 +186,35 @@ public enum CommandClassifier {
         var index = 0
         while index < words.count {
             let word = words[index]
+            // Launchers that only choose where or how long the real command runs.
+            let next = index + 1 < words.count ? words[index + 1] : ""
+            if ["xcrun", "caffeinate", "stdbuf", "timeout", "gtimeout", "nice"].contains(word) {
+                index += 1
+                while index < words.count, words[index].hasPrefix("-") || words[index].first?.isNumber == true { index += 1 }
+                continue
+            }
+            if ["uv", "poetry", "pipenv", "pdm", "rye", "hatch"].contains(word), next == "run" { index += 2; continue }
+            if word == "bundle", next == "exec" { index += 2; continue }
             if word.contains("="), !word.hasPrefix("-"), word.firstIndex(of: "=").map({ word[..<$0].allSatisfy { $0.isLetter || $0.isNumber || $0 == "_" } }) == true { index += 1; continue }
-            if ["sudo", "time", "env", "nice", "nohup", "exec", "command"].contains(word) { index += 1; continue }
+            if ["sudo", "time", "env", "nohup", "exec", "command"].contains(word) { index += 1; continue }
             break
         }
         return Array(words[index...])
     }
 
     private static let testPrograms: Set<String> = ["pytest", "py.test", "xctest", "jest", "vitest", "ctest", "mocha", "tox", "nox", "phpunit", "rspec", "bats", "ava", "tap"]
-    private static let verbPrograms: Set<String> = ["swift", "cargo", "go", "dotnet", "flutter", "deno", "bun", "mix", "rake", "gradle", "gradlew", "mvn", "mvnw", "xcodebuild", "ruby", "php", "elixir", "dart"]
+    /// Programs that only ever check, unless told to rewrite files.
+    private static let checkPrograms: Set<String> = ["eslint", "mypy", "pyright", "swiftlint", "ktlint", "stylelint", "shellcheck", "svelte-check", "vue-tsc"]
+    /// Programs whose named subcommand checks.
+    private static let checkVerbs: [String: Set<String>] = [
+        "ruff": ["check"], "biome": ["check", "ci", "lint"], "golangci-lint": ["run"], "astro": ["check"], "terraform": ["validate"],
+        "cargo": ["clippy", "nextest"], "go": ["vet"], "deno": ["lint", "check"], "flutter": ["analyze"], "dart": ["analyze"],
+    ]
+    /// Formatters check only when asked not to write.
+    private static let formatters: Set<String> = ["prettier", "black", "ruff", "cargo", "deno"]
+    private static let verbPrograms: Set<String> = ["swift", "cargo", "go", "dotnet", "flutter", "deno", "mix", "rake", "rails", "gradle", "gradlew", "mvn", "mvnw", "xcodebuild", "ruby", "php", "elixir", "dart", "zig", "turbo", "nx", "lerna", "composer", "hatch", "rye"]
     private static let scriptRunners: Set<String> = ["node", "nodejs", "python", "python3", "ruby", "bash", "sh", "zsh", "deno", "bun", "tsx", "ts-node", "npx", "php", "perl"]
-    private static let packageManagers: Set<String> = ["npm", "yarn", "pnpm", "bun", "npx", "pnpx"]
+    private static let packageManagers: Set<String> = ["npm", "yarn", "pnpm", "bun", "bunx", "npx", "pnpx"]
     private static let checkTargets: Set<String> = ["test", "tests", "check", "verify", "ci", "e2e", "spec", "specs", "validate"]
 
     private static func program(_ word: String) -> String { (word as NSString).lastPathComponent.lowercased() }
@@ -202,18 +224,33 @@ public enum CommandClassifier {
 
     static func runsACheck(_ words: [String]) -> Bool {
         guard let first = words.first else { return false }
+        // Looking at a test file is not running it: `git diff -- src/a.test.ts`.
+        if reviewsChanges(words) || readsOnly(words) || program(first) == "git" { return false }
         // A wrapper that runs another command after `--`: `tool run -- node --test x`.
         if let dashes = words.firstIndex(of: "--"), dashes > 0, dashes + 1 < words.count, runsACheck(Array(words[(dashes + 1)...])) { return true }
         let name = program(first)
         let rest = Array(words.dropFirst())
         if testPrograms.contains(name) { return true }
+        if checkPrograms.contains(name) { return !rest.contains("--fix") }
+        if formatters.contains(name), rest.contains("--check"), rest.first != "check" { return true }
+        if name == "biome" || name == "ruff", rest.contains(where: { ["--write", "--fix", "--apply"].contains($0) }) { return false }
+        if let verbs = checkVerbs[name], let verb = rest.first(where: { !$0.hasPrefix("-") }), verbs.contains(verb) { return true }
+        if name == "gradle" || name == "gradlew", rest.contains(where: { $0.split(separator: ":").last.map { $0.hasPrefix("test") || $0.hasPrefix("check") } == true }) { return true }
+        if name == "nx", rest.contains(where: { $0.hasSuffix(":test") || $0.hasSuffix(":lint") }) { return true }
+        if name == "turbo" || name == "nx" || name == "lerna" || name == "composer" { return rest.prefix(3).contains { checkTargets.contains($0.lowercased()) || $0 == "lint" || $0 == "typecheck" } }
         // A type check that writes nothing.
         if name == "tsc" { return rest.contains("--noEmit") }
         if name == "swiftc" { return rest.contains("-typecheck") }
         if name == "codesign" { return rest.contains("--verify") }
         if name == "playwright" || name == "cypress" { return rest.contains { ["test", "run"].contains($0) } }
+        // `docker compose run api pytest`: what runs inside the service is what counts.
+        if name == "docker", rest.first == "compose", let at = rest.firstIndex(where: { $0 == "run" || $0 == "exec" }) {
+            let inner = rest[(at + 1)...].drop { $0.hasPrefix("-") }.dropFirst()
+            return runsACheck(Array(inner))
+        }
+        if name == "pre-commit" { return rest.first == "run" }
         if verbPrograms.contains(name) { return rest.prefix(3).contains { checkTargets.contains($0.lowercased()) && $0.lowercased() != "ci" } || (name == "xcodebuild" && rest.contains("test")) }
-        if name == "make" || name == "just" || name == "task" { return rest.contains { checkTargets.contains($0.lowercased()) } }
+        if name == "make" || name == "just" || name == "task" { return rest.contains { checkTargets.contains($0.lowercased()) || ["lint", "typecheck"].contains($0.lowercased()) } }
         if packageManagers.contains(name) {
             // Positional words only: `--filter pkg` and the like consume their value.
             var args: [String] = []
@@ -225,15 +262,21 @@ public enum CommandClassifier {
             }
             // pnpm exec vitest run x, yarn dlx jest: the program after exec is what ran.
             if let runner = args.first, ["exec", "dlx", "x"].contains(runner), let at = rest.firstIndex(of: runner), at + 1 < rest.count { return runsACheck(Array(rest[(at + 1)...])) }
-            if name == "npx" || name == "pnpx" { return args.first.map { testPrograms.contains(program($0)) || program($0) == "playwright" || (program($0) == "tsc" && rest.contains("--noEmit")) } ?? false }
+            if name == "npx" || name == "pnpx" || name == "bunx" { return args.first.flatMap { rest.firstIndex(of: $0) }.map { runsACheck(Array(rest[$0...])) } ?? false }
+            if args.first == "workspace", args.count > 2 { args.removeFirst(2) }
             if args.first == "run" || args.first == "run-script" { args.removeFirst() }
             guard let target = args.first?.lowercased() else { return false }
-            // `pnpm vitest run`, `yarn jest`: the test runner is the subcommand.
+            // `pnpm vitest run`, `yarn jest`, `pnpm playwright test`: the tool is the subcommand.
             if testPrograms.contains(target) { return true }
+            if checkPrograms.contains(target) || checkVerbs[target] != nil || ["tsc", "playwright", "cypress", "prettier"].contains(target),
+               let at = rest.firstIndex(of: args[0]) { return runsACheck(Array(rest[at...])) }
             return ProjectVerifiers.isCheckName(target) || checkTargets.contains(target)
         }
         // node --test / --check, python -m unittest | pytest | tox.
         if ["node", "nodejs"].contains(name), rest.contains(where: { $0 == "--test" || $0.hasPrefix("--test-") || $0 == "--check" || $0 == "-c" && false }) { return true }
+        // `python -m mypy app` runs the same program as `mypy app`.
+        if name.hasPrefix("python"), let m = rest.firstIndex(of: "-m"), m + 1 < rest.count,
+           checkPrograms.contains(rest[m + 1]) || checkVerbs[rest[m + 1]] != nil || formatters.contains(rest[m + 1]) { return runsACheck(Array(rest[(m + 1)...])) }
         if name.hasPrefix("python"), let m = rest.firstIndex(of: "-m"), m + 1 < rest.count, ["unittest", "pytest", "doctest", "tox", "nox", "nose", "nose2", "coverage"].contains(rest[m + 1]) { return true }
         if scriptRunners.contains(name), let file = rest.first(where: { !$0.hasPrefix("-") }) {
             if looksLikeACheckFile(file) { return true }
@@ -257,7 +300,9 @@ public enum CommandClassifier {
     }
 
     private static func reviewsChanges(_ words: [String]) -> Bool {
-        gitSubcommand(words).map { ["diff", "show", "log", "status", "blame", "shortlog"].contains($0) } ?? false
+        if let first = words.first, words.count > 1, program(first) == "jj" { return ["diff", "log", "show", "status"].contains(words[1]) }
+        if words.count > 2, program(words[0]) == "gh", words[1] == "pr", words[2] == "diff" { return true }
+        return gitSubcommand(words).map { ["diff", "show", "log", "status", "blame", "shortlog"].contains($0) } ?? false
     }
 
     /// The subcommand after git's own options.
@@ -303,6 +348,6 @@ public enum CommandClassifier {
     /// Words that change nothing and say nothing about purpose.
     private static func isHarmlessHelper(_ words: [String]) -> Bool {
         guard let first = words.first else { return true }
-        return ["cd", "echo", "printf", "pwd", "true", "false", "set", "export", "sleep", "test", "["].contains(program(first)) || first.hasSuffix("=") || first.contains("=") && !first.hasPrefix("-")
+        return ["cd", "echo", "printf", "pwd", "true", "false", "set", "export", "sleep", "test", "[", "source", "."].contains(program(first)) || first.hasSuffix("=") || first.contains("=") && !first.hasPrefix("-")
     }
 }

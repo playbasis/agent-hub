@@ -43,7 +43,7 @@ public enum WorkspaceReceiptProjection {
                 usage: .init(input: negative ? nil : quantity(usage.input), cachedInput: negative ? nil : quantity(usage.cachedInput),
                              cacheWriteInput: negative ? nil : quantity(usage.cacheWriteInput), output: negative ? nil : quantity(usage.output),
                              reasoning: negative ? nil : quantity(usage.reasoning), total: negative ? nil : quantity(usage.total),
-                             inputIncludesCachedInput: receipt.provider == .codex ? true : (receipt.provider == .claude ? false : nil),
+                             inputIncludesCachedInput: receipt.provider == .codex ? true : ([.claude, .grok].contains(receipt.provider) ? false : nil),
                              provenance: provenance, completeness: completeness),
                 aggregates: aggregates, projectPath: receipt.projectPath, includedInTotals: receipt.includedInTotals && basis != .unplaced,
                 evidence: String(receipt.evidence.prefix(128)))

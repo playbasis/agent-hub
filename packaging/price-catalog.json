@@ -44,6 +44,28 @@
         "output": 15.0
       },
       "source": "Anthropic INTRODUCTORY pricing, active through 2026-08-31. Reverts to the standard_after_expiry rates on 2026-09-01; a cost baseline set today will shift by 1.5x."
+    },
+    {
+      "model": "grok-4.7",
+      "agent": "grok",
+      "input": 2.0,
+      "cache_read": 0.5,
+      "cache_write_5m": 2.0,
+      "cache_write_1h": 2.0,
+      "output": 6.0,
+      "provenance": "published",
+      "source": "xAI published API pricing (docs.grok.com/developers/pricing), retrieved 2026-12-25. Rates below 200k prompt tokens; longer prompts cost double, so the cost of a very long turn is understated. xAI publishes no cache-write rate, so writes are priced as ordinary input. Grok plan use is not billed at these rates."
+    },
+    {
+      "model": "grok-4.6",
+      "agent": "grok",
+      "input": 2.0,
+      "cache_read": 0.5,
+      "cache_write_5m": 2.0,
+      "cache_write_1h": 2.0,
+      "output": 6.0,
+      "provenance": "published",
+      "source": "xAI published API pricing (docs.grok.com/developers/pricing), retrieved 2026-12-25. Rates below 200k prompt tokens; longer prompts cost double, so the cost of a very long turn is understated. xAI publishes no cache-write rate, so writes are priced as ordinary input. Grok plan use is not billed at these rates."
     }
   ]
 }

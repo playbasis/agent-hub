@@ -92,6 +92,50 @@ final class HTTPTests: XCTestCase {
         )
     }
 
+    func testAnUnfinishedRequestIsDroppedAndOpenConnectionsAreLimited() async throws {
+        var configuration = ServerConfiguration(bearerToken: "test-token")
+        configuration.port = try availableLoopbackPort()
+        let server = LocalHTTPServer(configuration: configuration, readDeadline: 1, maximumConnections: 2) { _ in
+            try? await Task.sleep(for: .seconds(2))
+            return .json(["status": "ok"])
+        }
+        try await server.start()
+        defer { server.stop() }
+        let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(configuration.port)/health"))
+
+        // A handler slower than the read deadline still answers.
+        let (_, response) = try await URLSession.shared.data(from: url)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+
+        func connect(sending text: String) throws -> Int32 {
+            let descriptor = socket(AF_INET, SOCK_STREAM, 0)
+            var address = sockaddr_in()
+            address.sin_family = sa_family_t(AF_INET)
+            address.sin_port = in_port_t(configuration.port).bigEndian
+            address.sin_addr.s_addr = inet_addr("127.0.0.1")
+            let result = withUnsafePointer(to: &address) { pointer in
+                pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+            }
+            XCTAssertEqual(result, 0)
+            _ = text.withCString { Darwin.send(descriptor, $0, strlen($0), 0) }
+            var wait = timeval(tv_sec: 5, tv_usec: 0)
+            setsockopt(descriptor, SOL_SOCKET, SO_RCVTIMEO, &wait, socklen_t(MemoryLayout<timeval>.size))
+            return descriptor
+        }
+        func closedByServer(_ descriptor: Int32) -> TimeInterval {
+            let started = Date()
+            var byte: UInt8 = 0
+            XCTAssertLessThanOrEqual(recv(descriptor, &byte, 1, 0), 0)
+            return Date().timeIntervalSince(started)
+        }
+        let held = [try connect(sending: "GET /health HT"), try connect(sending: "GET /health HT")]
+        try await Task.sleep(for: .milliseconds(200))
+        let extra = try connect(sending: "")
+        defer { (held + [extra]).forEach { _ = close($0) } }
+        XCTAssertLessThan(closedByServer(extra), 0.5, "a third connection is refused at once")
+        for descriptor in held { XCTAssertLessThan(closedByServer(descriptor), 3, "an unfinished request is dropped at the deadline") }
+    }
+
     func testServerRefusesToListenBeyondLoopback() async throws {
         for host in ["0.0.0.0", "::", "192.168.1.20", "example.invalid"] {
             var configuration = ServerConfiguration(bearerToken: "test-token")

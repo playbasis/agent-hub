@@ -12,6 +12,7 @@ struct AccountsView: View {
         VStack(alignment: .leading, spacing: 10) {
             AccountCard(provider: .claude, model: model, accounts: accounts, quota: model.status.quota["claude"])
             AccountCard(provider: .codex, model: model, accounts: accounts, quota: model.status.quota["codex"])
+            AccountCard(provider: .grok, model: model, accounts: accounts, quota: model.status.quota["grok"])
             AntigravityQuotaCard(source: model.activityOverview.sources.first { $0.id == "antigravity" })
             TimelineView(.periodic(from: .now, by: 30)) { context in
                 CreditBalanceView(estimate: model.status.quota["codex"], account: accounts.status(.codex), now: context.date,
@@ -21,7 +22,7 @@ struct AccountsView: View {
             }
             .bridgeCard()
             GeminiKeyCard(accounts: accounts)
-            Text("You sign in through Claude Code and Codex in your browser. They keep your credentials; Agent Hub never sees or stores a password or token.")
+            Text("You sign in through Claude Code, Codex and Grok Build in your browser. They keep your credentials; Agent Hub never sees or stores a password or token.")
                 .font(BridgeFont.caption)
                 .foregroundStyle(BridgeTheme.textTertiary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -150,7 +151,7 @@ struct AccountCard: View {
     private var phase: AccountLinkPhase { accounts.phase(provider) }
     private var tint: Color { BridgeTheme.color(for: provider.agent) }
     private var linked: Bool { status?.linked == true }
-    private var avatarName: String { provider == .claude ? "Claude" : "Codex" }
+    private var avatarName: String { provider.agent.rawValue.capitalized }
     private var usageReadableWithoutIdentity: Bool {
         provider == .codex && quota?.credits != nil && quota?.source == .live && quota?.refreshFailedAt == nil
             && ActivityPresentationPolicy.isRecent(quota?.fetchedAt, now: Date(), within: CreditRefreshPolicy.interval + 60)
@@ -224,7 +225,7 @@ struct AccountCard: View {
         } else if usageReadableWithoutIdentity {
             StatusDot(text: "Usage readable", color: BridgeTheme.warning)
         } else if status?.installed == false {
-            StatusDot(text: "Not installed", color: BridgeTheme.warning)
+            StatusDot(text: provider.isOptional ? "Optional" : "Not installed", color: provider.isOptional ? BridgeTheme.textTertiary : BridgeTheme.warning)
         } else if status == nil {
             StatusDot(text: "Checking", color: BridgeTheme.textTertiary)
         } else {
@@ -278,7 +279,7 @@ struct AccountCard: View {
                     Image(systemName: "arrow.clockwise")
                 }
                 .buttonStyle(BridgeIconButtonStyle())
-                .disabled(accounts.refreshing.contains(provider) || model.isBusy)
+                .disabled(accounts.refreshing.contains(provider) || model.isBusy || model.isRefreshingPlanUsage)
                 .help("Refresh account and plan usage")
                 .accessibilityLabel("Refresh \(provider.accountName)")
                 Menu {
@@ -336,9 +337,7 @@ struct AccountCard: View {
             }
         } else {
             VStack(alignment: .leading, spacing: 10) {
-                Text(provider == .claude
-                    ? "Link your Claude subscription so Agent Hub can run Claude Code and show and show your plan limits."
-                    : "Link your ChatGPT subscription so Agent Hub can run Codex and show and show your plan limits.")
+                Text("Link your \(provider.accountName) account so Agent Hub can run \(provider.toolName) and show your plan limits.")
                     .font(BridgeFont.secondary)
                     .foregroundStyle(BridgeTheme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -348,7 +347,7 @@ struct AccountCard: View {
                 Button("Link \(provider.accountName)") { accounts.beginLink(provider) }
                     .buttonStyle(BridgePrimaryButtonStyle())
                     .disabled(status == nil || accounts.anyLinkInProgress || !model.isReady)
-                    .keyboardShortcut(provider == .claude ? "1" : "2", modifiers: [.command, .shift])
+                    .keyboardShortcut(provider == .claude ? "1" : provider == .codex ? "2" : "3", modifiers: [.command, .shift])
             }
         }
     }

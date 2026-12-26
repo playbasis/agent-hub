@@ -1,6 +1,9 @@
 {
  "tools": [
-  "Agent",
+  "mcp__claude-code-remote__delete_trigger",
+    "mcp__claude-code-remote__send_later",
+    "mcp__easel__chart",
+    "Agent",
   "Artifact",
   "AskUserQuestion",
   "Bash",
@@ -378,6 +381,7 @@
   "claude:claude-opus-4-8",
   "claude:claude-opus-5",
   "claude:claude-opus-5-5",
+  "claude:claude-opus-5-6",
   "claude:claude-sonnet-5",
   "claude:claude-sonnet-5-5",
   "claude:claude-sonnet-5-6",

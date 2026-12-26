@@ -45,7 +45,9 @@ struct MenuContentView: View {
                     BridgeHero(
                         model: model,
                         claudeLinked: model.accounts.isLinked(.claude) || !model.accounts.hasLoaded,
-                        codexLinked: model.accounts.isLinked(.codex) || !model.accounts.hasLoaded
+                        codexLinked: model.accounts.isLinked(.codex) || !model.accounts.hasLoaded,
+                        showsGrok: model.accounts.isInstalled(.grok),
+                        grokLinked: model.accounts.isLinked(.grok)
                     )
                     .padding(.top, 6)
                     .padding(.bottom, 16)
@@ -57,7 +59,7 @@ struct MenuContentView: View {
                 selection: $model.panelTab,
                 title: \.title,
                 badge: { tab in
-                    tab == .accounts && model.accounts.hasLoaded ? LinkedProvider.allCases.count - model.accounts.linkedCount : 0
+                    tab == .accounts && model.accounts.hasLoaded ? model.accounts.expected.count - model.accounts.linkedCount : 0
                 }
             )
             .padding(.horizontal, 14)
@@ -253,7 +255,7 @@ struct MenuContentView: View {
                     .padding(6)
                     .accessibilityLabel("Session goal")
                 if model.goal.isEmpty {
-                    Text("What should Claude and Codex get done?")
+                    Text("What should your agents get done?")
                         .font(BridgeFont.body)
                         .foregroundStyle(BridgeTheme.textTertiary)
                         .padding(.horizontal, 11)
@@ -287,7 +289,7 @@ struct MenuContentView: View {
                 Text("Start with")
                     .font(BridgeFont.caption)
                     .foregroundStyle(BridgeTheme.textTertiary)
-                AgentToggle(selection: $model.startingAgent)
+                AgentToggle(selection: $model.startingAgent, showsGrok: model.accounts.isInstalled(.grok))
             }
 
             if !model.projectPath.isEmpty {
@@ -360,6 +362,9 @@ struct MenuContentView: View {
                 Menu {
                     Button("Hand off to Claude") { model.forceHandoff(to: .claude) }
                     Button("Hand off to Codex") { model.forceHandoff(to: .codex) }
+                    if model.accounts.isInstalled(.grok) {
+                        Button("Hand off to Grok") { model.forceHandoff(to: .grok) }
+                    }
                 } label: {
                     HStack(spacing: 4) {
                         Text("Hand off")
@@ -413,10 +418,11 @@ struct MenuContentView: View {
                     AgentAvatar(name: "Claude", size: 18)
                     AgentAvatar(name: "Codex", size: 18)
                     AgentAvatar(name: "Gemini", size: 18)
+                    AgentAvatar(name: "Grok", size: 18)
                 }
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Team Chat").font(BridgeFont.bodyMedium).foregroundStyle(BridgeTheme.textPrimary)
-                    Text("Plan and build with Claude, Codex and Gemini").font(BridgeFont.caption).foregroundStyle(BridgeTheme.textSecondary)
+                    Text("Plan and build with Claude, Codex, Gemini and Grok").font(BridgeFont.caption).foregroundStyle(BridgeTheme.textSecondary)
                 }
                 Spacer()
                 Image(systemName: "arrow.up.forward")
@@ -539,13 +545,15 @@ struct MenuContentView: View {
     }
 }
 
-/// Compact two-way switch for the starting agent.
+/// Compact switch for the starting agent. Grok appears when it is installed
+/// or already chosen.
 struct AgentToggle: View {
     @Binding var selection: AgentName
+    var showsGrok = false
 
     var body: some View {
         HStack(spacing: 2) {
-            ForEach([AgentName.claude, .codex], id: \.self) { agent in
+            ForEach([AgentName.claude, .codex] + (showsGrok || selection == .grok ? [.grok] : []), id: \.self) { agent in
                 let selected = selection == agent
                 Button { withAnimation(.easeOut(duration: 0.15)) { selection = agent } } label: {
                     HStack(spacing: 5) {

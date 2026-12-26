@@ -23,7 +23,7 @@ public enum ToolCatalog {
             search_design_system search_plugins get_site list_sites list_site_versions read_database_overview read_database_table_rows
             get_environment_variables get_tac_status get_codex_security_scan_context get_codex_security_completed_scan
             list_codex_security_candidates list_codex_security_review_items list_api_endpoints list_archived_threads list_projects
-            list_mcp_resources list_mcp_resource_templates get_usage_limits inspect_ssh_profile read_thread_terminal artifact_manifest
+            list_mcp_resources list_mcp_resource_templates get_usage_limits inspect_ssh_profile read_thread_terminal artifact_manifest file_search codebase_search read_many_files search_file_content memory_search get_internal_docs todo_read cronlist background_process_status view_x_video
             """),
         ("implementation", """
             write edit multiedit notebookedit apply_patch edit_file write_file write_to_file replace_file_content multi_replace_file_content
@@ -31,7 +31,7 @@ public enum ToolCatalog {
             attach_artifact create_page edit_page write_page_reference generate_figma_design upload_assets create_site save_site_version
             update_environment_variables create_source_repository_write_credential save_codex_security_artifact
             record_candidate_attack_paths record_codex_security_candidate_validations record_codex_security_discovery_candidates
-            record_codex_security_scan_draft prepare_codex_security_review_items
+            record_codex_security_scan_draft prepare_codex_security_review_items search_replace delete_file replace image_gen video_gen move_file delete_directory
             """),
         ("execution", """
             bash bashoutput bash_placeholder exec exec_command write_stdin run run_command command_status js js_reset computer javascript_tool
@@ -40,22 +40,22 @@ public enum ToolCatalog {
             create_worktree attach_worktree archive_worktree find read_page scroll_to_top_placeholder screenshot_placeholder
             start_codex_security_prompt_only_scan start_codex_security_deep_scan complete_codex_security_scan executeur_command
             use_figma deploy_site_version save_version_and_deploy_private restore_worktree js_add_node_module_dir
-            open_in_codex navigate_to_codex_page move_thread_to_project
+            open_in_codex navigate_to_codex_page move_thread_to_project run_terminal_command run_shell_command shell local_shell unified_exec get_command_output kill_command killshell
             """),
         ("research", """
             websearch webfetch web__run search_web read_url_content view_content_chunk search_openai_docs fetch_openai_doc search_docs
-            get_doc get_page_text search_mcp_registry searchskills recommend_model get_openapi_spec download_assets download_workflow_artifact fetch_workflow_run_artifacts
+            get_doc get_page_text search_mcp_registry searchskills recommend_model get_openapi_spec download_assets download_workflow_artifact fetch_workflow_run_artifacts web_search x_search google_web_search web_fetch search_tool_bm25 searchplugins
             """),
-        ("delegation", "task agent spawn_agent spawn_task start_session workflow followup_task subagenthandback create_thread handoff_thread send_input resume_agent"),
+        ("delegation", "task agent spawn_agent spawn_task start_session workflow followup_task subagenthandback create_thread handoff_thread send_input resume_agent invoke_agent run_subagent spawn_subagent hand_off_to_session"),
         ("coordination", """
             skill update_plan taskcreate taskupdate taskstop enterplanmode exitplanmode schedulewakeup mark_chapter dismiss_task wrap_up
             create_goal update_goal goals__create_goal goals__get_goal goals__update_goal wait wait_agent wait_threads wait_for_jobs
             interrupt_agent send_message sendmessage send_message_to_thread manage_task schedule update_focus task_boundary update_steps
-            update_up_next update_running_summary attach_pull_request sleep guide declare_capabilities close_agent automation_update update_codex_security_scan_progress
+            update_up_next update_running_summary attach_pull_request sleep guide declare_capabilities close_agent automation_update update_codex_security_scan_progress todo_write write_todos exit_plan_mode enter_plan_mode croncreate crondelete enterworktree exitworktree
             """),
         ("interaction", """
-            askuserquestion request_user_input request_user_input_async message_user__request_user_input send_message_to_user_async
-            senduserfile show_widget show_pane reportfindings structuredoutput ask_permission request_permissions
+            mcp__claude-code-remote__delete_trigger mcp__claude-code-remote__send_later mcp__easel__chart askuserquestion request_user_input request_user_input_async message_user__request_user_input send_message_to_user_async
+            senduserfile show_widget show_pane reportfindings structuredoutput ask_permission request_permissions ask_user pushnotification
             """),
     ]
 
