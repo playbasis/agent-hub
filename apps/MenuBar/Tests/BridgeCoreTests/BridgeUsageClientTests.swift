@@ -11,7 +11,9 @@ final class BridgeUsageClientTests: XCTestCase {
         XCTAssertEqual(request.url?.host, configuration.server.host)
         XCTAssertEqual(request.url?.port, configuration.server.port)
         XCTAssertEqual(request.timeoutInterval, 60)
-        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer \(configuration.server.bearerToken)")
+        let header = try XCTUnwrap(request.value(forHTTPHeaderField: "Authorization"))
+        XCTAssertTrue(header.hasPrefix("Bridge-HMAC "))
+        XCTAssertFalse(header.contains(configuration.server.bearerToken), "the token is never sent")
         XCTAssertGreaterThan(request.timeoutInterval, 20, "Account and rate-limit metadata reads each have a provider-owned ten-second bound")
     }
 }

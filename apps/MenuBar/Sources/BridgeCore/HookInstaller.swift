@@ -51,7 +51,7 @@ public enum HookInstaller {
                     "type": "http",
                     "url": "\(base)/hooks/claude/\(name)",
                     "headers": [
-                        "Authorization": "Bearer \(configuration.server.bearerToken)",
+                        "Authorization": "Bearer \(RequestSigning.hookToken(configuration.server.bearerToken))",
                     ],
                     "timeout": 30,
                 ]],
@@ -98,7 +98,7 @@ public enum HookInstaller {
         )
     }
 
-    /// The settings file and its backups carry the bridge token, so the
+    /// The settings file and its backups carry a bridge token, so the
     /// project's own ignore list (never committed) names them.
     private static func excludeFromGit(project: URL) {
         let info = project.appendingPathComponent(".git/info", isDirectory: true)

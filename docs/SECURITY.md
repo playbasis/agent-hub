@@ -26,8 +26,16 @@
   checkout and can be committed. A commit review decision instead goes in
   the Hub's private ledger. The app does not write ship's-log entries.
 
-- Loopback binding plus bearer authentication; the server refuses to start if
+- Loopback binding plus token authentication; the server refuses to start if
   `server.host` names anything but `127.0.0.1`, `::1` or `localhost`
+- The app and CLI never send the token. Each request carries an HMAC of the
+  method, target, body and time, which works once and expires after a minute,
+  so a program that takes the port while the Hub is closed gets nothing it can
+  reuse. It can still read the request bodies sent to it.
+- Claude Code hooks can't sign, so they carry a separate token accepted only for
+  hook events. Run `bridge install-hooks` again to replace hooks installed
+  earlier, which carry the full token. The server still accepts the full token
+  as a bearer for scripts.
 - `0600` configuration and local hook settings
 - Argument-array subprocess execution; prompts use stdin
 - Strict event/decision validation and bounded payload sizes

@@ -261,6 +261,10 @@ final class ActivityDatabase {
         try read("SELECT payload FROM activity_sessions WHERE id >= 'antigravity:' AND id < 'antigravity;' ORDER BY updated DESC,id LIMIT 512")
     }
 
+    func codexSessionIDs() throws -> Set<String> {
+        Set(try ids("SELECT id FROM activity_sessions WHERE id >= 'codex:' AND id < 'codex;'"))
+    }
+
     // A single snapshot, never the 250-entry dashboard or its truncated turns.
     func recoveryRecords() throws -> (sessions: [ActivitySession], count: Int, date: Date) {
         try exec("BEGIN DEFERRED")

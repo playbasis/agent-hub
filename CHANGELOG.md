@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Faster refresh and a token that stays home
+
+- A Codex task that was read in full and saved, and has not changed since, is
+  no longer read again. On one large history, steady-state refreshes fell from
+  20-36 to 2-9 CPU seconds. The first passes after an install or update still
+  read everything.
+- The app and CLI sign each request instead of sending the bridge token, so
+  another program that takes the port while the Hub is closed gets nothing it
+  can reuse. Update the app and CLI together.
+- Claude Code hooks now carry a token accepted only for hook events. Run
+  `bridge install-hooks` again to replace hooks installed by earlier versions.
+
 ### Grok Build and reliability
 
 - Grok Build is a first-class provider: activity and tokens, team member,
