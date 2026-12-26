@@ -53,8 +53,8 @@ final class ReportScopePreparationTests: XCTestCase {
         let overview = ActivityOverview(generatedAt: now)
         model.request(overview: overview, key: key(0))
         await gate.waitUntilBlocked()
-        model.request(overview: overview, key: key(1))
-        model.request(overview: overview, key: key(2))
+        model.request(overview: snapshot(tokens: 1, at: now), key: key(1))
+        model.request(overview: snapshot(tokens: 2, at: now), key: key(2))
         XCTAssertNil(model.prepared)
         await gate.releaseFirst()
         await model.waitUntilIdle()
@@ -75,7 +75,7 @@ final class ReportScopePreparationTests: XCTestCase {
         model.deactivate()
         XCTAssertNil(model.prepared)
         XCTAssertFalse(model.isPreparing)
-        model.request(overview: overview, key: key(3))
+        model.request(overview: snapshot(tokens: 1, at: now), key: key(3))
         await gate.releaseFirst()
         await model.waitUntilIdle()
         XCTAssertEqual(model.prepared?.key.scope.snapshotRevision, 3)
@@ -222,6 +222,106 @@ extension ReportScopePreparationTests {
         XCTAssertEqual(starts.count, 2, "Going back doesn't rebuild")
         model.deactivate()
         XCTAssertNil(model.displayed(for: day))
+    }
+}
+
+extension ReportScopePreparationTests {
+    /// The same records, collected again `seconds` later.
+    private func later(_ overview: ActivityOverview, _ seconds: TimeInterval) -> ActivityOverview {
+        var next = overview
+        next.generatedAt = overview.generatedAt.addingTimeInterval(seconds)
+        for index in next.sessions.indices { next.sessions[index].observedAt = next.generatedAt }
+        next.sources = next.sources.map { var source = $0; source.checkedAt = next.generatedAt; source.lastSuccessAt = next.generatedAt; return source }
+        next.accountUsage?.observedAt = next.generatedAt
+        return next
+    }
+
+    private func richSnapshot() -> ActivityOverview {
+        var overview = snapshot(tokens: 10, at: now)
+        overview.sources = [ActivitySourceHealth(id: "codex-activity", status: "partial", checkedAt: now, lastSuccessAt: now, message: "Fixture")]
+        overview.accountUsage = ActivityAccountUsage(observedAt: now, lifetimeTokens: 5)
+        return overview
+    }
+
+    @MainActor func testTimeOnlyRefreshKeepsTheReportAndIsNotUpdating() async throws {
+        for period in [ReportPeriod.day, .week, .all] {
+            let gate = PreparationGate(blockingRevision: 99)
+            let model = ReportScopePreparation { overview, key in await gate.build(overview: overview, key: key) }
+            let first = richSnapshot()
+            model.request(overview: first, key: key(0, period: period))
+            await model.waitUntilIdle()
+            var published = 0
+            let subscription = model.$isPreparing.dropFirst().sink { if $0 { published += 1 } }
+            defer { subscription.cancel() }
+            for minute in 1...3 {
+                let next = key(UInt64(minute), at: now.addingTimeInterval(Double(minute) * 60), period: period)
+                model.request(overview: later(first, Double(minute) * 60), key: next)
+                XCTAssertFalse(model.isPreparing)
+                await model.waitUntilIdle()
+                XCTAssertTrue(model.isCurrent(next))
+                XCTAssertEqual(model.prepared?.key, key(0, period: period), "The figures keep their own build time")
+                XCTAssertTrue(try XCTUnwrap(model.prepared).key.canStandIn(for: next))
+            }
+            let starts = await gate.startedRevisions
+            XCTAssertEqual(starts, [0], "\(period)")
+            XCTAssertEqual(published, 0)
+        }
+    }
+
+    @MainActor func testChangedEvidenceFilterDayOrAgeRebuilds() async {
+        let first = richSnapshot()
+        var changedTurn = later(first, 60)
+        changedTurn.sessions[0].turns[0].usage.total = 11
+        var changedStep = later(first, 60)
+        changedStep.sessions[0].turns[0].modelSteps?[0].model = "another-model"
+        var changedSource = later(first, 60)
+        changedSource.sources[0].status = "unavailable"
+        var changedAccount = later(first, 60)
+        changedAccount.accountUsage?.lifetimeTokens = 6
+        let minute = key(1, at: now.addingTimeInterval(60))
+        var filtered = minute
+        filtered.scope.provider = "codex"
+        var grouped = minute
+        grouped.scope.projectGrouping = 1
+        var calendar = Calendar(identifier: .gregorian); calendar.timeZone = ActivityAnalytics.reportingTimeZone
+        let midnight = calendar.startOfDay(for: now)
+        let cases: [(String, ActivityOverview, PreparedReportScope.Key, PreparedReportScope.Key)] = [
+            ("turn", changedTurn, key(), minute), ("step", changedStep, key(), minute),
+            ("source", changedSource, key(), minute), ("account", changedAccount, key(), minute),
+            ("filter", later(first, 60), key(), filtered), ("grouping", later(first, 60), key(), grouped),
+            ("new day", later(first, 60), key(at: midnight.addingTimeInterval(-30)), key(1, at: midnight.addingTimeInterval(30))),
+            ("five minutes", later(first, 300), key(), key(1, at: now.addingTimeInterval(300))),
+        ]
+        for (name, overview, before, after) in cases {
+            let gate = PreparationGate(blockingRevision: 99)
+            let model = ReportScopePreparation { overview, key in await gate.build(overview: overview, key: key) }
+            model.request(overview: first, key: before)
+            await model.waitUntilIdle()
+            model.request(overview: overview, key: after)
+            await model.waitUntilIdle()
+            let starts = await gate.startedRevisions
+            XCTAssertEqual(starts.count, 2, name)
+            XCTAssertEqual(model.prepared?.key, after, name)
+            XCTAssertFalse(model.isPreparing, name)
+        }
+    }
+
+    @MainActor func testAtMostTwoViewsAreKeptAndOneWhileNobodyLooks() async {
+        let model = ReportScopePreparation()
+        let cache = ReportScopeCache()
+        var builds = 0
+        for period in [ReportPeriod.day, .week, .month, .all] {
+            model.request(overview: richSnapshot(), key: key(period: period))
+            await model.waitUntilIdle()
+            if let prepared = model.prepared { _ = cache.scope(for: prepared.key.scope) { prepared.scope } }
+            XCTAssertLessThanOrEqual(model.recent.count, 2)
+        }
+        model.releaseOtherViews()
+        cache.releaseOtherScopes()
+        XCTAssertEqual(model.recent.map(\.key), [key(period: .all)])
+        XCTAssertEqual(model.prepared?.key, key(period: .all))
+        _ = cache.scope(for: key(period: .month).scope) { builds += 1; return ReportScope.build(overview: richSnapshot(), key: key(period: .month).scope) }
+        XCTAssertEqual(builds, 1)
     }
 }
 
