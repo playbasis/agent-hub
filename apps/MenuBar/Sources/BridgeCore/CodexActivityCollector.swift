@@ -14,11 +14,24 @@ public struct CodexActivityCollector {
     private let pagination: CodexDiscoveryPagination
     typealias Request = (String, [String: Any]?) async throws -> [String: Any]
 
+    private var ledger: CodexReadLedger? = nil
+    /// Session IDs the database holds. The loaded list is only the newest few
+    /// hundred, so it can't say whether an older task was saved.
+    private var saved: Set<String> = []
+
     public init(configuration: AgentConfiguration) {
         self.configuration = configuration
         pagination = CodexDiscoveryPagination.shared(for: configuration.codexCommand)
     }
-    init(configuration: AgentConfiguration, pagination: CodexDiscoveryPagination) {
+    init(configuration: AgentConfiguration, ledger: CodexReadLedger, saved: Set<String>) {
+        self.init(configuration: configuration)
+        self.ledger = ledger
+        self.saved = saved
+    }
+
+    init(configuration: AgentConfiguration, pagination: CodexDiscoveryPagination, ledger: CodexReadLedger? = nil, saved: Set<String> = []) {
+        self.ledger = ledger
+        self.saved = saved
         self.configuration = configuration
         self.pagination = pagination
     }
@@ -367,6 +380,8 @@ public struct CodexActivityCollector {
         var failures = 0
         var turnsEndpointUnavailable = false
         var hydrated = Set<String>()
+        var fingerprints: [String: String] = [:]
+        var unchangedPaths: [String: String] = [:]
         // Open goals retain priority. Deferred discoveries and rotating known
         // tasks are hydrated before repeating unrelated fresh history, so a
         // stable recent page cannot permanently starve older model evidence.
@@ -392,6 +407,26 @@ public struct CodexActivityCollector {
                     failures += 1
                     messages.append("A side chat changed ownership during refresh; its saved observations were retained.")
                     continue
+                }
+                if ledger != nil, !goalReads.contains(id), !failedGoalReads.contains(id), !goalEndpointUnavailable {
+                    do {
+                        goals[id] = try Self.readGoalResult(try await fetch("thread/goal/get", ["threadId": id]), nativeID: id)
+                        goalReads.insert(id)
+                    } catch {
+                        failedGoalReads.insert(id)
+                        if Self.endpointUnavailable(error) { goalEndpointUnavailable = true }
+                    }
+                }
+                // A saved task whose file, description and goal have not moved
+                // has nothing new to read. Open goals are always read.
+                if let ledger, goalReads.contains(id), goals[id]?.isOpen != true,
+                   let fingerprint = CodexReadLedger.fingerprint(thread: thread, goal: goals[id]) {
+                    if saved.contains("codex:\(id)"), ledger.isUnchanged(id, fingerprint: fingerprint) {
+                        hydrated.insert(id)
+                        if let path = CodexActivityParser.string(thread["path"]) { unchangedPaths["codex:\(id)"] = path }
+                        continue
+                    }
+                    fingerprints[id] = fingerprint
                 }
                 var rawTurns: [[String: Any]] = []
                 var nextCursor: String?
@@ -451,6 +486,12 @@ public struct CodexActivityCollector {
                     } else if session.codexBackend == nil {
                         session.codexBackend = listed ?? known.first { $0.nativeID == id }?.codexBackend
                     }
+                    // An incomplete listing or goal read is tried again.
+                    // So is work that is still going on.
+                    if activeStates.contains(session.runtimeState) || warnings.contains(where: { $0.hasPrefix("Turn history") || $0.hasPrefix("Goal state") }) {
+                        fingerprints[id] = nil
+                        ledger?.forget(id)
+                    }
                     sessions.append(session)
                     hydrated.insert(id)
                 }
@@ -481,7 +522,7 @@ public struct CodexActivityCollector {
             let bytes = Self.transcriptWindow(path: transcriptPaths[sessions[index].nativeID],
                                               preferred: (isGoal ? 8 : (sessions[index].isChild ? 2 : 1)) * 1_024 * 1_024)
             let telemetry = CodexActivityTranscript.read(path: transcriptPaths[sessions[index].nativeID],
-                deadline: min(deadline, Date().addingTimeInterval(isGoal ? 1.5 : 0.3)), maximumBytes: UInt64(bytes))
+                deadline: min(deadline, Date().addingTimeInterval(isGoal || fingerprints[sessions[index].nativeID] != nil ? 1.5 : 0.3)), maximumBytes: UInt64(bytes))
             sessions[index] = CodexActivityParser.enrich(sessions[index], telemetry: telemetry)
             // Step identity must come from the file's own context, not its
             // moving tail or the thread's currently configured model. The
@@ -506,6 +547,11 @@ public struct CodexActivityCollector {
                 sessions[index].historyComplete = false
             }
             if !steps.finished || steps.hitLimit { pendingStepHistories += 1 }
+            // Remember only a read that another pass could not improve on.
+            if let fingerprint = fingerprints[nativeID], !telemetry.interrupted,
+               !steps.hitDeadline, !steps.hitBudget, steps.finished || steps.hitLimit {
+                ledger?.read(nativeID, fingerprint: fingerprint)
+            }
             if (steps.hitDeadline || steps.hitBudget), steps.bytesRead > 0, !steps.hitLimit, nextBackfills.count < 3 {
                 nextBackfills.append(nativeID)
             }
@@ -517,15 +563,16 @@ public struct CodexActivityCollector {
         if failures > 0 { messages.append("\(failures) saved tasks could not be refreshed.") }
         if !failedGoalReads.isEmpty { messages.append("Some native goal states could not be read.") }
         messages.insert("Saved native tasks; live activity in other Codex hosts is not directly observed. Submission counts and tool metadata cover only observed records; human origin is unknown. Tool categories are inferred.", at: 0)
-        let succeeded = listingSucceeded || !sessions.isEmpty
+        let succeeded = listingSucceeded || !sessions.isEmpty || !unchangedPaths.isEmpty
         return ActivityCollection(sessions: sessions, health: ActivitySourceHealth(
             id: "codex-activity", status: succeeded ? "partial" : "unavailable", checkedAt: now,
             lastSuccessAt: succeeded ? now : nil, message: Array(Set(messages)).sorted().joined(separator: " ")
-        ), accountUsage: accountUsage, sourceFiles: Dictionary(sessions.compactMap { session in
+        ), accountUsage: accountUsage, sourceFiles: Dictionary((Array(unchangedPaths) + sessions.compactMap { session in
+            transcriptPaths[session.nativeID].map { (key: session.id, value: $0) }
             // Observers follow only the logical live path, not a compressed
             // byte stream. Codex may restore it when a thread resumes.
-            transcriptPaths[session.nativeID].map { (session.id, $0.hasSuffix(".jsonl.zst") ? String($0.dropLast(4)) : $0) }
-        }, uniquingKeysWith: { first, _ in first }))
+        }).map { ($0.key, $0.value.hasSuffix(".jsonl.zst") ? String($0.value.dropLast(4)) : $0.value) },
+        uniquingKeysWith: { first, _ in first }))
     }
 
     /// A short run can sit behind several megabytes of instructions, so a tail
@@ -918,6 +965,8 @@ struct CodexActivityTranscript {
     }
     var turns: [String: Turn] = [:]
     var warnings: [String] = []
+    /// A time budget or I/O failure, unlike a property of the file, can end differently next time.
+    var interrupted = false
     /// A budget stop, malformed relevant record, oversized line, or I/O error
     /// makes completeness unprovable, even if some closed turns were seen.
     var scanTruncated = false
@@ -944,7 +993,7 @@ struct CodexActivityTranscript {
     static func read(path: String?, deadline: Date = Date().addingTimeInterval(10), maximumBytes: UInt64 = 8 * 1_024 * 1_024) -> CodexActivityTranscript {
         var result = CodexActivityTranscript()
         guard let file = try? CodexRollout(path, deadline: deadline) else {
-            result.scanTruncated = true
+            result.scanTruncated = true; result.interrupted = true
             result.warnings.append("Per-turn model and usage transcript is unavailable."); return result
         }
         let key = TranscriptCache.Key(path: file.path, size: file.size,
@@ -996,9 +1045,10 @@ struct CodexActivityTranscript {
             result.warnings.append("Native transcript could not be completely read.")
         }
         if file.compressed && (hitDeadline || failed || !file.isCurrent()) {
-            return CodexActivityTranscript(warnings: ["Compressed history could not be fully checked; saved evidence is retained."], scanTruncated: true)
+            return CodexActivityTranscript(warnings: ["Compressed history could not be fully checked; saved evidence is retained."], interrupted: true, scanTruncated: true)
         }
-        if !hitDeadline, !failed, file.isCurrent() { cache.store(result, for: key) }
+        result.interrupted = hitDeadline || failed || !file.isCurrent()
+        if !result.interrupted { cache.store(result, for: key) }
         return result
     }
 

@@ -60,6 +60,7 @@ public final class BridgeRuntime: @unchecked Sendable {
 }
 
 public struct BridgeRouter: Sendable {
+    private let signatures = RequestSigning.Verifier()
     private let configuration: BridgeConfiguration
     private let orchestrator: Orchestrator
     private let teamRooms: TeamRoomService?
@@ -274,11 +275,14 @@ public struct BridgeRouter: Sendable {
     }
 
     private func authorized(_ request: HTTPRequest) -> Bool {
-        guard let value = request.headers["authorization"],
-              value.hasPrefix("Bearer ")
-        else { return false }
+        guard let value = request.headers["authorization"] else { return false }
+        let token = configuration.server.bearerToken
+        if signatures.accepts(value, token: token, request: request) { return true }
+        guard value.hasPrefix("Bearer ") else { return false }
         let supplied = String(value.dropFirst("Bearer ".count))
-        return constantTimeEqual(supplied, configuration.server.bearerToken)
+        if request.path.hasPrefix("/hooks/claude/"), constantTimeEqual(supplied, RequestSigning.hookToken(token)) { return true }
+        // Scripts and hooks installed by earlier versions still send it.
+        return constantTimeEqual(supplied, token)
     }
 
     private func validate(_ event: BridgeEvent) throws {
@@ -350,16 +354,4 @@ public struct BridgeRouter: Sendable {
         min(max(Int(raw ?? "50") ?? 50, 1), 500)
     }
 
-    private func constantTimeEqual(_ left: String, _ right: String) -> Bool {
-        let a = Array(left.utf8)
-        let b = Array(right.utf8)
-        var difference = UInt(a.count ^ b.count)
-        let count = max(a.count, b.count)
-        for index in 0 ..< count {
-            let x = index < a.count ? a[index] : 0
-            let y = index < b.count ? b[index] : 0
-            difference |= UInt(x ^ y)
-        }
-        return difference == 0
-    }
 }

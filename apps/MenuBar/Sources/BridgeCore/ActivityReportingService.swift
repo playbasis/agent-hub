@@ -7,6 +7,9 @@ public actor ActivityReportingService {
     private let claudeCollector: ClaudeActivityCollector
     private let antigravityCollector = AntigravityActivityCollector()
     private let grokCollector = GrokActivityCollector()
+    private let codexLedger: CodexReadLedger
+    /// Off only to check that skipping changes nothing that is saved.
+    private let skippingUnchanged: Bool
     private var didSeedAntigravity = false
     private var database: ActivityDatabase?
     private var refreshTask: Task<ActivityOverview, Error>?
@@ -44,12 +47,16 @@ public actor ActivityReportingService {
         }
     }
 
-    public init(databaseURL: URL = BridgePaths.applicationSupport.appendingPathComponent("activity.sqlite")) {
+    public init(databaseURL: URL = BridgePaths.applicationSupport.appendingPathComponent("activity.sqlite"), skippingUnchanged: Bool = true) {
         self.databaseURL = databaseURL
         let ledger = databaseURL.deletingLastPathComponent().appendingPathComponent("claude-read-ledger.json")
         // A ledger without its database would skip history that is no longer saved anywhere.
         if !FileManager.default.fileExists(atPath: databaseURL.path) { try? FileManager.default.removeItem(at: ledger) }
         self.claudeCollector = ClaudeActivityCollector(ledger: ledger)
+        let codex = databaseURL.deletingLastPathComponent().appendingPathComponent("codex-read-ledger.json")
+        if !FileManager.default.fileExists(atPath: databaseURL.path) { try? FileManager.default.removeItem(at: codex) }
+        self.codexLedger = CodexReadLedger(url: codex)
+        self.skippingUnchanged = skippingUnchanged
         self.historicalModelIndex = HistoricalModelIndex(database: databaseURL)
     }
     private func storage() throws -> ActivityDatabase {
@@ -121,7 +128,8 @@ public actor ActivityReportingService {
         var known = before.sessions
         if let pinned = before.pinnedSessionID, let i = known.firstIndex(where: { $0.id == pinned }) { known.insert(known.remove(at: i), at: 0) }
         let knownSessions = known
-        async let codex = CodexActivityCollector(configuration: configuration).collect(now: now, knownSessions: knownSessions)
+        let savedCodex = (try? storage().codexSessionIDs()) ?? []
+        async let codex = CodexActivityCollector(configuration: configuration, ledger: codexLedger, saved: skippingUnchanged ? savedCodex : []).collect(now: now, knownSessions: knownSessions)
         async let claude = claudeCollector.collect(now: now)
         async let antigravity = antigravityCollector.collect(now: now)
         async let grok = grokCollector.collect(now: now)
@@ -133,6 +141,7 @@ public actor ActivityReportingService {
         let completedAt = Date()
         try database.merge(collections, now: completedAt)
         await claudeCollector.didCommit()
+        codexLedger.commit()
         if let observed = collections.first(where: { $0.health.id == "antigravity" }) {
             await antigravityCollector.didCommit(observed.sessions)
         }

@@ -186,10 +186,8 @@ public struct BridgeAPIClient: Sendable {
         body: Data?,
         timeout: TimeInterval? = nil
     ) async throws -> Response {
-        var request = try makeRequest(path: path)
+        var request = try makeRequest(path: path, method: method, body: body)
         if let timeout { request.timeoutInterval = timeout }
-        request.httpMethod = method
-        request.httpBody = body
         if body != nil {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
@@ -206,6 +204,8 @@ public struct BridgeAPIClient: Sendable {
 
     func makeRequest(
         path: String,
+        method: String = "GET",
+        body: Data? = nil,
         authenticated: Bool = true
     ) throws -> URLRequest {
         guard let url = URL(
@@ -218,9 +218,15 @@ public struct BridgeAPIClient: Sendable {
         // coordinator decision. Keep local transport headroom above the
         // provider's own 30-second timeout.
         request.timeoutInterval = 60
+        request.httpMethod = method
+        request.httpBody = body
         if authenticated {
+            // Signed exactly as the request line will carry it. The token stays here.
+            let parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            let target = (parts?.percentEncodedPath ?? url.path) + (parts?.percentEncodedQuery.map { "?" + $0 } ?? "")
             request.setValue(
-                "Bearer \(configuration.server.bearerToken)",
+                RequestSigning.authorization(token: configuration.server.bearerToken, method: method,
+                                             target: target, body: body ?? Data()),
                 forHTTPHeaderField: "Authorization"
             )
         }

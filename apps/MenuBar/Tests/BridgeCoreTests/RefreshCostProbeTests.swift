@@ -27,4 +27,20 @@ final class RefreshCostProbeTests: XCTestCase {
             print("REFRESH \(index): wall \(String(format: "%.1f", Date().timeIntervalSince(started)))s cpu \(String(format: "%.1f", cpu() - before))s peak \(usage.ru_maxrss / 1_048_576) MB sessions \(overview.sessions.count) codex \(overview.sessions.filter { $0.provider == .codex }.count) turns \(overview.sessions.reduce(0) { $0 + $1.turns.count })")
         }
     }
+
+    /// Opt-in: skipping unchanged tasks must save what reading them all saves.
+    /// `BRIDGE_REFRESH_COMPARE=12` builds both databases in BRIDGE_COMPARE_DIR.
+    func testSkippingSavesTheSameHistory() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let count = environment["BRIDGE_REFRESH_COMPARE"].flatMap(Int.init), let path = environment["BRIDGE_COMPARE_DIR"] else {
+            throw XCTSkip("Set BRIDGE_REFRESH_COMPARE and BRIDGE_COMPARE_DIR.")
+        }
+        // One per process: discovery keeps its place in the app-server listing.
+        for (name, skipping) in [("skip", true), ("full", false)] where name == (environment["BRIDGE_COMPARE_ONLY"] ?? "skip") {
+            let folder = URL(fileURLWithPath: path).appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let service = ActivityReportingService(databaseURL: folder.appendingPathComponent("activity.sqlite"), skippingUnchanged: skipping)
+            for _ in 1...count { _ = try await service.refresh(configuration: AgentConfiguration(), force: true) }
+        }
+    }
 }
