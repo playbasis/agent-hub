@@ -44,6 +44,9 @@ public final class ProjectStore: @unchecked Sendable {
         runtimeFile = context.appendingPathComponent("runtime.json")
         traceFile = context.appendingPathComponent("trace.jsonl")
         traceSummaryFile = context.appendingPathComponent("trace-summary.json")
+        guard (try? FileManager.default.destinationOfSymbolicLink(atPath: context.path)) == nil else {
+            throw BridgeError.configuration("This project's CONTEXT folder is a link; Agent Hub won't write through it.")
+        }
         try FileManager.default.createDirectory(at: context, withIntermediateDirectories: true)
         knownEventIDs = loadEventIDs()
     }
@@ -453,14 +456,12 @@ public final class ProjectStore: @unchecked Sendable {
     }
 
     private func appendData(_ data: Data, to url: URL) throws {
-        if !FileManager.default.fileExists(atPath: url.path) {
-            FileManager.default.createFile(atPath: url.path, contents: nil)
-            try FileManager.default.setAttributes(
-                [.posixPermissions: 0o600],
-                ofItemAtPath: url.path
-            )
+        // A cloned project can ship these names as links to files outside it.
+        let descriptor = open(url.path, O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard descriptor >= 0 else {
+            throw BridgeError.configuration("\(url.lastPathComponent) is a link or can't be written, so nothing was added to it.")
         }
-        let handle = try FileHandle(forWritingTo: url)
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
         defer { try? handle.close() }
         try handle.seekToEnd()
         try handle.write(contentsOf: data)

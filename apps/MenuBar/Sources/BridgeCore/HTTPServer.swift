@@ -88,8 +88,16 @@ public final class LocalHTTPServer: @unchecked Sendable {
     private var listener: NWListener?
     private var connections: [ObjectIdentifier: NWConnection] = [:]
 
-    public init(configuration: ServerConfiguration, handler: @escaping HTTPHandler) {
+    /// Any local program can connect before it shows a token, so a connection
+    /// gets a short time to send its request and only so many may be open.
+    private let readDeadline: TimeInterval
+    private let maximumConnections: Int
+
+    public init(configuration: ServerConfiguration, readDeadline: TimeInterval = 10, maximumConnections: Int = 64,
+                handler: @escaping HTTPHandler) {
         self.configuration = configuration
+        self.readDeadline = readDeadline
+        self.maximumConnections = maximumConnections
         self.handler = handler
     }
 
@@ -165,7 +173,7 @@ public final class LocalHTTPServer: @unchecked Sendable {
 
     private func accept(_ connection: NWConnection) {
         stateLock.lock()
-        guard listener != nil else {
+        guard listener != nil, connections.count < maximumConnections else {
             stateLock.unlock()
             connection.cancel()
             return
@@ -182,10 +190,17 @@ public final class LocalHTTPServer: @unchecked Sendable {
             }
         }
         connection.start(queue: queue)
-        receive(connection, buffer: Data())
+        // Only the request is timed. A handler may take minutes to answer.
+        let expiry = DispatchWorkItem { [weak self, weak connection] in
+            guard let connection else { return }
+            connection.cancel()
+            self?.removeConnection(connection)
+        }
+        queue.asyncAfter(deadline: .now() + readDeadline, execute: expiry)
+        receive(connection, buffer: Data(), expiry: expiry)
     }
 
-    private func receive(_ connection: NWConnection, buffer: Data) {
+    private func receive(_ connection: NWConnection, buffer: Data, expiry: DispatchWorkItem) {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1_024) {
             [weak self] data, _, isComplete, error in
             guard let self else {
@@ -199,6 +214,7 @@ public final class LocalHTTPServer: @unchecked Sendable {
                     accumulated,
                     maximumBodyBytes: configuration.maxEventBytes
                 ) {
+                    expiry.cancel()
                     Task {
                         let response = await self.handler(request)
                         self.send(response, on: connection)
@@ -217,7 +233,7 @@ public final class LocalHTTPServer: @unchecked Sendable {
             } else if isComplete {
                 send(.error(status: 400, message: "Incomplete HTTP request"), on: connection)
             } else {
-                receive(connection, buffer: accumulated)
+                receive(connection, buffer: accumulated, expiry: expiry)
             }
         }
     }

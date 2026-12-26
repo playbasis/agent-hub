@@ -81,16 +81,12 @@ public enum EventNormalizer {
 
     public static func containsRateLimit(_ value: String) -> Bool {
         let text = value.lowercased()
-        return [
-            "rate limit",
-            "rate_limit",
-            "usage limit",
-            "quota exceeded",
-            "too many requests",
-            "limit reached",
-            "resets at",
-            "try again in",
-        ].contains { text.contains($0) }
+        if ["rate limit", "rate_limit", "usage limit", "quota exceeded", "exceeded your current quota", "insufficient_quota",
+            "resource_exhausted", "too many requests", "try again in", "out of credits", "allowance used up",
+            "included requests", "last status: 429"].contains(where: text.contains) { return true }
+        // "Recursion limit reached" is not a plan limit; "your weekly limit resets" is.
+        return text.range(of: #"\b(?:usage|rate|weekly|daily|monthly|hour|request|quota|plan|session|message)[- ]limit (?:reached|exceeded)|\breached your (?:\w+ )?limit|\blimit\b[^\n]{0,20}\bresets\b|\blimit will reset"#,
+                          options: .regularExpression) != nil
     }
 }
 

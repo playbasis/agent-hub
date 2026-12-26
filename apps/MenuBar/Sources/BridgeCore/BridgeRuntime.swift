@@ -77,7 +77,8 @@ public struct BridgeRouter: Sendable {
             if request.method == "GET", request.path == "/health" {
                 return .json(["status": "ok", "version": "0.1.0"])
             }
-            guard authorized(request) else { throw BridgeError.unauthorized }
+            // A web page can point its own name at this Mac; only loopback names are served.
+            guard loopbackHost(request.headers["host"]), authorized(request) else { throw BridgeError.unauthorized }
 
             switch (request.method, request.path) {
             case ("GET", "/activity"):
@@ -263,6 +264,13 @@ public struct BridgeRouter: Sendable {
         } catch {
             return .error(status: 400, message: error.localizedDescription)
         }
+    }
+
+    private func loopbackHost(_ value: String?) -> Bool {
+        guard var host = value?.lowercased() else { return true }
+        if host.hasPrefix("["), let end = host.firstIndex(of: "]") { host = String(host[host.index(after: host.startIndex) ..< end]) }
+        else if host.filter({ $0 == ":" }).count == 1 { host = String(host.prefix { $0 != ":" }) }
+        return ["127.0.0.1", "::1", "localhost"].contains(host)
     }
 
     private func authorized(_ request: HTTPRequest) -> Bool {

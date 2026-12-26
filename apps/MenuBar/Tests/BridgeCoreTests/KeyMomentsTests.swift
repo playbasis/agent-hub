@@ -19,7 +19,7 @@ final class KeyMomentsTests: XCTestCase {
         let moments = KeyMoments.moments(lanes: [lane([call("a", ago: 300, .failed), call("b", ago: 250, .failed), call("c", ago: 200, .failed), call("d", ago: 100)])], now: now)
         XCTAssertEqual(moments.map(\.kind), [.passedAfterFailures, .failures])
         XCTAssertEqual(moments.last?.headline, "3 tests calls failed in a row")
-        XCTAssertEqual(moments.first?.headline, "Tests passed after 3 failures")
+        XCTAssertEqual(moments.first?.headline, "Tests call succeeded after 3 failures")
         XCTAssertEqual(moments.first?.detail, "Order only; not proof of a fix")
     }
 

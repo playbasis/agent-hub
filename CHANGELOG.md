@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+### Grok Build and reliability
+
+- Grok Build is a first-class provider: activity and tokens, team member,
+  sign-in, models and published API prices. It is optional.
+- Claude requests copied into a resumed or forked session are counted once, so
+  Claude token totals can be lower than before.
+- Timed-out, cut-off and refused runs no longer read as successful, and a child
+  process that outlives its parent can no longer hang a turn.
+- Fewer wrong or blank labels for commands, check results, rate limits and tools.
+- Security: hook backups are private and excluded from git, the Hub does not
+  write through links that leave a project, and requests naming a non-local
+  host are refused.
+- Performance: the Codex reader caches now hold a whole refresh. On one large
+  history, ten passes used about a third less CPU. Very large histories still
+  cost more once they outgrow the cache.
+- Stop and Pause are no longer ignored while plan limits are read, Claude and
+  Grok sign-in end after 15 minutes, and the local server limits slow and
+  numerous connections.
+
 ### Added
 
 - `make audit-labels` lists any tool, model, token field or Claude record type

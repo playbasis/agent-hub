@@ -48,7 +48,7 @@ final class PriceCatalogTests: XCTestCase {
 
     func testShippedCatalogParsesAndCoversThePublishedModels() throws {
         let catalog = try catalog()
-        for model in ["claude-opus-5", "claude-fable-5", "claude-sonnet-5"] {
+        for model in ["claude-opus-5", "claude-fable-5", "claude-sonnet-5", MetaConfiguration.grokModel] {
             XCTAssertNotNil(catalog.price(for: model), "missing price for \(model)")
         }
     }

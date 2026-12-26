@@ -14,6 +14,16 @@ public enum AgentName: String, Codable, CaseIterable, Sendable {
     case antigravity
     case none
 
+    /// An agent a person or tool named. No name means Claude; a name that
+    /// can't run a turn is refused rather than swapped for another agent.
+    public static func requested(_ value: String?) throws -> AgentName {
+        guard let value else { return .claude }
+        guard let agent = AgentName(rawValue: value.lowercased()), agent.canExecuteBridgeTurns else {
+            throw BridgeError.invalidRequest("Agent must be claude, codex or grok, not “\(value.prefix(40))”.")
+        }
+        return agent
+    }
+
     public var canExecuteBridgeTurns: Bool {
         self == .claude || self == .codex || self == .grok
     }

@@ -45,8 +45,10 @@ public struct RoomReply: Sendable {
     public var text: String
     public var model: String?
     public var requestedModel: String?
-    public init(text: String, model: String?, requestedModel: String? = nil) {
-        self.text = text; self.model = model; self.requestedModel = requestedModel
+    /// The agent answered but part of the work was refused.
+    public var incomplete: Bool
+    public init(text: String, model: String?, requestedModel: String? = nil, incomplete: Bool = false) {
+        self.text = text; self.model = model; self.requestedModel = requestedModel; self.incomplete = incomplete
     }
 }
 
@@ -66,6 +68,7 @@ public extension RoomProvider {
 public actor TeamRoomService {
     private var rooms: [UUID: TeamRoom] = [:]
     private var tasks: [UUID: Task<Void, Never>] = [:]
+    private var consultations: [UUID: [UUID: Task<RoomReply, Error>]] = [:]
     private let directory: URL
     private let provider: any RoomProvider
     private var loaded = false
@@ -126,6 +129,7 @@ public actor TeamRoomService {
     public func stop(_ command: RoomCommand) throws -> TeamRoom {
         var room = try get(command)
         tasks[room.id]?.cancel()
+        consultations[room.id]?.values.forEach { $0.cancel() }
         room.round = nil
         for index in room.messages.indices where room.messages[index].state == "thinking" {
             room.messages[index].state = "interrupted"
@@ -178,7 +182,7 @@ public actor TeamRoomService {
               let work = room.work?.first(where: { $0.id == note.workID }), work.state == "running", work.round == note.roundID else {
             throw BridgeError.configuration("This worker is not active in this room round.")
         }
-        guard ["team", "Lead", "Gemini", "Claude", "Codex"].contains(note.to),
+        guard (["team", "Lead"] + (room.settings ?? provider.defaultSettings).members).contains(note.to),
               ["update", "ownership", "question", "blocker", "handoff", "subagent"].contains(note.kind),
               !note.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, note.text.count <= 4_000 else {
             throw BridgeError.configuration("Invalid team message type, recipient or text (maximum 4,000 characters).")
@@ -196,10 +200,17 @@ public actor TeamRoomService {
     }
 
     public func ask(_ note: RoomTeamNote) async throws -> RoomMessage {
-        guard ["Lead", "Gemini", "Claude", "Codex"].contains(note.to), note.kind == "question" else { throw BridgeError.configuration("Address a question to Lead, Gemini, Claude or Codex.") }
+        let members = (try get(RoomCommand(roomID: note.roomID)).settings ?? provider.defaultSettings).members
+        guard (["Lead"] + members).contains(note.to), note.kind == "question" else {
+            throw BridgeError.configuration("Address a question to Lead, \(members.dropLast().joined(separator: ", ")) or \(members.last ?? "a teammate").")
+        }
         _ = try post(note)
         var room = rooms[note.roomID]!
-        if let existing = room.messages.first(where: { $0.replyTo == note.requestID }) { return existing }
+        if let existing = room.messages.first(where: { $0.replyTo == note.requestID }) {
+            // The placeholder is not an answer.
+            guard existing.state != "thinking" else { throw BridgeError.configuration("That question is still being answered. Ask again shortly with the same request.") }
+            return existing
+        }
         let config = room.settings ?? provider.defaultSettings
         let roundWorkIDs = Set((room.work ?? []).filter { $0.round == note.roundID }.map(\.id))
         let adviceCount = room.messages.filter { $0.kind == "advice" && $0.workID.map(roundWorkIDs.contains) == true }.count
@@ -212,7 +223,11 @@ public actor TeamRoomService {
         var history = room.messages.filter { $0.state != "thinking" }
         history.append(RoomMessage(author: "Team request", text: "Answer this teammate's question directly, using the shared user goal and contract. This is a separate consultation, not a claim that a running peer was interrupted. Supply missing context or identify exact evidence needed; do not edit.\nProject: \(room.projectPath ?? "none")\nContract: \(room.plan?.contract ?? "")\nQuestion: \(note.text)"))
         do {
-            let reply = try await provider.configured(config).reply(as: note.to, messages: history, workspace: room.projectPath.map { URL(fileURLWithPath: $0) } ?? directory)
+            let speaker = provider.configured(config), workspace = room.projectPath.map { URL(fileURLWithPath: $0) } ?? directory, asked = history
+            let consultation = Task { try await speaker.reply(as: note.to, messages: asked, workspace: workspace) }
+            consultations[note.roomID, default: [:]][answer.id] = consultation
+            defer { consultations[note.roomID]?[answer.id] = nil }
+            let reply = try await withTaskCancellationHandler { try await consultation.value } onCancel: { consultation.cancel() }
             answer.text = reply.text; answer.model = reply.model; answer.requestedModel = reply.requestedModel; answer.state = "complete"
         } catch { answer.text = error.localizedDescription; answer.state = "failed" }
         guard var current = rooms[note.roomID], let index = current.messages.firstIndex(where: { $0.id == answer.id }) else { throw BridgeError.configuration("Room advice record is unavailable.") }
@@ -286,7 +301,7 @@ public actor TeamRoomService {
             initial.messages.append(planning)
             try save(initial)
             let plan = try await team.plan(messages: initial.messages.filter { $0.state != "thinking" }, project: initial.projectPath, discussionOnly: discussionOnly)
-            try plan.validate(project: initial.projectPath, discussionOnly: discussionOnly)
+            try plan.validate(project: initial.projectPath, discussionOnly: discussionOnly, workers: (initial.settings ?? provider.defaultSettings).workers)
             guard var room = rooms[id], room.round == round, !Task.isCancelled else { return }
             planning.text = plan.message; planning.state = "complete"; planning.requestedModel = (room.settings ?? provider.defaultSettings).selectedLeadModel
             if let index = room.messages.firstIndex(where: { $0.id == planning.id }) { room.messages[index] = planning }
@@ -334,6 +349,8 @@ public actor TeamRoomService {
                     let context = room.messages.filter { $0.state == "complete" }
                     async let claude: Void = turn("Claude", id: id, round: round, context: context)
                     async let codex: Void = turn("Codex", id: id, round: round, context: context)
+                    // A leading Grok speaks once, in the closing turn below.
+                    if room.settings?.includesGrok == true, leader != "Grok" { await turn("Grok", id: id, round: round, context: context) }
                     _ = await (claude, codex)
                     await turn(leader, id: id, round: round, lead: true)
                 }
@@ -371,17 +388,21 @@ public actor TeamRoomService {
         } catch { failure = error.localizedDescription }
         guard var latest = rooms[id], latest.round == record.round, !Task.isCancelled,
               let i = latest.work?.firstIndex(where: { $0.id == record.id }) else { return }
-        latest.work?[i].state = failure == nil ? "complete" : "failed"
+        let failed = failure != nil || result?.incomplete == true
+        latest.work?[i].state = failed ? "failed" : "complete"
         latest.work?[i].result = result?.text ?? failure
         latest.work?[i].model = result?.model
-        latest.messages.append(RoomMessage(author: record.task.owner, text: "\(record.task.title)\n\n\(result?.text ?? failure ?? "No result")", model: result?.model, state: failure == nil ? "complete" : "failed"))
+        latest.messages.append(RoomMessage(author: record.task.owner, text: "\(record.task.title)\n\n\(result?.text ?? failure ?? "No result")", model: result?.model, state: failed ? "failed" : "complete"))
         do { try save(latest) } catch { recordStorageFailure(error) }
     }
 
     private func activity(_ event: RoomActivity, roomID: UUID, workID: UUID, round: UUID) {
         guard var room = rooms[roomID], room.round == round,
               let i = room.work?.firstIndex(where: { $0.id == workID }), room.work?[i].state == "running" else { return }
-        if event.kind == "session" { room.work?[i].sessionID = event.nativeID }
+        if event.kind == "session" {
+            if let known = room.work?[i].sessionID, known == event.nativeID { return }
+            room.work?[i].sessionID = event.nativeID
+        }
         room.work?[i].activities.append(event)
         if let count = room.work?[i].activities.count, count > 80 { room.work?[i].activities.removeFirst(count - 80) }
         do { try save(room) } catch { recordStorageFailure(error) }
@@ -455,7 +476,8 @@ public struct LiveRoomProvider: RoomTeamProvider {
         let gemini = GeminiTeamSettings()
         let legacy = GeminiTeamSettings.legacyModel(configuration.meta) != nil
             && gemini.key(forTeamAccount: false, legacy: configuration.meta) != nil
-        var result = RoomSettings(configuration: configuration, geminiAvailable: legacy)
+        let grok = !TestIsolation.isRunning && (try? ExecutableLocator.resolve(configuration.agents.grokCommand)) != nil
+        var result = RoomSettings(configuration: configuration, geminiAvailable: legacy, grokAvailable: grok)
         result.geminiUseTeamKey = !legacy
         if let apiModel = gemini.model {
             result.geminiModel = apiModel
@@ -469,11 +491,7 @@ public struct LiveRoomProvider: RoomTeamProvider {
     public func reply(as participant: String, messages: [RoomMessage], workspace: URL) async throws -> RoomReply {
         if participant == "Lead" {
             var selected = settings
-            switch settings.leadName {
-            case "Claude": selected.claudeModel = settings.selectedLeadModel
-            case "Codex": selected.codexModel = settings.selectedLeadModel
-            default: selected.geminiModel = settings.selectedLeadModel
-            }
+            selected.setModel(settings.selectedLeadModel, for: settings.leadName)
             var context = messages
             context.append(RoomMessage(author: "Team request", text: "You are the selected team lead. Resolve the current question or synthesize the completed team work into one response for the user. Identify missing context and consultative next steps; do not invent execution.\n" + settings.delegationGuidance))
             return try await LiveRoomProvider(configuration: configuration, settings: selected).reply(as: settings.leadName, messages: context, workspace: workspace)
@@ -486,7 +504,7 @@ public struct LiveRoomProvider: RoomTeamProvider {
         }
         let conversation = selected.map { "\($0.author)\($0.state == "complete" ? "" : " [\($0.state)]"): \($0.text)" }.joined(separator: "\n\n")
         let prompt = """
-        You are \(participant), a real participant in a shared team chat with the user, Claude, Codex and Gemini.
+        You are \(participant), a real participant in a shared team chat with the user, \(settings.members.dropLast().joined(separator: ", ")) and \(settings.members.last ?? "the team").
         This is a discussion in the team room. Keep your native skills, tools, plugins, memory and harness instructions. Use them when useful to answer; do not implement project changes during a discussion reply.
         Respond only as yourself in 2–5 concise sentences. Address the latest user message and what your teammates actually said.
         The selected lead opens discussions and synthesizes teammate evidence. Other teammates contribute their own perspective.
@@ -500,6 +518,8 @@ public struct LiveRoomProvider: RoomTeamProvider {
     }
 
     private func nativeReply(as participant: String, prompt: String, workspace: URL, finalOnly: Bool = false) async throws -> RoomReply {
+        // A one-line reply can take close to a minute on Grok's free plan.
+        if participant == "Grok" { return try await grok(prompt, workspace: workspace, timeoutSeconds: 180, maximumCharacters: 12_000) }
         let claude = participant == "Claude"
         let model = claude ? settings.claudeModel : settings.codexModel
         let arguments = claude
@@ -526,6 +546,31 @@ public struct LiveRoomProvider: RoomTeamProvider {
         return RoomReply(text: String(text.prefix(12_000)), model: resolved)
     }
 
+    /// One headless Grok Build run with the person's own permissions, skills and
+    /// sandbox. The prompt goes in on standard input, so it never shows in a
+    /// process list.
+    private func grok(_ prompt: String, workspace: URL, timeoutSeconds: Int, maximumCharacters: Int, environment: [String: String] = [:],
+                      onOutputLine: (@Sendable (String, String) async -> Void)? = nil) async throws -> RoomReply {
+        guard let model = settings.grokModel, !model.isEmpty else { throw BridgeError.configuration("Grok is not in this room. Add it in Team setup.") }
+        let session = UUID().uuidString.lowercased()
+        let output = try await ProcessRunner.run(executable: configuration.agents.grokCommand,
+            arguments: ["--no-auto-update", "--cwd", workspace.path, "--model", model, "--output-format", "streaming-json", "--session-id", session, "--single"],
+            currentDirectory: workspace, stdin: prompt, timeoutSeconds: timeoutSeconds, maximumOutputCharacters: 250_000, environment: environment,
+            onOutputLine: { line in await onOutputLine?(line, session) })
+        let parsed = GrokJSONParser.parse(output.stdout, requestedModel: model, requestedEffort: "", sandbox: nil, permissionMode: nil)
+        guard output.status == 0, !output.timedOut, parsed.failure == nil else {
+            let reason = output.timedOut ? "Timed out after \(timeoutSeconds) seconds." : TraceRedactor.redact(parsed.failure ?? String(output.stderr.suffix(1_000)), maximumCharacters: 500)
+            throw BridgeError.processFailed("Grok (\(model)) did not finish. \(reason) No fallback model was used.")
+        }
+        var text = parsed.output
+        guard !text.isEmpty else { throw BridgeError.processFailed("Grok returned no readable reply.") }
+        // Grok exits normally after refusing a tool call; say so in the handoff.
+        let refused = parsed.permissionRequired || GrokRunner.namesARefusedTool(output.stderr)
+        // First, so cutting a long reply can't cut the warning off.
+        if refused { text = "Grok's own permissions refused a tool call in this run, so that part was not done.\n\n" + text }
+        return RoomReply(text: String(text.prefix(maximumCharacters)), model: parsed.telemetry.identity.resolvedModel, requestedModel: model, incomplete: refused)
+    }
+
     private func gemini(_ prompt: String, system: String? = nil, json: Bool = false) async throws -> RoomReply {
         let gemini = GeminiTeamSettings()
         guard let model = GeminiTeamSettings.modelID(settings.geminiModel),
@@ -537,7 +582,7 @@ public struct LiveRoomProvider: RoomTeamProvider {
         if json {
             let taskSchema: [String: Any] = [
                 "type": "object", "additionalProperties": false,
-                "properties": ["id": ["type": "string"], "owner": ["type": "string", "enum": ["Claude", "Codex"]], "kind": ["type": "string", "enum": ["inspect", "implement", "verify"]], "title": ["type": "string"], "prompt": ["type": "string"], "dependsOn": ["type": "array", "items": ["type": "string"]]],
+                "properties": ["id": ["type": "string"], "owner": ["type": "string", "enum": settings.workers], "kind": ["type": "string", "enum": ["inspect", "implement", "verify"]], "title": ["type": "string"], "prompt": ["type": "string"], "dependsOn": ["type": "array", "items": ["type": "string"]]],
                 "required": ["id", "owner", "kind", "title", "prompt", "dependsOn"]
             ]
             let schema: [String: Any] = [
@@ -569,7 +614,7 @@ public struct LiveRoomProvider: RoomTeamProvider {
             }
         }
         let history = messages.suffix(16).map { "\($0.author) [\($0.state)]: \(String($0.text.prefix(2000)))" }.joined(separator: "\n\n")
-        let input = "Mode constraint: \(discussionOnly ? "DISCUSS ONLY; no project tasks" : "Auto: infer intent from the latest user request")\nLead: \(settings.leadName) / \(settings.selectedLeadModel). Workers: Claude=\(settings.claudeModel); Codex=\(settings.codexModel)\n\(settings.delegationGuidance)\n\(overview)\nConversation:\n\(history)"
+        let input = "Mode constraint: \(discussionOnly ? "DISCUSS ONLY; no project tasks" : "Auto: infer intent from the latest user request")\nLead: \(settings.leadName) / \(settings.selectedLeadModel). Workers: \(settings.workers.map { "\($0)=\(settings.model(for: $0) ?? "")" }.joined(separator: "; "))\n\(settings.delegationGuidance)\n\(overview)\nConversation:\n\(history)"
         let instructions = try RoomPrompts.resource("room-coordinator-v1") + "\n\n" + RoomPrompts.resource("bridge-team")
         let result: RoomReply
         if settings.leadName == "Gemini" {
@@ -577,7 +622,7 @@ public struct LiveRoomProvider: RoomTeamProvider {
             result = try await LiveRoomProvider(configuration: configuration, settings: selected).gemini(input, system: instructions, json: true)
         } else {
             var selected = settings
-            if settings.leadName == "Claude" { selected.claudeModel = settings.selectedLeadModel } else { selected.codexModel = settings.selectedLeadModel }
+            selected.setModel(settings.selectedLeadModel, for: settings.leadName)
             let planner = LiveRoomProvider(configuration: configuration, settings: selected)
             result = try await planner.nativeReply(as: settings.leadName, prompt: instructions + "\n\n" + input + "\nThis is a planning call only: do not edit or execute the proposed tasks. Return ONLY the JSON routing object with mode, message, contract and tasks; include every field in the specified schema.", workspace: URL(fileURLWithPath: project ?? BridgePaths.applicationSupport.path), finalOnly: true)
         }
@@ -586,13 +631,14 @@ public struct LiveRoomProvider: RoomTeamProvider {
             text = text.components(separatedBy: "\n").dropFirst().dropLast().joined(separator: "\n")
         }
         do { return try BridgeJSON.decoder.decode(RoomPlan.self, from: Data(text.utf8)) }
-        catch DecodingError.keyNotFound(let key, _) { throw BridgeError.configuration("Gemini's routing response omitted \(key.stringValue). No work dispatched; send the request again.") }
+        catch DecodingError.keyNotFound(let key, _) { throw BridgeError.configuration("\(settings.leadName)'s routing response omitted \(key.stringValue). No work dispatched; send the request again.") }
     }
 
     public func execute(task: RoomWork, contract: String, history: [RoomMessage], project: URL, progress: @escaping @Sendable (RoomActivity) async -> Void) async throws -> RoomReply {
         let claude = task.owner == "Claude"
-        let model = claude ? settings.claudeModel : settings.codexModel
-        let skill = try RoomPrompts.resource(task.kind == .implement ? (claude ? "room-frontend-v1" : "room-backend-v1") : "room-review-v1")
+        let model = settings.model(for: task.owner) ?? settings.codexModel
+        let playbook = ["Claude": "room-frontend-v1", "Grok": "room-builder-v1"][task.owner] ?? "room-backend-v1"
+        let skill = try RoomPrompts.resource(task.kind == .implement ? playbook : "room-review-v1")
         let coordination = try RoomPrompts.resource("bridge-team")
         let system = "\(coordination)\n\n\(skill)\nYour current model: \(model). Your responsibility: \(task.owner). Assignment kind: \(task.kind.rawValue).\n\(settings.delegationGuidance)\nThis guidance is additive to your normal harness instructions and skills. Native permissions, tools, plugins, MCP, memory and subagent settings remain in effect."
         let roomContext = try task.context.map { String(decoding: try BridgeJSON.compactEncoder.encode($0), as: UTF8.self) } ?? "No active room context; work normally and return a handoff."
@@ -613,6 +659,12 @@ public struct LiveRoomProvider: RoomTeamProvider {
         \(history.suffix(10).map { "\($0.author): \(String($0.text.prefix(3000)))" }.joined(separator: "\n\n"))
         Read applicable AGENTS.md and relevant project-local SKILL.md before implementation. Report work, checks and child-session results back to the selected lead. Do not claim acceptance.
         """
+        if task.owner == "Grok" {
+            return try await grok(prompt, workspace: project, timeoutSeconds: settings.workerTimeoutSeconds, maximumCharacters: 16_000,
+                                  environment: task.context?.environment ?? [:]) { line, session in
+                for event in RoomEventParser.grokActivities(line: line, sessionID: session) { await progress(event) }
+            }
+        }
         var arguments: [String]
         if claude {
             arguments = ["-p", "--output-format", "stream-json", "--verbose", "--model", model, "--effort", settings.claudeEffort,

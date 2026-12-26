@@ -75,7 +75,7 @@ public enum KeyMoments {
             if let next = calls[(end + 1)...].first(where: { LiveReading.label($0.category) == category }), next.outcome == .succeeded, length >= 1,
                length >= minimumRun {
                 result.append(make("pass:\(next.id)", next.endedAt ?? next.startedAt, .passedAfterFailures,
-                                   "\(category.prefix(1).uppercased() + category.dropFirst()) passed after \(length) failures",
+                                   "\(category.prefix(1).uppercased() + category.dropFirst()) call succeeded after \(length) failures",
                                    detail: "Order only; not proof of a fix", turn: next.turnID, moment: next.id))
             }
             index = end + 1

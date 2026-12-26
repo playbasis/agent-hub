@@ -57,11 +57,12 @@ struct SettingsView: View {
                         Picker("Starting agent", selection: $model.startingAgent) {
                             Text("Claude").tag(AgentName.claude)
                             Text("Codex").tag(AgentName.codex)
+                            if model.accounts.isInstalled(.grok) || model.startingAgent == .grok { Text("Grok").tag(AgentName.grok) }
                         }
                         .labelsHidden().pickerStyle(.segmented).frame(maxWidth: 280)
                         .accessibilityLabel("Default starting agent")
                     }
-                    note("Agent Hub can hand work to the other agent when it's a better fit or has more plan capacity left.")
+                    note("Agent Hub can hand work to another agent when it's a better fit or has more plan capacity left.")
                 }
                 card("Default models", symbol: "cpu") {
                     providerFields(name: "Claude", model: $model.claudeModel, placeholder: "sonnet", effort: $model.claudeEffort)
@@ -139,6 +140,7 @@ struct SettingsView: View {
             HStack(spacing: -8) {
                 AgentAvatar(name: "Claude", size: 28, active: model.accounts.isLinked(.claude))
                 AgentAvatar(name: "Codex", size: 28, active: model.accounts.isLinked(.codex))
+                if model.accounts.isInstalled(.grok) { AgentAvatar(name: "Grok", size: 28, active: model.accounts.isLinked(.grok)) }
             }
             VStack(alignment: .leading, spacing: 4) {
                 Text(accountsSummary).font(.callout.weight(.semibold))
@@ -169,7 +171,9 @@ struct SettingsView: View {
                     }
                 }
             }
-            settingRow("Thinking effort") {
+            if model.wrappedValue.trimmingCharacters(in: .whitespaces) == MetaConfiguration.grokModel {
+                note("\(ModelNaming.display(MetaConfiguration.grokModel)) decides how much to think for itself, so there is no effort to set.")
+            } else { settingRow("Thinking effort") {
                 Picker("\(name) reasoning effort", selection: effort) {
                     let choices = name == "Codex" ? ["low", "medium", "high", "xhigh", "max"] : ["low", "medium", "high", "max"]
                     ForEach(choices, id: \.self) { value in
@@ -181,7 +185,7 @@ struct SettingsView: View {
                 }
                 .labelsHidden().frame(maxWidth: 200)
                 .accessibilityLabel("\(name) reasoning effort")
-            }
+            } }
         }
     }
     private func settingRow<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
@@ -207,11 +211,10 @@ struct SettingsView: View {
         Text(text).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
     private var accountsSummary: String {
-        switch model.accounts.linkedCount {
-        case 0: return model.accounts.hasLoaded ? "No subscriptions linked" : "Checking accounts…"
-        case 1: return model.accounts.isLinked(.claude) ? "Claude linked · ChatGPT not linked" : "ChatGPT linked · Claude not linked"
-        default: return "Claude and ChatGPT linked"
-        }
+        guard model.accounts.linkedCount > 0 else { return model.accounts.hasLoaded ? "No subscriptions linked" : "Checking accounts…" }
+        let linked = model.accounts.expected.filter(model.accounts.isLinked).map(\.accountName)
+        let missing = model.accounts.expected.filter { !model.accounts.isLinked($0) }.map(\.accountName)
+        return linked.formatted(.list(type: .and)) + " linked" + (missing.isEmpty ? "" : " · \(missing.formatted(.list(type: .and))) not linked")
     }
     private var durationLabel: String {
         let hours = model.durationMinutes / 60, minutes = model.durationMinutes % 60

@@ -576,7 +576,7 @@ public enum ActivityAnalytics {
         }
         let parents = sessionParents(in: Array(byID.values))
         let receiptsByProvider = Dictionary(grouping: ordered, by: \.provider).mapValues { providerSessions in
-            Dictionary(uniqueKeysWithValues: ActivityMetrics.uniqueTurns(providerSessions).map { ($0.id, $0) })
+            Dictionary(uniqueKeysWithValues: ActivityMetrics.uniqueTurns(providerSessions).map { (NativeTurnScope.identity($0.id), $0) })
         }
         var result: [String: [ActivityTurn]] = [:]
         for subject in byID.values {
@@ -593,8 +593,23 @@ public enum ActivityAnalytics {
             let receipts = receiptsByProvider[subject.provider] ?? [:]
             result[subject.id] = uniqueTurns(subject.turns).compactMap { turn in
                 if NativeTurnScope.isLocal(subject.provider, turn.id) { return turn }
-                return inherited.contains(turn.id) ? nil : receipts[turn.id]
+                guard !inherited.contains(turn.id), var receipt = receipts[NativeTurnScope.identity(turn.id)] else { return nil }
+                receipt.id = turn.id
+                return receipt
             }
+        }
+        // A copied request belongs to one session: the parent before its
+        // helpers, then the session that started first.
+        func depth(_ id: String) -> Int {
+            var visited: Set<String> = [id], next = parents[id]
+            while let parent = next, visited.insert(parent).inserted { next = parents[parent] }
+            return visited.count
+        }
+        let claude = byID.values.filter { $0.provider == .claude }.map { (depth($0.id), $0.createdAt, $0.updatedAt, $0.id) }
+            .sorted { $0 < $1 }.map(\.3)
+        var held = Set<String>()
+        for id in claude {
+            result[id] = result[id]?.filter { held.insert(NativeTurnScope.identity($0.id)).inserted }
         }
         return result
     }

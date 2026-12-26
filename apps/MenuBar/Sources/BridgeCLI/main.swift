@@ -167,7 +167,7 @@ enum BridgeCLI {
                 let project = try options.required("--project")
                 let goal = try options.required("--goal")
                 let duration = Int(options.value("--duration") ?? "240") ?? 240
-                let agent = AgentName(rawValue: options.value("--agent") ?? "claude") ?? .claude
+                let agent = try AgentName.requested(options.value("--agent"))
                 let client = BridgeAPIClient(configuration: try ConfigurationStore.load())
                 printJSON(
                     try await client.start(
@@ -193,7 +193,7 @@ enum BridgeCLI {
             case "handoff":
                 let raw = try options.required("--agent")
                 guard let agent = AgentName(rawValue: raw), agent != .none else {
-                    throw BridgeError.invalidRequest("--agent must be claude or codex")
+                    throw BridgeError.invalidRequest("--agent must be claude, codex or grok")
                 }
                 let reason = options.value("--reason") ?? "Manual CLI override"
                 let client = BridgeAPIClient(configuration: try ConfigurationStore.load())
@@ -857,9 +857,9 @@ enum BridgeCLI {
           bridge economics outcomes
           bridge economics assumptions [--rate ID] [--operator-rate ID|same] [--baseline B] [--hours-per-day 8] [--time-zone TZ]
             [--subscription "id|provider|label|monthly|USD"] [--remove-subscription ID] [--add-rate "id|label|hourly|USD|user_rate"] [--remove-rate ID]
-          bridge start --project PATH --goal TEXT [--duration 240] [--agent claude|codex]
+          bridge start --project PATH --goal TEXT [--duration 240] [--agent claude|codex|grok]
           bridge pause | resume | stop
-          bridge handoff --agent claude|codex [--reason TEXT]
+          bridge handoff --agent claude|codex|grok [--reason TEXT]
           bridge install-hooks --project PATH [--dry-run]
           bridge logs [--limit 20]
           bridge trace view|summary|verify|export [--limit 100] [--output PATH]

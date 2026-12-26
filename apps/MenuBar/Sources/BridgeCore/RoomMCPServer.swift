@@ -24,8 +24,8 @@ public enum RoomMCPServer {
                     let fields: [String: JSONValue] = ["text": .object(["type": .string("string")]), "kind": .object(["type": .string("string")]), "to": .object(["type": .string("string")])]
                     let tools = [
                         ("room_read", "Read the team's shared goal, conversation, contract and work status."),
-                        ("room_post", "Share an update, ownership, question, blocker, subagent result or handoff. Recipient: team, Claude, Codex or Gemini. Use update for a confirmation."),
-                        ("room_ask", "Ask Lead, Claude, Codex or Gemini for help or missing context. Defaults to Lead. Question and answer are saved in the room.")
+                        ("room_post", "Share an update, ownership, question, blocker, subagent result or handoff. Recipient: team, Claude, Codex, Gemini or Grok. Use update for a confirmation."),
+                        ("room_ask", "Ask Lead, Claude, Codex, Gemini or Grok (when Grok is in the room) for help or missing context. Defaults to Lead. Question and answer are saved in the room.")
                     ].map { name, description in JSONValue.object([
                         "name": .string(name), "description": .string(description),
                         "inputSchema": .object(["type": .string("object"), "properties": .object(name == "room_read" ? [:] : fields), "required": .array(name == "room_read" ? [] : [.string("text")]), "additionalProperties": .bool(false)])

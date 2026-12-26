@@ -190,7 +190,7 @@ struct PlanMeterRow: View {
                 Circle().fill(tint).frame(width: 7, height: 7)
                 Text(name).font(BridgeFont.secondaryMedium).foregroundStyle(BridgeTheme.textPrimary)
                 if let plan = estimate?.planName {
-                    Text(plan.replacingOccurrences(of: "Claude ", with: "").replacingOccurrences(of: "ChatGPT ", with: ""))
+                    Text(plan.replacingOccurrences(of: "Claude ", with: "").replacingOccurrences(of: "ChatGPT ", with: "").replacingOccurrences(of: "Grok ", with: ""))
                         .font(BridgeFont.micro).foregroundStyle(BridgeTheme.textTertiary)
                 }
                 Spacer()

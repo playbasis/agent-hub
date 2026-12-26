@@ -26,7 +26,8 @@ public struct BridgeAPIClient: Sendable {
     }
 
     public func teamNote(_ note: RoomTeamNote, ask: Bool = false) async throws -> RoomMessage {
-        try await send(path: ask ? "/rooms/ask" : "/rooms/post", method: "POST", encodable: note)
+        // A consultation may run for minutes; the client must outlast it.
+        try await send(path: ask ? "/rooms/ask" : "/rooms/post", method: "POST", encodable: note, timeout: ask ? 210 : nil)
     }
 
     public func roomCommand(_ action: String, command: RoomCommand) async throws -> TeamRoom {
@@ -168,21 +169,25 @@ public struct BridgeAPIClient: Sendable {
     private func send<Response: Decodable, Body: Encodable>(
         path: String,
         method: String,
-        encodable: Body
+        encodable: Body,
+        timeout: TimeInterval? = nil
     ) async throws -> Response {
         try await send(
             path: path,
             method: method,
-            body: BridgeJSON.compactEncoder.encode(encodable)
+            body: BridgeJSON.compactEncoder.encode(encodable),
+            timeout: timeout
         )
     }
 
     private func send<Response: Decodable>(
         path: String,
         method: String,
-        body: Data?
+        body: Data?,
+        timeout: TimeInterval? = nil
     ) async throws -> Response {
         var request = try makeRequest(path: path)
+        if let timeout { request.timeoutInterval = timeout }
         request.httpMethod = method
         request.httpBody = body
         if body != nil {
@@ -204,7 +209,7 @@ public struct BridgeAPIClient: Sendable {
         authenticated: Bool = true
     ) throws -> URLRequest {
         guard let url = URL(
-            string: "http://\(configuration.server.host):\(configuration.server.port)\(path)"
+            string: "http://\(configuration.server.urlHost):\(configuration.server.port)\(path)"
         ) else {
             throw BridgeError.configuration("Invalid bridge server URL")
         }

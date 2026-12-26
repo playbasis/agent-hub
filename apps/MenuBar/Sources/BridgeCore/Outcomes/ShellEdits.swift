@@ -53,14 +53,17 @@ public enum ShellEdits {
             files.append(clean)
         }
         // Redirections and tee: cat > file, echo x >> file.
-        for match in matches(#"(?:^|[^>0-9&])>>?\s*([\w./~@-]+\.[A-Za-z0-9]{1,6})\b"#, in: script) { add(match) }
+        let unquoted = script.replacingOccurrences(of: #""[^"\n]*>[^"\n]*"|'[^'\n]*>[^'\n]*'"#, with: "''", options: .regularExpression)
+        for match in matches(#"(?:^|[^>0-9&=\-])>>?\s*["']?([\w./~@-]+\.[A-Za-z0-9]{1,6})\b"#, in: unquoted) { add(match) }
         for match in matches(#"\btee\s+(?:-a\s+)?([\w./~@-]+)"#, in: script) { add(match) }
         // sed -i and perl -pi edit their last file arguments in place.
-        if script.range(of: #"\b(sed\s+-[A-Za-z]*i|perl\s+-[A-Za-z]*i)"#, options: .regularExpression) != nil {
-            for match in matches(#"([\w./~@-]+\.(?:\#(sourceExtensions)))\b"#, in: script) { add(match) }
+        for words in CommandClassifier.split(script.prefix(4_000)) {
+            guard let first = words.first, ["sed", "gsed", "perl"].contains((first as NSString).lastPathComponent),
+                  words.dropFirst().contains(where: { $0.range(of: #"^-[A-Za-z]*i"#, options: .regularExpression) != nil }) else { continue }
+            for word in words.dropFirst() where word.range(of: #"^[\w./~@-]+\.(?:\#(sourceExtensions))$"#, options: .regularExpression) != nil { add(word) }
         }
         // A script run from a here-document or -c that opens a file for writing.
-        let writes = all.range(of: #"open\([^)]*['"]w['"]|\.write_text\(|writeFileSync\(|File\.write\(|\.write\("#, options: .regularExpression) != nil
+        let writes = all.range(of: #"open\([^)]*['"]w['"]|\.write_text\(|writeFileSync\(|File\.write\(|(?<!stdout)(?<!stderr)\.write\("#, options: .regularExpression) != nil
         if writes {
             for match in matches(#"['"]([\w./~@-]+\.(?:\#(sourceExtensions)))['"]"#, in: all) { add(match) }
         }
@@ -126,23 +129,43 @@ public enum ShellEdits {
     public enum Verdict: Equatable, Sendable { case failed, passed, unknown }
 
     public static func verdict(output: String, isError: Bool) -> Verdict {
-        let tail = String(output.suffix(8_000))
+        // Colour codes split words, and a passing test's own name can say "fail".
+        let plain = String(output.suffix(8_000))
+            .replacingOccurrences(of: "\u{1B}\\[[0-9;]*[A-Za-z]", with: "", options: .regularExpression)
+        let tail = plain.replacingOccurrences(of: #"(?m)^\s*[✓✔](?![^\n]*(?:Test run|Suite))[^\n]*$"#, with: "", options: .regularExpression)
+        // A call the person or harness turned down never ran.
+        if tail.range(of: #"(?i)doesn['’]t want to proceed|tool use was rejected|Permission to use \w+ has been denied"#, options: .regularExpression) != nil { return .unknown }
         // An empty selection can exit zero and print a green suite banner,
         // or exit nonzero because no tests matched. Neither is a check result.
         let empty = [
-            #"(?im)^\s*(?:warn(?:ing)?:\s*)?no (?:matching )?tests? (?:found|ran|were (?:run|executed|collected|selected)|to run|matched)\b"#,
+            #"(?i)\bno (?:matching )?(?:tests?|test files) (?:found|ran|were (?:found|run|executed|collected|selected)|to run|matched|executed)\b"#,
+            #"(?i)\[no test files\]"#,
             #"(?i)\b(?:executed|ran|collected|selected)\s+0\s+(?:tests?|checks?|specs?)\b"#,
             #"(?i)\b0\s+(?:tests?|checks?|specs?)\s+(?:executed|ran|collected|selected)\b"#,
             #"(?im)^\s*(?:#\s*)?tests?\s*:?\s*0\s*$"#,
         ].contains { tail.range(of: $0, options: .regularExpression) != nil }
-        if empty { return .unknown }
-        if isError { return .failed }
-        let failed = [#"(?m)^\s*(?:FAIL|FAILED|✗|✘|not ok|ERROR)\b"#, #"\b[1-9]\d*\s+(?:\w+\s+){0,2}(?:check|test|spec)s?(?:\(s\))?\s+failed\b"#, #"(?im)^\s*(?:tests?|checks?)\s+failed\b"#,
-                      #"(?i)\bfailures?:\s*[1-9]"#, #"(?i)\b[1-9]\d*\s+failed\b"#, #"(?m)^\s*Test Suite .* failed"#, #"(?i)\bAssertionError\b"#].contains { tail.range(of: $0, options: .regularExpression) != nil }
-        if failed { return .failed }
-        if tail.range(of: #"(?i)\b0\s+(?:tests?|checks?|specs?)\s+passed\b"#, options: .regularExpression) != nil { return .unknown }
+        let failed = [#"(?m)^\s*(?:--- )?(?:FAIL|FAILED|not ok|ERROR)\b"#, #"(?m)^\s*[✗✘✖]"#,
+                      #"\b[1-9]\d*\s+(?:\w+\s+){0,2}(?:check|test|spec)s?(?:\(s\))?\s+failed\b"#, #"(?im)^\s*(?:tests?|checks?)\s+failed\b"#,
+                      #"(?i)\bfail(?:ures?|ed)?:\s*[1-9]"#, #"(?i)\b[1-9]\d*\s+(?:failed|failing|failures?)\b"#, #"(?m)^\s*[1-9]\d*\s+fail\s*$"#,
+                      #"(?m)^\s*Test Suite .* failed"#, #"(?m)^# fail [1-9]"#, #"(?i)\bAssertionError\b"#,
+                      #"\*\* (?:TEST|BUILD) FAILED \*\*"#, #"(?m)^(?:\[\w+\] )?BUILD FAIL(?:ED|URE)\b"#,
+                      #"(?m)\berror(?:\[E\d+\])?: could not compile\b"#, #"\berror TS\d+:"#,
+                      #"(?i)\bfound [1-9]\d* (?:errors?|violations?)\b"#, #"(?m)^\s*[1-9]\d* errors?, \d+ warnings?"#,
+                      #"(?i)\b[1-9]\d* problems? \([1-9]"#, #"(?i)\b\d+ passed, [1-9]\d* errors?\b"#,
+                      #"(?i)\brecorded an issue\b"#, #"\bSome tests failed\b"#,
+                      #"(?i)\b[1-9]\d* errors? found\b"#, #"\bTest failed\."#].contains { tail.range(of: $0, options: .regularExpression) != nil }
         let passed = [#"(?i)\b(?:checks?|tests?|specs?)\s+passed\b"#, #"(?i)\b(?:executed|ran)\s+[1-9]\d*\s+tests?[^\r\n]*\b0\s+failures?\b"#,
-                      #"(?m)^\s*Test Suite 'All tests' passed"#, #"(?i)\b[1-9]\d*\s+passed\b"#].contains { tail.range(of: $0, options: .regularExpression) != nil }
+                      #"(?m)^\s*Test Suite 'All tests' passed"#, #"(?i)\b[1-9]\d*\s+(?:passed|passing)\b"#,
+                      #"\*\* (?:TEST|BUILD) SUCCEEDED \*\*"#, #"(?m)^(?:\[\w+\] )?BUILD SUCCESS(?:FUL)?\b"#,
+                      #"(?m)^ok\s+\S+\s+(?:[\d.]+s|\(cached\))"#, #"(?m)^\s*[1-9]\d*\s+pass\s*$"#, #"(?m)^# pass [1-9]"#,
+                      #"(?i)\bsuccess: no issues found\b"#, #"(?i)\bno problems found\b"#, #"(?i)\bfound 0 (?:errors|violations)\b"#,
+                      #"(?m)^\s*0 errors, 0 warnings"#, #"\b[1-9]\d* (?:examples?|tests?), 0 failures\b"#,
+                      #"\bAll tests passed\b"#, #"(?m)^OK \([1-9]\d* tests?"#, #"(?m)^Passed!"#, #"(?m)^Ran [1-9]\d* tests? in [^\n]*\n(?:[ \t]*\n)*OK\b"#].contains { plain.range(of: $0, options: .regularExpression) != nil }
+        // "0 tests" from one framework says nothing when another one ran some.
+        let ran = tail.range(of: #"(?i)\b[1-9]\d*\s+(?:(?:tests?|checks?|specs?)\s+)?(?:passed|passing)\b|\b(?:executed|ran)\s+[1-9]\d*\s+tests?\b|(?m)^\s*[1-9]\d*\s+pass\s*$"#, options: .regularExpression) != nil
+        if empty, !ran, !failed { return .unknown }
+        if isError || failed { return .failed }
+        if tail.range(of: #"(?i)\b0\s+(?:tests?|checks?|specs?)\s+passed\b"#, options: .regularExpression) != nil { return .unknown }
         return passed ? .passed : .unknown
     }
 }

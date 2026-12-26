@@ -103,11 +103,14 @@ public struct QuotaTracker: Sendable {
     public mutating func bestAvailable(preferred: AgentName) -> AgentName {
         refresh()
         let available = estimates.values.filter(\.available)
+        // Grok is often installed without a readable plan. Unmeasured is not full.
+        func capacity(_ estimate: QuotaEstimate) -> Double {
+            estimate.agent == .grok && estimate.source == .unavailable ? 0 : estimate.remainingRatio
+        }
+        let order = [preferred, preferred.other, preferred.other.other]
+        func rank(_ agent: AgentName) -> Int { order.firstIndex(of: agent) ?? order.count }
         return available.max {
-            if $0.remainingRatio == $1.remainingRatio {
-                return $0.agent != preferred && $1.agent == preferred
-            }
-            return $0.remainingRatio < $1.remainingRatio
+            capacity($0) == capacity($1) ? rank($0.agent) > rank($1.agent) : capacity($0) < capacity($1)
         }?.agent ?? .none
     }
 

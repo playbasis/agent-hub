@@ -138,7 +138,7 @@ public enum BridgePage: String, CaseIterable, Identifiable, Sendable {
         case .skills: return "Skills and instruction files your agents load, and what they cost"
         case .journal: return "Saved project briefs and daily summaries you can keep and share"
         case .providerProof: return "Receipts showing which provider and model answered each request Agent Hub relayed"
-        case .teamChat: return "Plan and build with Claude, Codex and Gemini together"
+        case .teamChat: return "Plan and build with Claude, Codex, Gemini and Grok together"
         case .glmChat: return "Chat with GLM through DigitalOcean"
         case .accounts: return "Your linked plans, limits and sign-in"
         case .credits: return "Reported balance history, estimated pace and local usage"

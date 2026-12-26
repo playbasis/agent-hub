@@ -89,7 +89,7 @@ public final class PseudoTerminalProcess: @unchecked Sendable {
         posix_spawn_file_actions_addchdir_np(&actions, currentDirectory.path)
         posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETSID))
 
-        var environment = ProcessInfo.processInfo.environment
+        var environment = SubprocessEnvironment.make(executable: executable, currentDirectory: currentDirectory)
         environment["TERM"] = "xterm-256color"
         environment["COLUMNS"] = String(columns)
         environment["LINES"] = String(rows)

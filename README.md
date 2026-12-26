@@ -2,8 +2,8 @@
 
 **See what your coding agents did and what still needs proof.**
 
-Follow Claude Code, Codex and Google Antigravity sessions across projects on
-your Mac. See which models ran, where the tokens went and what to check
+Follow Claude Code, Codex, Grok Build and Google Antigravity sessions across
+projects on your Mac. See which models ran, where the tokens went and what to check
 before you pick up the work again.
 
 [Install from source](#install) · [Try a fictional project](docs/PROJECT-MEMORY-ACCEPTANCE.md) · [What’s new](CHANGELOG.md) · [Privacy](#your-keys-and-your-data)
@@ -121,6 +121,11 @@ Antigravity data directly. It does not read provider credential files.
 | **Skills and instructions** | Skill loads, `CLAUDE.md`, rules, imports and memory | `SKILL.md` reads and the `AGENTS.md` chain | Not imported |
 | **Plan limits** | Claude Code's own `/usage` | `codex app-server` rate limits and credits | Manual, dated observation only |
 | **Sign-in and live events** | Claude's own CLI; optional hooks | Codex's own sign-in and CLI events | No sign-in, live-tail, launch, or routing through the Hub |
+
+Grok Build is optional. When installed, the Hub reads its saved sessions and
+tokens, shows plan usage, signs in through `grok login` and can add it to a team
+room. A headless Grok run cannot ask for approval, so a refused tool call is
+reported as unfinished work.
 
 Use any supported harness on its own. Antigravity support is reporting-only;
 an index step is not a model request, and a selected model is not proof it ran.
@@ -244,6 +249,6 @@ The product is **Playbasis AI Agent Hub**. Inside the code you will see its
 codename, `ClaudeCodexBridge`. It is kept for the bundle identifier, data
 folder and file names so existing installs upgrade in place.
 
-Claude, Claude Code, Codex, ChatGPT, Gemini and the provider logos in this
+Claude, Claude Code, Codex, ChatGPT, Gemini, Grok and the provider logos in this
 repository belong to their owners and are used only to identify those services.
 The Playbasis name and marks belong to Playbasis.

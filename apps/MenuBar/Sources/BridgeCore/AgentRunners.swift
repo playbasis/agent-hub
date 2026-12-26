@@ -72,15 +72,15 @@ public struct ClaudeRunner: AgentRunner {
             let transcript = ClaudeTranscriptReader.telemetry(sessionID: sessionID)
             telemetry = telemetry.merging(transcript)
         }
-        let combined = process.stderr + "\n" + parsed.output
-        let rateLimited = EventNormalizer.containsRateLimit(combined)
-        let error: String? =
-            process.status == 0 && !parsed.isError
-                ? nil
-                : nonEmpty(process.stderr) ?? nonEmpty(parsed.output) ?? "Claude Code failed"
+        let succeeded = process.status == 0 && !process.timedOut && !parsed.isError
+        // A reply that only talks about rate limits is not one.
+        let rateLimited = !succeeded && EventNormalizer.containsRateLimit(process.stderr + "\n" + parsed.output)
+        let error: String? = succeeded ? nil
+            : process.timedOut ? "Claude Code ran past its time limit."
+            : nonEmpty(process.stderr) ?? nonEmpty(parsed.output) ?? "Claude Code failed"
         return AgentResult(
             agent: .claude,
-            success: process.status == 0 && !parsed.isError,
+            success: succeeded,
             output: parsed.output,
             sessionID: parsed.sessionID ?? nativeSessionID,
             rateLimited: rateLimited,
@@ -252,17 +252,16 @@ public struct CodexRunner: AgentRunner {
         } else {
             output = parsed.lastMessage
         }
-        let combined = process.stderr + "\n" + output
-        let error: String? =
-            process.status == 0
-                ? nil
-                : nonEmpty(process.stderr) ?? nonEmpty(output) ?? "Codex CLI failed"
+        let succeeded = process.status == 0 && !process.timedOut
+        let error: String? = succeeded ? nil
+            : process.timedOut ? "Codex ran past its time limit."
+            : nonEmpty(process.stderr) ?? nonEmpty(output) ?? "Codex CLI failed"
         return AgentResult(
             agent: .codex,
-            success: process.status == 0,
+            success: succeeded,
             output: output,
             sessionID: parsed.sessionID ?? nativeSessionID,
-            rateLimited: EventNormalizer.containsRateLimit(combined),
+            rateLimited: !succeeded && EventNormalizer.containsRateLimit(process.stderr + "\n" + output),
             resetAt: nil,
             error: error,
             diagnostics: [
@@ -357,6 +356,15 @@ public struct GrokRunner: AgentRunner {
         self.apiKey = apiKey
     }
 
+    /// Whether Grok's stderr says a tool call was refused.
+    static func namesARefusedTool(_ stderr: String) -> Bool {
+        // The harness's own wording. A program's "Permission denied" is an
+        // ordinary failure the agent can see and work around.
+        ["permission required:", "permission denied for", "approval required", "needs approval", "rejected by permission",
+         "blocked by hook", "denied this tool call", "sandbox policy forbids"]
+            .contains { stderr.localizedCaseInsensitiveContains($0) }
+    }
+
     public func run(
         project: URL,
         prompt: String,
@@ -374,7 +382,6 @@ public struct GrokRunner: AgentRunner {
             "--sandbox", configuration.grokSandbox,
             "--no-plan",
             "--no-memory",
-            "--single", prompt,
         ]
         if configuration.grokIsolatedMode {
             arguments += [
@@ -387,13 +394,16 @@ public struct GrokRunner: AgentRunner {
         } else {
             arguments += ["--session-id", sessionID]
         }
+        // With no words after it, Grok reads the prompt from standard input,
+        // which keeps it out of the process list.
+        arguments.append("--single")
 
         let startedAt = Date()
         let process = try await ProcessRunner.run(
             executable: configuration.grokCommand,
             arguments: arguments,
             currentDirectory: project,
-            stdin: "",
+            stdin: prompt,
             timeoutSeconds: configuration.subprocessTimeoutSeconds,
             maximumOutputCharacters: configuration.maxOutputCharacters,
             environment: apiKey.map { ["XAI_API_KEY": $0] } ?? [:]
@@ -408,23 +418,34 @@ public struct GrokRunner: AgentRunner {
         parsed.telemetry.durationMilliseconds = Int(
             Date().timeIntervalSince(startedAt) * 1_000
         )
-        let combined = process.stderr + "\n" + parsed.output
-        let permissionBlocked = parsed.permissionRequired
-            || combined.localizedCaseInsensitiveContains("permission denied")
-            || combined.localizedCaseInsensitiveContains("approval required")
-        let error: String? = process.status == 0 && !permissionBlocked
+        if process.stderr.contains("ignoring --effort") {
+            parsed.telemetry.warnings.append("This Grok model has no effort setting, so the requested effort was not used.")
+        }
+        // A refused tool call is named on stderr and still exits 0. The reply
+        // is not searched: an answer may discuss permissions without needing one.
+        let permissionBlocked = parsed.permissionRequired || Self.namesARefusedTool(process.stderr)
+        let combined = process.stderr + "\n" + (parsed.failure ?? "")
+        // A stream with no closing record was cut off, whatever the exit code says.
+        let cutOff = parsed.count > 0 && !parsed.closed
+        let succeeded = process.status == 0 && !process.timedOut && !cutOff && !permissionBlocked && parsed.failure == nil
+        if process.stdout.contains(BoundedProcessOutputCapture.truncationMarker) {
+            parsed.telemetry.warnings.append("Grok's reply was too long to keep whole; part of its middle is missing.")
+        }
+        let error: String? = succeeded
             ? nil
-            : nonEmpty(process.stderr)
+            : parsed.failure
+                ?? nonEmpty(process.stderr)
                 ?? nonEmpty(parsed.output)
                 ?? (permissionBlocked
                     ? "Grok paused for a tool permission decision."
                     : "Grok Build failed")
         return AgentResult(
             agent: .grok,
-            success: process.status == 0 && !permissionBlocked,
+            success: succeeded,
             output: parsed.output,
-            sessionID: parsed.sessionID ?? sessionID,
-            rateLimited: EventNormalizer.containsRateLimit(combined),
+            // A failed first turn may never have created the session.
+            sessionID: parsed.sessionID ?? (succeeded ? sessionID : nativeSessionID),
+            rateLimited: !succeeded && EventNormalizer.containsRateLimit(combined),
             resetAt: nil,
             error: error,
             diagnostics: [
@@ -443,12 +464,19 @@ public struct GrokRunner: AgentRunner {
     }
 }
 
+/// Reads Grok Build's `streaming-json` lines and its single `json` object.
+/// Answer text arrives in chunks, a tool call is reported again as it settles,
+/// and only the closing record carries the run's usage and the model that ran.
 public enum GrokJSONParser {
     public struct Parsed: Sendable {
         public var output: String
         public var sessionID: String?
         public var count: Int
         public var permissionRequired: Bool
+        /// Why the run did not complete, in Grok's words; nil when it did.
+        public var failure: String?
+        /// The stream reached its closing record.
+        public var closed: Bool
         public var telemetry: AgentTelemetry
     }
 
@@ -459,7 +487,10 @@ public enum GrokJSONParser {
         sandbox: String?,
         permissionMode: String?
     ) -> Parsed {
-        var outputParts: [String] = []
+        var text = ""
+        var startsParagraph = false
+        var finalText: String?
+        var failure: String?
         var sessionID: String?
         var nativeTurnID: String?
         var count = 0
@@ -472,83 +503,108 @@ public enum GrokJSONParser {
             permissionMode: permissionMode
         )
         var usage = TokenUsage()
+        var usageIsIncomplete = false
         var tools: [ToolReceipt] = []
+        var closed = false
 
-        for line in stdout.split(separator: "\n") {
-            guard let value = try? BridgeJSON.decoder.decode(
-                JSONValue.self, from: Data(line.utf8)
-            ), let object = value.objectValue else { continue }
-            count += 1
-            sessionID = firstString(
-                in: object,
-                keys: ["session_id", "sessionId"]
-            ) ?? sessionID
-            nativeTurnID = firstString(
-                in: object,
-                keys: ["turn_id", "turnId", "response_id", "responseId"]
-            ) ?? nativeTurnID
-            identity.resolvedModel = firstString(
-                in: object,
-                keys: ["model", "model_id", "modelId"]
-            ) ?? identity.resolvedModel
-            identity.resolvedEffort = firstString(
-                in: object,
-                keys: ["effort", "reasoning_effort", "reasoningEffort"]
-            ) ?? identity.resolvedEffort
-
-            if let usageObject = recursiveObject(named: "usage", in: value) {
-                usage = parseUsage(usageObject)
-            }
-            let type = (
-                firstString(in: object, keys: ["type", "method", "event"]) ?? ""
-            ).lowercased()
-            if type.contains("permission") || type.contains("approval") {
-                permissionRequired = true
-            }
-            if type.contains("tool"),
-               let tool = toolReceipt(from: object, fallbackType: type)
-            {
-                if !tools.contains(where: { $0.id == tool.id }) {
-                    tools.append(tool)
-                }
-            }
-            if type.contains("assistant") || type.contains("message")
-                || type.contains("result") || type.contains("complete")
-            {
-                if let text = recursiveText(in: value), !text.isEmpty {
-                    outputParts.append(text)
-                }
+        func close(_ object: [String: JSONValue]) {
+            closed = true
+            // Interim usage lines can hold zeros; only the closing record is the run's total.
+            if let reported = object["usage"]?.objectValue { usage = parseUsage(reported) }
+            usageIsIncomplete = object["usage_is_incomplete"]?.boolValue == true
+            identity.resolvedModel = resolvedModel(object["modelUsage"]?.objectValue, requested: requestedModel)
+                ?? firstString(in: object, keys: ["model", "modelId"]) ?? identity.resolvedModel
+            if let message = firstString(in: object, keys: ["error"]) { failure = message }
+            // Grok asks readers to treat a stop reason they don't know as not a success.
+            else if let reason = firstString(in: object, keys: ["stopReason"]), reason != "end_turn" {
+                failure = "Grok stopped before finishing (\(reason))."
             }
         }
-        let output = outputParts.last
-            ?? recursiveText(
-                in: (try? BridgeJSON.decoder.decode(
-                    JSONValue.self, from: Data(stdout.utf8)
-                )) ?? .string(stdout)
-            )
-            ?? stdout.trimmingCharacters(in: .whitespacesAndNewlines)
-        let completeness: TraceCompleteness = usage.total == nil ? .partial : .complete
+
+        var objects = stdout.split(separator: "\n").compactMap { line in
+            try? BridgeJSON.decoder.decode(JSONValue.self, from: Data(line.utf8)).objectValue
+        }
+        if objects.isEmpty, let whole = try? BridgeJSON.decoder.decode(JSONValue.self, from: Data(stdout.utf8)).objectValue {
+            objects = [whole]
+        }
+        for object in objects {
+            count += 1
+            sessionID = firstString(in: object, keys: ["sessionId", "session_id"]) ?? sessionID
+            nativeTurnID = firstString(in: object, keys: ["requestId", "request_id", "turn_id", "turnId"]) ?? nativeTurnID
+            let type = (firstString(in: object, keys: ["type"]) ?? "").lowercased()
+            switch type {
+            case "text":
+                guard let chunk = object["data"]?.stringValue else { continue }
+                if startsParagraph, !text.isEmpty { text += "\n\n" }
+                startsParagraph = false
+                text += chunk
+            case "tool_call", "tool_call_update":
+                startsParagraph = true
+                record(object, into: &tools)
+            case "end":
+                close(object)
+            case "error":
+                close(object)
+                failure = firstString(in: object, keys: ["message"]) ?? failure ?? "Grok reported an error."
+                finalText = firstString(in: object, keys: ["text"]) ?? finalText
+            case "result", "":
+                close(object)
+                finalText = firstString(in: object, keys: ["result", "text"]) ?? finalText
+            default:
+                if type.contains("permission") || type.contains("approval") { permissionRequired = true }
+            }
+        }
+        // Unreadable output is shown as it came; readable output with no answer is an empty answer.
+        let output = finalText ?? (count == 0 ? stdout : text)
+        let hasTotal = usage.total != nil
         var warnings: [String] = []
-        if usage.total == nil {
+        if !hasTotal {
             warnings.append("Grok Build did not report authoritative token usage.")
+        } else if usageIsIncomplete {
+            warnings.append("Grok Build marked this usage as incomplete, so the total is a lower bound.")
         }
         if permissionRequired {
             warnings.append("Grok requested a tool permission that requires user review.")
         }
         return Parsed(
-            output: output,
+            output: output.trimmingCharacters(in: .whitespacesAndNewlines),
             sessionID: sessionID,
             count: count,
             permissionRequired: permissionRequired,
+            failure: failure,
+            closed: closed,
             telemetry: AgentTelemetry(
                 identity: identity,
                 usage: usage,
                 tools: tools,
                 nativeTurnID: nativeTurnID,
-                completeness: completeness,
+                completeness: hasTotal && !usageIsIncomplete ? .complete : .partial,
                 warnings: warnings
             )
         )
+    }
+
+    /// The model that answered. Several can run in one turn (subagents); name
+    /// one only when the record leaves no choice or includes the one asked for.
+    private static func resolvedModel(_ models: [String: JSONValue]?, requested: String) -> String? {
+        guard let models else { return nil }
+        if models[requested] != nil { return requested }
+        return models.count == 1 ? models.keys.first : nil
+    }
+
+    private static func record(_ object: [String: JSONValue], into tools: inout [ToolReceipt]) {
+        guard let id = firstString(in: object, keys: ["toolCallId"]) else { return }
+        let status = firstString(in: object, keys: ["status"])
+        if let index = tools.firstIndex(where: { $0.id == id }) {
+            if let status { tools[index].status = status }
+            return
+        }
+        tools.append(ToolReceipt(
+            id: id,
+            name: firstString(in: object, keys: ["toolName", "kind"]) ?? "tool",
+            category: "grok_tool",
+            status: status ?? "observed"
+        ))
     }
 
     private static func firstString(
@@ -559,71 +615,6 @@ public enum GrokJSONParser {
             if let value = object[key]?.stringValue { return value }
         }
         return nil
-    }
-
-    private static func recursiveObject(
-        named name: String,
-        in value: JSONValue
-    ) -> [String: JSONValue]? {
-        switch value {
-        case let .object(object):
-            if let found = object[name]?.objectValue { return found }
-            for child in object.values {
-                if let found = recursiveObject(named: name, in: child) { return found }
-            }
-        case let .array(array):
-            for child in array {
-                if let found = recursiveObject(named: name, in: child) { return found }
-            }
-        default:
-            break
-        }
-        return nil
-    }
-
-    private static func recursiveText(in value: JSONValue) -> String? {
-        switch value {
-        case let .string(text):
-            return text
-        case let .object(object):
-            for key in ["output_text", "result", "text", "content", "message"] {
-                if let text = object[key]?.stringValue, !text.isEmpty { return text }
-                if let child = object[key], let text = recursiveText(in: child), !text.isEmpty {
-                    return text
-                }
-            }
-            for child in object.values {
-                if let text = recursiveText(in: child), !text.isEmpty { return text }
-            }
-        case let .array(array):
-            for child in array.reversed() {
-                if let text = recursiveText(in: child), !text.isEmpty { return text }
-            }
-        default:
-            break
-        }
-        return nil
-    }
-
-    private static func toolReceipt(
-        from object: [String: JSONValue],
-        fallbackType: String
-    ) -> ToolReceipt? {
-        let id = firstString(in: object, keys: ["tool_call_id", "toolCallId", "id"])
-            ?? UUID().uuidString
-        let name = firstString(in: object, keys: ["tool_name", "toolName", "name"])
-            ?? fallbackType
-        guard !name.isEmpty else { return nil }
-        return ToolReceipt(
-            id: id,
-            name: name,
-            category: "grok_tool",
-            status: firstString(in: object, keys: ["status", "outcome"]) ?? "observed",
-            exitCode: object["exit_code"]?.intValue ?? object["exitCode"]?.intValue,
-            redactedSummary: firstString(
-                in: object, keys: ["summary", "description"]
-            ).map { TraceRedactor.redact($0) }
-        )
     }
 }
 

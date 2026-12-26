@@ -36,7 +36,7 @@ public enum HookInstaller {
             "PostToolUseFailure", "Stop", "StopFailure", "Notification",
             "PreCompact", "PostCompact", "SessionEnd",
         ]
-        let base = "http://\(configuration.server.host):\(configuration.server.port)"
+        let base = "http://\(configuration.server.urlHost):\(configuration.server.port)"
         for name in hookNames {
             var groups = hooks[name] as? [[String: Any]] ?? []
             groups.removeAll { group in
@@ -81,8 +81,11 @@ public enum HookInstaller {
                 "settings.local.bridge-backup-\(stamp)-\(UUID().uuidString.prefix(8)).json"
             )
             try FileManager.default.copyItem(at: settings, to: candidate)
+            // The copy holds the token too.
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: candidate.path)
             backup = candidate
         }
+        excludeFromGit(project: project)
         try Data(rendered.utf8).write(to: settings, options: .atomic)
         try FileManager.default.setAttributes(
             [.posixPermissions: 0o600],
@@ -93,5 +96,21 @@ public enum HookInstaller {
             backupURL: backup,
             renderedJSON: rendered
         )
+    }
+
+    /// The settings file and its backups carry the bridge token, so the
+    /// project's own ignore list (never committed) names them.
+    private static func excludeFromGit(project: URL) {
+        let info = project.appendingPathComponent(".git/info", isDirectory: true)
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: info.deletingLastPathComponent().path, isDirectory: &isDirectory), isDirectory.boolValue else { return }
+        let file = info.appendingPathComponent("exclude")
+        let current = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+        let lines = Set(current.split(separator: "\n").map(String.init))
+        let missing = [".claude/settings.local.json", ".claude/settings.local.bridge-backup-*.json"].filter { !lines.contains($0) }
+        guard !missing.isEmpty else { return }
+        try? FileManager.default.createDirectory(at: info, withIntermediateDirectories: true)
+        let text = current + (current.isEmpty || current.hasSuffix("\n") ? "" : "\n") + missing.joined(separator: "\n") + "\n"
+        try? Data(text.utf8).write(to: file, options: .atomic)
     }
 }

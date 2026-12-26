@@ -2,12 +2,14 @@ import BridgeCore
 import SwiftUI
 
 /// The panel's header: Claude and Codex as two identity discs joined by a
-/// thin bridge line. The line brightens and carries a few particles toward
+/// thin bridge line, with Grok at its centre when it is installed. The line brightens and carries a few particles toward
 /// whichever agent is working; the words beneath confirm the state.
 struct BridgeHero: View {
     @ObservedObject var model: BridgeViewModel
     var claudeLinked: Bool
     var codexLinked: Bool
+    var showsGrok = false
+    var grokLinked = false
 
     private var activeAgent: AgentName {
         guard model.isReady else { return .none }
@@ -37,6 +39,9 @@ struct BridgeHero: View {
                 )
                 .frame(maxWidth: .infinity)
                 .frame(height: 44)
+                .overlay {
+                    if showsGrok { agentColumn("Grok", agent: .grok, linked: grokLinked) }
+                }
                 agentColumn("Codex", agent: .codex, linked: codexLinked)
             }
             .padding(.horizontal, 22)

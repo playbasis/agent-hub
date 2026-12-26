@@ -165,7 +165,7 @@ public enum WorkOutcomeSignals {
     private static let correction = regex(#"\b(correction|correcting|corrected|reverted|reverting|undid|undoing|wrong assumption|misunderstood|misread)\b"#)
     private static let verification = regex(#"\b(verified|verifying|verification|validated|validating|checked|checking|checks?|tests?|test suite|assertions?)\b"#)
     private static let future = regex(#"\b(will|would|should|could|might|may|plan to|planning to|going to|if|unless|when)\b"#)
-    private static let negation = regex(#"\b(no|not|never|without|zero|neither|didn't|doesn't|wasn't|weren't|isn't|hasn't|haven't|didn’t|doesn’t|wasn’t|weren’t|isn’t|hasn’t|haven’t)\b|\b0\s+(failures?|errors?)\b"#)
+    private static let negation = regex(#"\b(no|not|never|without|zero|neither|didn't|doesn't|wasn't|weren't|isn't|hasn't|haven't|didn’t|doesn’t|wasn’t|weren’t|isn’t|hasn’t|haven’t)\b|\b0\s+(\w+\s+)?(failed|failures?|errors?)\b"#)
     private static let quotedContext = regex(#"\b(user said|you said|example|quoted|quote|search for|look for|words? like|pattern|regex|instructions?)\b"#)
 
     private static func regex(_ pattern: String) -> NSRegularExpression {

@@ -377,7 +377,7 @@ public enum EconomicReportBuilder {
                 if weights[key] == nil {
                     // Antigravity and Gemini API don't have a supported
                     // subscription allocation basis in saved native tokens.
-                    guard let provider = AgentName(rawValue: key.provider), provider == .codex || provider == .claude else {
+                    guard let provider = AgentName(rawValue: key.provider), provider.canExecuteBridgeTurns else {
                         incomplete = true
                         continue
                     }
@@ -388,7 +388,7 @@ public enum EconomicReportBuilder {
                 guard let share = weights[key]?.share else { incomplete = true; continue }
                 amount *= share.decimal
                 calculation += " × \(percent(share)) of "
-                    + (subscription.provider == "codex" ? "recorded OpenAI-backed Codex tokens" : "claude tokens")
+                    + (subscription.provider == "codex" ? "recorded OpenAI-backed Codex tokens" : "\(subscription.provider) tokens")
             }
             guard let value = ExactDecimal(amount)?.rounded(scale: 2) else { incomplete = true; continue }
             tooling.append(.init(subscriptionID: subscription.id, provider: subscription.provider, label: subscription.label,

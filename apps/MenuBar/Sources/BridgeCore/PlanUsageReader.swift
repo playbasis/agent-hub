@@ -3,7 +3,8 @@ import Foundation
 
 /// Reads provider-owned plan limits without opening either provider's
 /// credential store. Codex is queried through its documented app-server RPC;
-/// Claude is queried through its own interactive `/usage` command in a PTY.
+/// Claude through its own interactive `/usage` command in a PTY; Grok through
+/// `grok usage`.
 public struct LivePlanUsageReader: Sendable {
     private let configuration: AgentConfiguration
     private let currentDirectory: URL
@@ -25,38 +26,32 @@ public struct LivePlanUsageReader: Sendable {
     }
 
     public func readGrok(now: Date = Date()) async -> QuotaEstimate {
-        do {
-            try ensureProbeDirectory()
-            let executable = try ExecutableLocator.resolve(configuration.grokCommand)
-            let version = try await ProcessRunner.run(
-                executable: executable.path,
-                arguments: ["version"],
-                currentDirectory: currentDirectory,
-                stdin: "",
-                timeoutSeconds: 6,
-                maximumOutputCharacters: 10_000
-            )
-            guard version.status == 0 else {
-                throw PlanUsageError.provider(
-                    version.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
-                )
-            }
-            return QuotaEstimate(
-                agent: .grok,
-                source: .unavailable,
-                fetchedAt: now,
-                planName: "Grok Build",
-                statusMessage: """
-                Grok Build is installed. Subscription usage remains provider-owned; \
-                Bridge receipts show measured turn usage.
-                """
-            )
-        } catch {
+        guard let executable = try? ExecutableLocator.resolve(configuration.grokCommand) else {
             return QuotaEstimate(
                 agent: .grok,
                 available: false,
                 source: .unavailable,
                 statusMessage: "Grok Build is not installed or not on PATH."
+            )
+        }
+        do {
+            try ensureProbeDirectory()
+            let process = try await ProcessRunner.run(
+                executable: executable.path,
+                arguments: ["usage", "--json"],
+                currentDirectory: currentDirectory,
+                stdin: "",
+                // Grok asks its server each time, which takes 7 to 14 seconds.
+                timeoutSeconds: 40,
+                maximumOutputCharacters: 50_000
+            )
+            return GrokUsageParser.estimate(stdout: process.stdout, stderr: process.stderr, now: now)
+        } catch {
+            return QuotaEstimate(
+                agent: .grok,
+                available: false,
+                source: .unavailable,
+                statusMessage: "Grok plan usage unavailable: \(concise(error))"
             )
         }
     }
@@ -690,6 +685,37 @@ private enum CodexPlanType: String, Decodable {
     }
 }
 
+/// `grok usage --json`: the plan's name, how much of it is used and when it resets.
+enum GrokUsageParser {
+    private struct Document: Decodable {
+        struct PayAsYouGo: Decodable { var mode: String? }
+        var status: String?
+        var plan: String?
+        var usedPercent: Double?
+        var resetsAt: String?
+        var payAsYouGo: PayAsYouGo?
+    }
+
+    static func estimate(stdout: String, stderr: String, now: Date) -> QuotaEstimate {
+        guard let document = try? JSONDecoder().decode(Document.self, from: Data(stdout.utf8)), document.status == "ok" else {
+            let signedOut = (stderr + stdout).lowercased().contains("not signed in") || (stderr + stdout).lowercased().contains("not logged in")
+            return QuotaEstimate(agent: .grok, available: !signedOut, source: .unavailable,
+                statusMessage: signedOut ? "Sign in to Grok to see your plan." : "Grok Build is installed, but it did not report plan usage.")
+        }
+        let plan = document.plan.map { $0.lowercased().contains("grok") ? $0 : "Grok " + $0 }
+        guard let used = document.usedPercent, used.isFinite, used >= 0 else {
+            return QuotaEstimate(agent: .grok, source: .unavailable, fetchedAt: now, planName: plan,
+                                 statusMessage: "Grok did not report how much of this plan is used.")
+        }
+        let reset = document.resetsAt.flatMap(GrokActivityCollector.date)
+        // With pay-as-you-go off, a used-up plan stops until it resets.
+        let blocked = used >= 100 && document.payAsYouGo?.mode == "disabled"
+        return QuotaEstimate(agent: .grok, available: !blocked, remainingRatio: 1 - used / 100, limitedUntil: blocked ? reset : nil,
+            windows: [QuotaWindow(id: "grok-plan", label: "Plan", usedRatio: used / 100, resetAt: reset)],
+            source: .live, fetchedAt: now, planName: plan)
+    }
+}
+
 private enum PlanUsageError: Error, LocalizedError {
     case provider(String)
     case invalidResponse(String)
@@ -760,7 +786,7 @@ private enum PTYCommand {
         posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETSID))
 
         let argumentStrings = [executable.path] + arguments
-        var environment = ProcessInfo.processInfo.environment
+        var environment = SubprocessEnvironment.make(executable: executable, currentDirectory: currentDirectory)
         environment["TERM"] = "xterm-256color"
         let environmentStrings = environment.map { "\($0.key)=\($0.value)" }
         let arguments = CStringArray(argumentStrings)

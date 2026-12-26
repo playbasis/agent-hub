@@ -1176,7 +1176,7 @@ final class TranscriptCache: @unchecked Sendable {
     private let limit: Int
     private let maximumEstimatedCostBytes: UInt64
 
-    init(limit: Int = 24, maximumEstimatedCostBytes: UInt64 = 16 * 1_024 * 1_024) {
+    init(limit: Int = 256, maximumEstimatedCostBytes: UInt64 = 48 * 1_024 * 1_024) {
         self.limit = max(0, limit)
         self.maximumEstimatedCostBytes = maximumEstimatedCostBytes
     }
@@ -1223,10 +1223,9 @@ final class TranscriptCache: @unchecked Sendable {
         if let index = leastRecentFirst.firstIndex(of: path) { leastRecentFirst.remove(at: index) }
     }
 
-    /// Source-window bytes intentionally over-weight transcripts dominated by
-    /// discarded model/tool output. A parsed-metadata estimate also accounts
-    /// for dense IDs/sets/artifacts that can expand beyond source bytes. Neither
-    /// value claims to be an allocator or resident-memory measurement.
+    /// Weighs what is kept, not what was read: model and tool output is dropped
+    /// while parsing, and counting it left room for only a handful of the files
+    /// each refresh reads. Not an allocator or resident-memory measurement.
     private static func retentionWeight(_ value: CodexActivityTranscript, key: Key) -> UInt64 {
         var parsed: UInt64 = 4_096
         func add(_ count: Int, bytesEach: UInt64 = 1) {
@@ -1254,6 +1253,6 @@ final class TranscriptCache: @unchecked Sendable {
                 for text in [useID, use.name, use.path ?? ""] { add(text.utf8.count) }
             }
         }
-        return max(64 * 1_024, max(min(key.size, key.maximumBytes), parsed))
+        return max(16 * 1_024, parsed)
     }
 }

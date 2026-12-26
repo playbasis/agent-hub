@@ -65,7 +65,7 @@ cmp \
 # Team role instructions ship with the app and helper; never depend on a
 # developer-machine SwiftPM resource path at runtime.
 cmp "$PROJECT_ROOT/skills/bridge-team/SKILL.md" "$PACKAGE_PATH/Sources/BridgeCore/Resources/bridge-team.md"
-for playbook in room-coordinator-v1 room-frontend-v1 room-backend-v1 room-review-v1 bridge-team; do
+for playbook in room-coordinator-v1 room-frontend-v1 room-backend-v1 room-builder-v1 room-review-v1 bridge-team; do
   cp "$PACKAGE_PATH/Sources/BridgeCore/Resources/$playbook.md" "$APP_PATH/Contents/Resources/$playbook.md"
   cmp "$PACKAGE_PATH/Sources/BridgeCore/Resources/$playbook.md" "$APP_PATH/Contents/Resources/$playbook.md"
 done

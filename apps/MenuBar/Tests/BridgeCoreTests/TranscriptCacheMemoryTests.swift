@@ -7,12 +7,12 @@ final class TranscriptCacheMemoryTests: XCTestCase {
 
     func testDefaultRetentionIsBoundedByCountAndEstimatedBytes() {
         let cache = TranscriptCache()
-        for index in 0..<200 { cache.store(CodexActivityTranscript(), for: key("path-\(index)", bytes: 1_024 * 1_024)) }
+        for index in 0..<400 { cache.store(CodexActivityTranscript(), for: key("path-\(index)", bytes: 1_024 * 1_024)) }
         let state = cache.diagnostics()
-        XCTAssertLessThanOrEqual(state.entryCount, 24)
-        XCTAssertLessThanOrEqual(state.estimatedCostBytes, 16 * 1_024 * 1_024)
-        XCTAssertEqual(state.maximumEntryCount, 24)
-        XCTAssertEqual(state.maximumEstimatedCostBytes, 16 * 1_024 * 1_024)
+        XCTAssertEqual(state.entryCount, 256, "a refresh reads about 90 files; a large source file costs only what is kept")
+        XCTAssertLessThanOrEqual(state.estimatedCostBytes, 48 * 1_024 * 1_024)
+        XCTAssertEqual(state.maximumEntryCount, 256)
+        XCTAssertEqual(state.maximumEstimatedCostBytes, 48 * 1_024 * 1_024)
     }
 
     func testHitsRefreshRecencyAndCountEvictionKeepsOtherEntries() {
@@ -28,17 +28,23 @@ final class TranscriptCacheMemoryTests: XCTestCase {
         XCTAssertEqual(cache.diagnostics().entryCount, 2, "Reaching capacity evicts one LRU entry, not the whole cache")
     }
 
-    func testWeightedEvictionUsesSourceWindowAndNeverExceedsBudget() {
+    func testWeightedEvictionUsesWhatIsKeptAndNeverExceedsBudget() {
         let cache = TranscriptCache(limit: 10, maximumEstimatedCostBytes: 250 * 1_024)
-        let a = key("a", bytes: 80 * 1_024), b = key("b", bytes: 80 * 1_024), c = key("c", bytes: 120 * 1_024)
-        cache.store(CodexActivityTranscript(), for: a)
-        cache.store(CodexActivityTranscript(), for: b)
+        let a = key("a"), b = key("b"), c = key("c")
+        cache.store(transcript(kilobytes: 80), for: a)
+        cache.store(transcript(kilobytes: 80), for: b)
         XCTAssertNotNil(cache.value(for: a))
-        cache.store(CodexActivityTranscript(), for: c)
+        cache.store(transcript(kilobytes: 120), for: c)
         XCTAssertNil(cache.value(for: b))
         XCTAssertNotNil(cache.value(for: a))
         XCTAssertNotNil(cache.value(for: c))
-        XCTAssertEqual(cache.diagnostics().estimatedCostBytes, 200 * 1_024)
+        XCTAssertLessThanOrEqual(cache.diagnostics().estimatedCostBytes, 250 * 1_024)
+    }
+
+    private func transcript(kilobytes: Int) -> CodexActivityTranscript {
+        var value = CodexActivityTranscript()
+        value.warnings = [String(repeating: "w", count: kilobytes * 1_024)]
+        return value
     }
 
     func testReadWindowAndChangedFileVariantsReplaceInsteadOfAccumulating() {
@@ -48,7 +54,7 @@ final class TranscriptCacheMemoryTests: XCTestCase {
         cache.store(CodexActivityTranscript(), for: narrow)
         cache.store(CodexActivityTranscript(), for: wide)
         XCTAssertEqual(cache.diagnostics().entryCount, 1)
-        XCTAssertEqual(cache.diagnostics().estimatedCostBytes, 8 * 1_024 * 1_024)
+        XCTAssertEqual(cache.diagnostics().estimatedCostBytes, 16 * 1_024)
         XCTAssertNil(cache.value(for: narrow))
         XCTAssertNotNil(cache.value(for: wide), "A stale lookup must not evict a newer valid parse")
         var changed = wide; changed.modified = stamp.addingTimeInterval(1)
@@ -62,12 +68,12 @@ final class TranscriptCacheMemoryTests: XCTestCase {
         let cache = TranscriptCache(limit: 4, maximumEstimatedCostBytes: 128 * 1_024)
         let small = key("small"), large = key("large", bytes: 1_024 * 1_024)
         cache.store(CodexActivityTranscript(), for: small)
-        cache.store(CodexActivityTranscript(), for: large)
+        cache.store(transcript(kilobytes: 200), for: large)
         XCTAssertNil(cache.value(for: large))
         XCTAssertNotNil(cache.value(for: small))
         XCTAssertEqual(cache.diagnostics().entryCount, 1)
         var largerSmall = small; largerSmall.size = large.size; largerSmall.maximumBytes = large.maximumBytes
-        cache.store(CodexActivityTranscript(), for: largerSmall)
+        cache.store(transcript(kilobytes: 200), for: largerSmall)
         XCTAssertNil(cache.value(for: small), "An obsolete same-path variant must not linger after an oversized replacement")
         XCTAssertEqual(cache.diagnostics().estimatedCostBytes, 0)
     }

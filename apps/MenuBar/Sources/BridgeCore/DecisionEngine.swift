@@ -364,7 +364,7 @@ public struct DecisionEngine: Sendable {
                     message.localizedCaseInsensitiveContains("entitlement")
                         || message.localizedCaseInsensitiveContains("upgrade")
                         ? "Grok Build is installed, but this account is not entitled. "
-                            + "Use SuperGrok, X Premium+, or an XAI_API_KEY."
+                            + "Run grok login in a terminal, or check your Grok plan."
                         : message
                 )
             }
@@ -554,10 +554,12 @@ public struct DecisionEngine: Sendable {
                 "--no-memory",
                 "--disable-web-search",
                 "--disallowed-tools", "*",
-                "--single", prompt,
+                // Last with no words after it: Grok reads the prompt from
+                // standard input, which keeps it out of the process list.
+                "--single",
             ],
             currentDirectory: BridgePaths.providerProbeDirectory,
-            stdin: "",
+            stdin: prompt,
             timeoutSeconds: Int(configuration.meta.timeoutSeconds),
             maximumOutputCharacters: configuration.agents.maxOutputCharacters,
             environment: apiKey.map {

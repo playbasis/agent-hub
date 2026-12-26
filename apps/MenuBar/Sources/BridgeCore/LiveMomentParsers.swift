@@ -146,8 +146,8 @@ public struct CodexMomentParser: Sendable {
         switch type {
         case "commandExecution":
             // Examined only to infer a category, then dropped.
-            let command = raw["command"] as? String ?? (raw["command"] as? [String])?.joined(separator: " ")
-            moment.category = CodexActivityParser.category(["type": type, "command": command as Any])
+            // An argument list is passed as it came, so `zsh -lc "swift test"` is read as the test run.
+            moment.category = CodexActivityParser.category(["type": type, "command": raw["command"] ?? ""])
             moment.toolName = "command"
         case "fileChange":
             moment.kind = .fileChange

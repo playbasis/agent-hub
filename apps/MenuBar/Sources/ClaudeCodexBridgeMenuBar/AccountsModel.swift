@@ -3,7 +3,7 @@ import BridgeCore
 import Foundation
 import SwiftUI
 
-/// Observable state for the two linkable subscriptions plus the Gemini
+/// Observable state for the linkable subscriptions plus the Gemini
 /// coordinator key. Runs the provider CLIs' own sign-in flows through
 /// `AccountLinker`; nothing here ever sees a token.
 @MainActor
@@ -35,14 +35,20 @@ final class AccountsModel: ObservableObject {
 
     func phase(_ provider: LinkedProvider) -> AccountLinkPhase { phases[provider] ?? .idle }
 
-    var linkedCount: Int { LinkedProvider.allCases.filter { statuses[$0]?.linked == true }.count }
+    var linkedCount: Int { expected.filter { statuses[$0]?.linked == true }.count }
+
+    /// The plans worth asking about here. Grok counts once Grok Build is
+    /// installed, so nobody is nagged about a tool they don't use.
+    var expected: [LinkedProvider] { LinkedProvider.allCases.filter { !$0.isOptional || isInstalled($0) } }
+
+    func isInstalled(_ provider: LinkedProvider) -> Bool { statuses[provider]?.installed == true }
 
     var anyLinkInProgress: Bool { phases.values.contains { $0.isActive } }
 
     func isLinked(_ provider: LinkedProvider) -> Bool { statuses[provider]?.linked == true }
 
-    /// Reads both CLIs' sign-in state. Cheap for Codex (one RPC) and Claude
-    /// (`auth status`), so it is safe to run on every panel open.
+    /// Reads every CLI's sign-in state. Cheap for Codex (one RPC), Claude
+    /// (`auth status`) and Grok (`whoami`), so it is safe to run on every panel open.
     func refreshAll() async {
         guard !AcceptanceProbe.isActive else { return }
         guard let linker else { return }

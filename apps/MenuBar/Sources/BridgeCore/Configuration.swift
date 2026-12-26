@@ -15,6 +15,9 @@ public struct ServerConfiguration: Codable, Equatable, Sendable {
 
     /// The control API can launch coding agents, so it only ever listens on
     /// this Mac, whatever config.json says.
+    /// `::1` needs brackets inside a URL.
+    public var urlHost: String { host.contains(":") && !host.hasPrefix("[") ? "[\(host)]" : host }
+
     public var isLoopback: Bool {
         ["127.0.0.1", "::1", "localhost"].contains(host.lowercased())
     }
@@ -30,7 +33,7 @@ public struct AgentConfiguration: Codable, Equatable, Sendable {
     public var codexReasoningEffort = "high"
     public var codexIsolatedMode = true
     public var grokCommand = "grok"
-    public var grokModel = "grok-4.5"
+    public var grokModel = MetaConfiguration.grokModel
     public var grokReasoningEffort = "high"
     public var grokPermissionMode = "auto"
     public var grokSandbox = "workspace"
@@ -107,7 +110,7 @@ public struct AgentConfiguration: Codable, Equatable, Sendable {
         grokModel = try container.decodeIfPresent(
             String.self,
             forKey: .grokModel
-        ) ?? "grok-4.5"
+        ) ?? MetaConfiguration.grokModel
         grokReasoningEffort = try container.decodeIfPresent(
             String.self,
             forKey: .grokReasoningEffort
@@ -206,7 +209,7 @@ public struct TraceConfiguration: Codable, Equatable, Sendable {
 }
 
 public struct MetaConfiguration: Codable, Equatable, Sendable {
-    public static let grokModel = "grok-4.5"
+    public static let grokModel = "grok-4.7"
     public static let grokEndpoint = "grok://build/agent-stdio"
     public static let geminiModel = GeminiModelCatalog.defaultFlash
     public static let geminiEndpoint =

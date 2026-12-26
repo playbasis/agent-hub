@@ -443,6 +443,7 @@ struct ActivityCompactHeader: View {
                     HStack(spacing: -5) {
                         AgentAvatar(name: "Claude", size: 16, dimmed: true)
                         AgentAvatar(name: "Codex", size: 16, dimmed: true)
+                        if model.accounts.isInstalled(.grok) { AgentAvatar(name: "Grok", size: 16, dimmed: true) }
                     }
                     .help(loading ? "No activity snapshot has been collected yet" : "No dated canonical model steps or native events in the last 15 minutes")
                 }
@@ -531,7 +532,7 @@ struct ActivityHUDView: View {
                 SectionTitle(text: "Plans & credits", icon: "gauge.with.dots.needle.67percent")
                 Spacer()
                 Button { model.refreshPlanUsage() } label: { Image(systemName: "arrow.clockwise") }
-                    .buttonStyle(BridgeIconButtonStyle(size: 20)).disabled(model.isBusy || !model.isReady)
+                    .buttonStyle(BridgeIconButtonStyle(size: 20)).disabled(model.isBusy || model.isRefreshingPlanUsage || !model.isReady)
                     .help("Check plan limits now")
             }
             PlanMeterRow(name: "Claude", agent: .claude, estimate: model.status.quota["claude"], now: now)
@@ -540,6 +541,10 @@ struct ActivityHUDView: View {
                 onCreditRefresh: { model.refreshCodexCredits() }, creditsRefreshing: model.isRefreshingCodexCredits || !model.isReady,
                 onCreditVisibilityChanged: { model.observeCreditBalance("panel", visible: $0) },
                 openCreditHistory: { model.openPage(.credits) })
+            if model.accounts.isInstalled(.grok) {
+                Hairline()
+                PlanMeterRow(name: "Grok", agent: .grok, estimate: model.status.quota["grok"], now: now)
+            }
         }
         .bridgeCard(padding: 12)
     }

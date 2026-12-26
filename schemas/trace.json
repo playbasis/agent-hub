@@ -30,10 +30,10 @@
     "bridge_session_id": { "type": "string", "minLength": 1 },
     "turn_id": { "type": "string", "minLength": 1 },
     "event_id": { "type": ["string", "null"] },
-    "provider": { "enum": ["claude", "codex", "gemini", "rules"] },
+    "provider": { "enum": ["claude", "codex", "grok", "gemini", "rules"] },
     "evidence_providers": {
       "type": ["array", "null"],
-      "items": { "enum": ["claude", "codex", "gemini", "rules"] },
+      "items": { "enum": ["claude", "codex", "grok", "gemini", "rules"] },
       "uniqueItems": true
     },
     "native_session_id": { "type": ["string", "null"] },

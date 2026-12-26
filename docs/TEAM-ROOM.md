@@ -4,6 +4,8 @@ Choose a lead independently of worker models. New keyless setups start with
 Claude. The optional Gemini API is separate from Antigravity and its plan.
 Add a dedicated API key in Accounts and choose an API model in Settings or
 Team setup. Saving this default does not make Gemini the automatic lead.
+Grok joins new rooms when Grok Build is installed on the Mac. Rooms saved before
+it could join stay as they were until "Include Grok in this room" is switched on.
 Existing rooms keep their saved model and account route; legacy rooms must
 explicitly opt into the dedicated key. Do not grant Gemini access to a room
 unless you intend to share its context with Google.
@@ -13,7 +15,7 @@ unless you intend to share its context with Google.
 Generation uses the selected account and may incur API charges. An explicit
 `bridge gemini probe --model MODEL --allow-generation` sends one short
 fixed prompt. No probe is required to use local reports.
-The selected lead plans and synthesizes. `room ask --to Lead|Claude|Codex|Gemini`
+The selected lead plans and synthesizes. `room ask --to Lead|Claude|Codex|Gemini|Grok`
 can request help from any teammate; the default is Lead. A consultation is a
 separate call with shared context, not an interrupt of a live peer session.
 The per-round consultation limit defaults to six and is configurable (1–12).
@@ -35,11 +37,13 @@ Roles are stable; model IDs are not hardcoded into assignments:
 | Gemini, optional lead or adviser | Dedicated API key or existing legacy route | Explicit Gemini API model | `room-coordinator-v1.md` |
 | Claude, frontend | Existing Claude model | Sonnet 5, Opus 5, Fable 5.1, custom ID | `room-frontend-v1.md` |
 | Codex, backend | GPT-5.6 Luna | Terra, Sol, GPT-6 Astra, custom ID | `room-backend-v1.md` |
+| Grok, builder for assigned work | Grok 4.7 when Grok Build is installed | Custom ID; no effort setting | `room-builder-v1.md` |
 | Inspection / verification | Assigned worker's model | Same per-room model | `room-review-v1.md` |
 
 The shared `skills/bridge-team/SKILL.md` adds ownership, shared context, peer
 questions, progress and handoffs to the native harnesses. It is installed in both
-`~/.codex/skills/bridge-team` and `~/.claude/skills/bridge-team`. The packaged
+`~/.codex/skills/bridge-team` and `~/.claude/skills/bridge-team`; Grok Build reads
+the Claude copy. The packaged
 `bridge-team.md` is an exact copy checked during build, so Gemini and the native
 workers also receive the same coordination instructions directly. Role playbooks
 remain bundled, inspectable additions rather than replacements for native skills.
@@ -53,6 +57,11 @@ room still selects the explicitly configured main model/effort and captures
 JSON output. Native permission requirements are not bypassed. Headless CLI
 sessions cannot reproduce every desktop-only interaction; missing interactive
 permissions or capabilities must be reported honestly.
+
+Grok runs through `grok --single` with the person's own Grok settings, sandbox and
+permissions; the prompt goes in on standard input. A headless Grok run cannot ask
+for approval, so a refused tool call is reported in its handoff. Tokens come from
+Grok's closing record, and Grok's thoughts and tool arguments are never forwarded.
 
 Gemini remains the existing API coordinator, with shared skill context and
 in-round advice. This does not install a separate native Gemini harness.
@@ -138,9 +147,9 @@ receive explicit IDs from their parent. Finished/stopped workers cannot post.
   guidance are sent to the coordinator; workers receive its path and assignment.
 - Each provider receives at most 24 recent messages / 24,000 characters. Full
   history remains on disk. User messages are capped at 8,000 characters; rooms
-  close to new messages after 400 entries. CLI calls time out at 90 seconds and
+  close to new messages after 400 entries. CLI calls time out at 90 seconds (Grok: 180) and
   Gemini calls at 45 seconds. Worker timeouts are configurable up to 15 minutes;
-  the entire round has a 30-minute deadline. Discussion uses four calls;
+  the entire round has a 30-minute deadline. Discussion uses four calls, or five with Grok in the room;
   implementation adds bounded worker sessions and any native child calls.
 
 ## Verification
