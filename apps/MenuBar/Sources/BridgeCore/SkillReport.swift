@@ -168,6 +168,8 @@ public enum SkillReport {
         var editsByKey: [String: (count: Int, last: Date?)] = [:]
         var totals = Totals()
         var seenTurns = Set<String>()
+        // A long skill is often read in several pieces: one load per turn.
+        var readThisTurn = Set<String>()
         var turnsWithSkill = Set<String>()
         var sessionsWithSkill = Set<String>()
         var sessionByID: [String: ActivitySession] = [:]
@@ -189,6 +191,7 @@ public enum SkillReport {
                         editsByKey[key] = ((prior?.count ?? 0) + 1, max(prior?.last ?? time, time))
                         continue
                     }
+                    if use.trigger == .read, !readThisTurn.insert("\(turn.id)|\(key)").inserted { continue }
                     events.append(Event(id: "\(session.id)|\(use.id)", key: key, name: use.name, provider: session.provider,
                                         sessionID: session.id, turnID: turn.id, projectPath: session.projectPath, timestamp: time,
                                         trigger: use.trigger, loadedCharacters: use.loadedCharacters, turnStatus: TurnStatus(turn)))

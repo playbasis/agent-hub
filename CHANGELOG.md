@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Skills
+
+- A skill's detail panel can add a personal skill to Claude Code or Codex by
+  linking its folder, and remove that link again. It never writes, moves or
+  deletes a skill file, and it warns when the text names tools the other agent
+  doesn't have (a fixed list of names).
+- Searching or peeking at a `SKILL.md`, and editing it in place, no longer count
+  as loading the skill. One skill read in several pieces counts once per turn.
+  Edits recorded as loads by earlier versions stay in saved history.
+- A linked skill now shows its supporting files.
+
 ### Less memory and CPU
 
 - A refresh that changes only a session's details no longer reads all of its

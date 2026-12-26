@@ -88,21 +88,55 @@ public enum SkillReference {
         guard command.contains("SKILL.md"), command.utf8.count <= 64_000 else { return ([], []) }
         var reads: [(String, String)] = [], edits: [(String, String)] = []
         var seenReads = Set<String>(), seenEdits = Set<String>()
-        for segment in segments(unwrapped(command)) {
+        let script = unwrapped(command)
+        // A patch names its file on its own line, apart from the apply_patch verb.
+        for path in patched(in: script) {
+            if let name = name(forSkillFile: path), seenEdits.insert(path).inserted { edits.append((name, path)) }
+        }
+        for segment in segments(script) {
             let paths = matches(in: segment)
             guard !paths.isEmpty else { continue }
             let verb = leadingVerb(segment)
             let redirects = segment.range(of: #">>?\s*['"]?[^\s'"]*SKILL\.md"#, options: .regularExpression) != nil
             for path in paths {
                 guard let name = name(forSkillFile: path) else { continue }
-                if redirects || ["cp", "mv", "tee", "rm", "apply_patch", "patch", "touch", "install", "ln"].contains(verb) {
+                if redirects || editsInPlace(verb, segment) || ["cp", "mv", "tee", "rm", "apply_patch", "patch", "touch", "install", "ln", "rsync", "truncate"].contains(verb) {
                     if seenEdits.insert(path).inserted { edits.append((name, path)) }
-                } else if readers.contains(verb) {
+                } else if readers.contains(verb), readsInstructions(verb, segment), !seenEdits.contains(path) {
                     if seenReads.insert(path).inserted { reads.append((name, path)) }
                 }
             }
         }
         return (reads, edits)
+    }
+
+    private static func patched(in command: String) -> [String] {
+        guard command.contains("*** ") else { return [] }
+        return command.split(separator: "\n").compactMap { line in
+            for header in ["*** Update File: ", "*** Add File: ", "*** Delete File: "] where line.hasPrefix(header) {
+                return String(line.dropFirst(header.count)).trimmingCharacters(in: .whitespaces)
+            }
+            return nil
+        }
+    }
+
+    /// `sed -i`, `perl -pi`: the file is rewritten where it is.
+    private static func editsInPlace(_ verb: String, _ segment: String) -> Bool {
+        ["sed", "gsed", "perl"].contains(verb) && segment.range(of: #"\s-[A-Za-z]*i"#, options: .regularExpression) != nil
+    }
+
+    /// Searching a skill file, or peeking at its header, doesn't put its
+    /// instructions in front of the agent.
+    private static func readsInstructions(_ verb: String, _ segment: String) -> Bool {
+        func has(_ pattern: String) -> Bool { segment.range(of: pattern, options: .regularExpression) != nil }
+        switch verb {
+        // A search is a read only when its pattern matches every line.
+        case "grep", "rg": return has(#"(?:^|\s)(?:''|""|'\.'|"\."|'\^'|"\^")(?:\s|$)"#) && !has(#"\s-[A-Za-z]*[cl]"#)
+        case "head": return !has(#"\s-(?:n\s*)?(?:[1-9]|1[0-9])\s"#)
+        // Printing only the lines that match something, such as `/^name:/p`.
+        case "sed", "awk": return !has(#"['"]/[^'"]*/p?['"]"#)
+        default: return true
+        }
     }
 
     /// `/bin/zsh -lc "cat …"` → `cat …`. Quoting is removed only around the
